@@ -1,14 +1,18 @@
 /* The pet cat in the page's top right corner (views/xiumi). It sits on the page header's bottom line, and that header
    keeps its end free for it, so it never covers a button. */
 .xiumi-cat {
-  --xiumi-outline: color-mix(in oklch, var(--orange) 45%, var(--ink-2));
-  --xiumi-yellow: oklch(.79 .125 70);
-  --xiumi-coat: oklch(.985 .008 85);
+  --xiumi-orange: oklch(.775 .125 64);
+  --xiumi-marks: oklch(.68 .13 55);
+  --xiumi-edge: oklch(.64 .115 55);
+  --xiumi-cream: oklch(.985 .008 85);
+  --xiumi-shade: oklch(.83 .025 70);
 }
 .dark .xiumi-cat {
-  --xiumi-outline: color-mix(in oklch, var(--orange) 30%, var(--canvas));
-  --xiumi-yellow: oklch(.75 .12 68);
-  --xiumi-coat: oklch(.93 .012 85);
+  --xiumi-orange: oklch(.745 .12 63);
+  --xiumi-marks: oklch(.645 .125 54);
+  --xiumi-edge: oklch(.58 .105 54);
+  --xiumi-cream: oklch(.945 .012 85);
+  --xiumi-shade: oklch(.77 .028 70);
 }
 .xiumi-pet {
   position: absolute;
@@ -24,19 +28,25 @@ header[data-pet-shelf] { padding-right: 4.5rem; }
 
 .xiumi-cat { position: relative; display: block; width: 3.25rem; aspect-ratio: 4 / 3; animation: xiumi-in 180ms var(--ease-out-strong); }
 .xiumi-cat svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.xiumi-cat path, .xiumi-cat ellipse { stroke-linejoin: round; stroke-linecap: round; }
-.xiumi-white { fill: var(--xiumi-coat); stroke: var(--xiumi-outline); stroke-width: 1.5; }
-.xiumi-fur { fill: var(--xiumi-yellow); stroke: var(--xiumi-outline); stroke-width: 1.5; }
-.xiumi-patch { fill: var(--xiumi-yellow); }
-.xiumi-pink, .xiumi-nose { fill: oklch(.77 .09 25); }
-.xiumi-eye { fill: oklch(.3 .035 60); }
-.xiumi-glint { fill: var(--xiumi-coat); }
-.xiumi-line { fill: none; stroke: var(--xiumi-outline); stroke-width: 1.5; }
-.xiumi-thin { stroke-width: 1.1; }
-.xiumi-tail-edge, .xiumi-tail-fur { fill: none; stroke: var(--xiumi-outline); stroke-width: 7; }
-.xiumi-tail-fur { stroke: var(--xiumi-yellow); stroke-width: 4.2; }
-.xiumi-dream { opacity: .8; }
-.xiumi-dream .xiumi-line { stroke: var(--ink-3); }
+.xiumi-cat path { stroke-linejoin: round; stroke-linecap: round; }
+.xiumi-fur, .xiumi-face { fill: var(--xiumi-orange); stroke: var(--xiumi-edge); stroke-width: .55; }
+.xiumi-tip { fill: var(--xiumi-edge); }
+.xiumi-ear { fill: oklch(.86 .05 35); }
+.xiumi-wisp { fill: var(--xiumi-cream); }
+.xiumi-coat { fill: var(--xiumi-cream); stroke: var(--xiumi-shade); stroke-width: .55; }
+.xiumi-bare { fill: var(--xiumi-cream); }
+.xiumi-stripe, .xiumi-crease, .xiumi-lock, .xiumi-lid, .xiumi-lash, .xiumi-mouth, .xiumi-dream { fill: none; }
+.xiumi-stripe { stroke: var(--xiumi-marks); stroke-width: 1.1; }
+.xiumi-crease { stroke: var(--xiumi-edge); stroke-width: .8; }
+.xiumi-lock { stroke: var(--xiumi-shade); stroke-width: .8; }
+.xiumi-lid { stroke: oklch(.36 .05 50); stroke-width: .9; }
+.xiumi-lash { stroke: oklch(.36 .05 50); stroke-width: .7; }
+.xiumi-mouth { stroke: oklch(.62 .06 35); stroke-width: .65; }
+.xiumi-nose { fill: oklch(.74 .095 22); }
+.xiumi-iris { fill: oklch(.76 .14 114); stroke: oklch(.4 .05 60); stroke-width: .5; }
+.xiumi-pupil { fill: oklch(.2 .02 60); }
+.xiumi-glint { fill: oklch(1 0 0); }
+.xiumi-dream { stroke: var(--ink-3); stroke-width: 1.3; opacity: .8; }
 
 /* Only transforms and opacity of whole pictures move, which the compositor runs without painting. */
 .xiumi-cat:not([data-still]) .xiumi-body { transform-origin: 50% 96%; }
