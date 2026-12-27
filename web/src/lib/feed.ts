@@ -2752,7 +2752,18 @@ function weaveLegacyFeedRows(rows: DisplayLine[], legacyCards: readonly FeedItem
     }
     merged.push(row);
   }
-  for (; next < sorted.length; next++) merged.push({ kind: "feed", id: "feed-" + sorted[next].id, item: sorted[next] });
+  if (next < sorted.length) {
+    // Cards the causal projection left after the last chat row (settled missing-anchor fallbacks) share this tail.
+    // Merge the cards that time places after every loaded row with that tail by time instead of appending all of them
+    // behind the projected ones, which would sink an unanchored card below a newer fallback.
+    let tailStart = merged.length;
+    while (tailStart > 0 && merged[tailStart - 1]?.kind === "feed") tailStart--;
+    const projectedTail = merged.splice(tailStart);
+    const tailItems: FeedItem[] = projectedTail.map((row) => (row as { kind: "feed"; item: FeedItem }).item);
+    for (let index = next; index < sorted.length; index++) tailItems.push(sorted[index]);
+    tailItems.sort(compareFeedTime);
+    for (const item of tailItems) merged.push({ kind: "feed", id: "feed-" + item.id, item });
+  }
   return merged;
 }
 
@@ -2875,24 +2886,38 @@ function causalDisplayLines(
   return weaveLegacyFeedRows(result, legacyCards);
 }
 
+/** Whether a card names the transcript row it belongs after. The hub assigns a `causal_seq` to every card,
+ *  but task and supervision cards rarely name `after_item_id`; without a row anchor they keep their turn by time. */
+const namesItsRow = (item: FeedItem): boolean => Boolean(item.after_item_id);
+
 /** The chat's lines with the feed among them (each item at the end of the exchange it happened in), each exchange's
  *  quick results after it, and a day line over the first line of each day. `from`: while older transcript pages are
  *  not loaded yet, the time of the oldest loaded item. Older feed items wait for the transcript page that covers them.
- *  With U7 causal fields active the same projection resolves anchors, holds unanchored/missing-anchor cards and orders
- *  one causal timeline; older hubs keep the wall-clock merge without fabricated anchors. */
+ *  Cards that name their row are placed by the U7 projection, which holds one until that row is loaded; all others keep
+ *  the wall-clock merge, without fabricated anchors. */
 export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number, options?: DisplayLinesOptions): DisplayLine[] {
   // the hand-offs the task cards take in are drawn there, not among the lines (#1542); how a task goes on is its row (#8237)
   const rewind = options?.branchRewind;
   const baseDrawn = drawnFeed(shownFeed(all));
   const keptDrawn = rewind ? baseDrawn.filter((card) => !feedCardRetiredByBranchRewind(card, rewind)) : baseDrawn;
-  const drawn = rewind?.replacementCards?.length ? mergeInto(keptDrawn, [...rewind.replacementCards]) : keptDrawn;
-  const causalActive = options?.causalFields ?? drawn.some((item) => u7HasCausalFields(item));
+  const mergedDrawn = rewind?.replacementCards?.length ? mergeInto(keptDrawn, [...rewind.replacementCards]) : keptDrawn;
+  // The store already drops cards outside the feed clear fence, but direct callers (and before-clear history aside)
+  // still pass rows here: apply the same fence so an unanchored card cannot survive a clear on the legacy time merge.
+  const scope = options?.conversation ?? mergedDrawn.find((card) => typeof card.conversation === "string" && card.conversation.length > 0)?.conversation ?? "";
+  const fence = options?.feedClearFence === null
+    ? undefined
+    : options?.feedClearFence ?? (scope ? feedClearFence(scope) : undefined);
+  const floorAtNs = options?.feedClearFloorAtNs !== undefined
+    ? options.feedClearFloorAtNs
+    : (scope ? feedClearFloorAtNs(scope) : undefined);
+  const drawn = mergedDrawn.filter((card) => feedCardSurvivesClearFence(card, fence, floorAtNs));
+  const causalActive = options?.causalFields ?? drawn.some(namesItsRow);
   if (!causalActive) {
     const feed = drawn.filter((item) => from === undefined || !(Date.parse(item.at) < from));
     return withDays(legacyDisplayLines(lines, feed));
   }
-  const causalCards = drawn.filter((item) => u7HasCausalFields(item));
-  const legacyCards = drawn.filter((item) => !u7HasCausalFields(item) && (from === undefined || !(Date.parse(item.at) < from)));
+  const causalCards = drawn.filter(namesItsRow);
+  const legacyCards = drawn.filter((item) => !namesItsRow(item) && (from === undefined || !(Date.parse(item.at) < from)));
   return withDays(causalDisplayLines(lines, causalCards, legacyCards, options));
 }
 

@@ -280,7 +280,8 @@ describe("ChatView U7 ARK remediations", () => {
     });
     renderSession(sid, "working");
     await settle();
-    expect(host.textContent).not.toContain("Pre-clear free card");
+    // a card that names no row is shown by its time, not held until the reply ends
+    expect(host.textContent).toContain("Pre-clear free card");
 
     await act(async () => {
       setFeedClearFloor(sid, clearAt);
