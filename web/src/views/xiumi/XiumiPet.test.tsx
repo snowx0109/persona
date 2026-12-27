@@ -34,7 +34,7 @@ const { XiumiPetRow } = await import("./XiumiPetRow");
 let host: HTMLDivElement;
 let root: Root;
 let boxes: Map<Element, DOMRect>;
-let resized: (() => void)[];
+let observers: { run: () => void; on: Set<Element> }[];
 
 const place = (el: Element, x: number, y: number, width: number, height: number) => boxes.set(el, new DOMRect(x, y, width, height));
 const cat = () => host.querySelector<HTMLElement>(".xiumi-cat");
@@ -44,10 +44,13 @@ async function hub(change: Partial<typeof seen>) {
   Object.assign(seen, change);
   await draw();
 }
-const settle = () => act(async () => {
-  resized.forEach((run) => run());
-  await vi.advanceTimersByTimeAsync(50);
-});
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(50); });
+/** What a browser does for a size that changed: only those that observe the element hear of it. */
+async function resize(el: Element, x: number, y: number, width: number, height: number) {
+  place(el, x, y, width, height);
+  await act(async () => observers.filter((o) => o.on.has(el)).forEach((o) => o.run()));
+  await settle();
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -55,12 +58,13 @@ beforeEach(() => {
   localStorage.clear();
   setXiumiPetShown(true);
   boxes = new Map();
-  resized = [];
+  observers = [];
   vi.stubGlobal("ResizeObserver", class {
-    constructor(run: () => void) { resized.push(run); }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    me: { run: () => void; on: Set<Element> };
+    constructor(run: () => void) { observers.push(this.me = { run, on: new Set() }); }
+    observe(el: Element) { this.me.on.add(el); }
+    unobserve(el: Element) { this.me.on.delete(el); }
+    disconnect() { this.me.on.clear(); }
   });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     return boxes.get(this) ?? new DOMRect();
@@ -80,7 +84,7 @@ afterEach(async () => {
 async function shown() {
   await draw();
   const page = host;
-  place(page, 200, 0, 1000, 800);
+  await resize(page, 200, 0, 1000, 800);
   const bar = page.appendChild(document.createElement("header"));
   place(bar, 200, 0, 1000, 56);
   await settle();
@@ -128,6 +132,24 @@ describe("the pet's pose", () => {
     expect(cat()?.dataset.pose).toBe("work");
   });
 
+  it.each([
+    ["failed", { state: "idle", turn_error: "model error" }],
+    ["was stopped", { state: "idle", turn_error: "stopped", turn_error_kind: "stopped" }],
+    ["lost its computer", { state: "offline" }],
+  ])("does not stretch for a turn that %s", async (_, end) => {
+    await shown();
+    await hub({ main: { session_id: "main", state: "working" } });
+    await hub({ main: { session_id: "main", ...end } as Partial<Session> });
+    expect(cat()?.dataset.pose).toBe("sleep");
+  });
+
+  it("stretches for a reply that leaves background work running", async () => {
+    await shown();
+    await hub({ main: { session_id: "main", state: "working" } });
+    await hub({ main: { session_id: "main", state: "working", background_working: true, background_waiting: true } });
+    expect(cat()?.dataset.pose).toBe("stretch");
+  });
+
   it("does not take a reply that only waits on background work for one being written", async () => {
     await shown();
     await hub({ main: { session_id: "main", state: "working", background_waiting: true } });
@@ -165,25 +187,57 @@ describe("the pet on the page", () => {
   it("moves to the header of a pane opened at the right", async () => {
     const { page, bar } = await shown();
     const pane = page.appendChild(document.createElement("header"));
-    place(bar, 200, 0, 600, 56);
-    place(pane, 800, 0, 400, 44);
-    await settle();
+    place(pane, 700, 0, 500, 44);
+    await resize(bar, 200, 0, 500, 56);
     expect(bar.hasAttribute("data-pet-shelf")).toBe(false);
     expect(pane.hasAttribute("data-pet-shelf")).toBe(true);
     expect(pet()?.style.height).toBe("44px");
   });
 
   it.each([
-    ["the page is narrow", (page: Element, bar: Element) => { place(page, 0, 0, 600, 800); place(bar, 0, 0, 600, 56); }],
-    ["its header does not reach the corner", (_: Element, bar: Element) => place(bar, 224, 24, 700, 56)],
-    ["the top is a tall title block", (_: Element, bar: Element) => place(bar, 200, 0, 1000, 140)],
-    ["the header is gone", (_: Element, bar: Element) => bar.remove()],
+    ["the page is narrow", async (page: Element, bar: Element) => { place(bar, 0, 0, 600, 56); await resize(page, 0, 0, 600, 800); }],
+    ["its header does not reach the corner", (_: Element, bar: Element) => resize(bar, 224, 24, 700, 56)],
+    ["the header in the corner is a narrow pane's", (_: Element, bar: Element) => resize(bar, 840, 0, 360, 56)],
+    ["the top is a tall title block", (_: Element, bar: Element) => resize(bar, 200, 0, 1000, 140)],
+    ["the header is gone", async (_: Element, bar: Element) => bar.remove()],
   ])("shows none when %s", async (_, change) => {
     const { page, bar } = await shown();
     expect(pet()).not.toBeNull();
-    change(page, bar);
+    await change(page, bar);
     await settle();
     expect(pet()).toBeNull();
+  });
+
+  it("sits on the page in front, not on one kept behind it", async () => {
+    const { page, bar: first } = await shown();
+    const second = page.appendChild(document.createElement("header"));
+    place(second, 200, 0, 1000, 44);
+    const swap = async (front: HTMLElement, back: HTMLElement) => {
+      back.style.visibility = "hidden";
+      back.setAttribute("inert", "");
+      front.style.visibility = "";
+      front.removeAttribute("inert");
+      await settle();
+    };
+    await swap(second, first);
+    expect([first, second].map((h) => h.hasAttribute("data-pet-shelf"))).toEqual([false, true]);
+    await swap(first, second);
+    expect([first, second].map((h) => h.hasAttribute("data-pet-shelf"))).toEqual([true, false]);
+  });
+
+  it("measures nothing for a reply being written, with a header or on a narrow page", async () => {
+    const { page, bar } = await shown();
+    const measured = vi.mocked(Element.prototype.getBoundingClientRect);
+    const write = async () => {
+      measured.mockClear();
+      page.appendChild(document.createElement("p"));
+      await settle();
+      return measured.mock.calls.length;
+    };
+    expect(await write()).toBe(0);
+    place(bar, 0, 0, 600, 56);
+    await resize(page, 0, 0, 600, 800);
+    expect(await write()).toBe(0);
   });
 
   it("takes only itself down when it fails", async () => {

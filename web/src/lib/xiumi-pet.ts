@@ -66,5 +66,13 @@ export function petPose({ working, needsYou, stretching }: PetMood): PetPose {
   return needsYou ? "sit" : "sleep";
 }
 
-/** Whether a turn that just stopped ended in a reply: one that stopped to ask goes straight to looking at the user. */
-export const stretchesAfter = (wasWorking: boolean, working: boolean, asks: boolean): boolean => wasWorking && !working && !asks;
+/** Whether a turn that just stopped in the same chat ended in a reply. One that failed, was stopped or asks did not. */
+export const stretchesAfter = (was: PetTurn, now: PetTurn): boolean => was.chat === now.chat && was.working && !now.working && now.replied;
+
+/** What the pet knows of the main chat's turn. */
+export interface PetTurn {
+  chat: string | undefined;
+  working: boolean;
+  /** The chat rests on a finished reply. */
+  replied: boolean;
+}

@@ -23,12 +23,15 @@ describe("petPose", () => {
 });
 
 describe("stretchesAfter", () => {
-  it("is only for a turn that stopped without asking", () => {
-    expect(stretchesAfter(true, false, false)).toBe(true);
-    expect(stretchesAfter(true, false, true)).toBe(false);
-    expect(stretchesAfter(false, false, false)).toBe(false);
-    expect(stretchesAfter(true, true, false)).toBe(false);
-    expect(stretchesAfter(false, true, false)).toBe(false);
+  const busy = { chat: "a", working: true, replied: false };
+  it.each([
+    ["the reply is done", busy, { chat: "a", working: false, replied: true }, true],
+    ["the turn failed, was stopped or asks", busy, { chat: "a", working: false, replied: false }, false],
+    ["another chat is shown", busy, { chat: "b", working: false, replied: true }, false],
+    ["the turn goes on", busy, busy, false],
+    ["nothing ran", { chat: "a", working: false, replied: true }, { chat: "a", working: false, replied: true }, false],
+  ])("%s", (_, was, now, stretches) => {
+    expect(stretchesAfter(was, now)).toBe(stretches);
   });
 });
 
