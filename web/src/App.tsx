@@ -76,6 +76,7 @@ import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
 import { Sidebar, SidebarRail } from "./views/shell/navigation/Sidebar";
 import { startConversationWaitObserver } from "./views/use-conversation-subtask-status";
 import { ShellLive } from "./core/ShellSlots";
+import { XiumiPetSlot } from "./views/xiumi/XiumiPetSlot";
 import { IncomingCallHost } from "./views/shell/overlays/IncomingCallHost";
 import { NodePrompt } from "./views/shell/overlays/NodePrompt";
 import { SidebarResize } from "./views/SidebarResize";
@@ -1151,6 +1152,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
         </Collapse>
         <div className="relative min-h-0 flex-1">
           <PageBoundary page={href(route)}><Suspense fallback={<PageLoading />}><PerAssistant route={route}>{main}</PerAssistant></Suspense></PageBoundary>
+          <Suspense fallback={null}><XiumiPetSlot /></Suspense>
           {!narrow && route.name === "session" && <SingleChatSplitDropDock mid={route.mid} sid={route.sid} />}
         </div>
         {/* Settings › Advanced › Appearance › Phone navigation: Tab bar puts the four main places along the bottom (#16761) */}

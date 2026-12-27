@@ -44,6 +44,7 @@ import { SettledFeatureSetting } from "../settings/SettledFeatureSetting";
 import { PreferenceScopeControls } from "../settings/PreferenceScopeControls";
 import { UsageSettingsRow } from "../settings/UsageSettingsRow";
 import { WebShellPicker } from "../settings/WebShellPicker";
+import { XiumiPetRow } from "../xiumi/XiumiPetRow";
 import { AppearanceCustomizationSection } from "./AppearanceCustomization";
 
 export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayout?: () => void } = {}) {
@@ -79,6 +80,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
         <SurfaceStyleRow />
         <WebShellPicker />
         <TrayHeightRow />
+        <XiumiPetRow />
       </Group>
 
       <Group title={t("ui-look.typography")} anchor="typography">
