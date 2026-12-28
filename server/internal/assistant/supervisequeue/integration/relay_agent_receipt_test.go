@@ -184,3 +184,63 @@ func TestQueuedAgentReceiptLeavesOnLegacyUnknownDelivery(t *testing.T) {
 		}
 	})
 }
+
+// When a worker task is supervised by a leader Agent (machine/session reference), the card receipt must route to the
+// conversation above that leader rather than a queue named after the leader reference.
+func TestQueuedAgentReceiptGoesAboveLeaderAgent(t *testing.T) {
+	const agent, leaderAgent, receipt = "worker-sub", "leader-agent", "Synthetic leader worker receipt"
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		st := newSetupTestStore()
+		hub := newSetupTestHub(newFakeClock(now))
+		row := proto.Session{SessionID: agent, MachineID: "server", Status: proto.StatusIdle, Cwd: "/home/me/code/app"}
+		hub.sessions = []proto.Session{
+			{SessionID: "main", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/me/.persona/assistant"},
+			{SessionID: "lead", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/me/.persona/assistant"},
+			{SessionID: leaderAgent, MachineID: "server", Status: proto.StatusIdle, Cwd: "/home/me/code/app"},
+			row,
+		}
+		hub.setFail(agent, &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Message: assistantwire.OriginUnavailableMessage,
+			Data: json.RawMessage(`{"reason":"origin_attestation_unavailable","delivered":"none"}`)})
+		st.todos = []db.TodoRow{
+			{ID: "todo_lead", Title: "Coordinate rollout", Origin: "lead", CreatedAt: now, UpdatedAt: now},
+			{ID: "todo_1", Title: "Run worker check", Origin: "server/" + leaderAgent, CreatedAt: now, UpdatedAt: now},
+		}
+		st.agents = []db.TodoAgentRow{
+			{TodoID: "todo_lead", MachineID: "server", SessionID: leaderAgent, Source: "leader", LinkedAt: now, Cwd: "/home/me/code/app"},
+			{TodoID: "todo_1", MachineID: "server", SessionID: agent, LinkedAt: now, Cwd: row.Cwd},
+		}
+		st.supervision = []db.TodoSupervisionRow{
+			{TodoID: "todo_lead", Supervisor: "lead", UpdatedAt: now},
+			{TodoID: "todo_1", Supervisor: "server/" + leaderAgent, UpdatedAt: now},
+		}
+		st.seedSetting("assistant", map[string]any{"machine_id": "server", "main": "main"})
+		head := map[string]any{"from": "card-1", "tool": "ask_answer", "text": receipt, "at": now.Add(-time.Hour), "once_id": "leader-receipt-once"}
+		st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{agent: {head}}})
+		svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf,
+			Devices: agentReceiptDevices{autoReviewDevices{hub: &autoReviewHub{sessions: map[string][]proto.Session{"server": hub.sessions}}}}})
+		defer svc.Close()
+		for range 4 {
+			svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+			synctest.Wait()
+			<-time.After(time.Minute)
+		}
+		synctest.Wait()
+
+		if left := len(savedQueueHeads(st, agent)); left != 0 {
+			t.Fatalf("%d messages still wait for %s", left, agent)
+		}
+		if left := len(savedQueueHeads(st, "server/"+leaderAgent)); left != 0 {
+			t.Fatalf("receipt was queued under leader reference: %d", left)
+		}
+		var got []string
+		for _, sent := range hub.deliveredTo("lead") {
+			if strings.Contains(sent.Text, receipt) {
+				got = append(got, sent.Text)
+			}
+		}
+		if len(got) != 1 || !strings.Contains(got[0], agent) || !strings.Contains(got[0], "todo_1") {
+			t.Fatalf("conversation above leader got %d receipts: %q", len(got), got)
+		}
+	})
+}

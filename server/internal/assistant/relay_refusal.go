@@ -113,11 +113,12 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 		return true, nil
 	case msg.Tool == askAnswerTool:
 		// The owner's answer to a card goes to the main conversation, as when the conversation that asked is gone
-		if to == s.settings(ctx).Main || s.settings(ctx).Main == "" {
+		main := s.settings(ctx).Main
+		if to == main || main == "" {
 			what = "a card answer stays queued"
 			return true, nil
 		}
-		stays, then, what = s.moveCardAnswer(s.settings(ctx).Main, msg)
+		stays, then, what = s.moveCardAnswer(main, msg)
 		return stays, then
 	case msg.Tool == "conversation_send" || msg.Tool == "conversation_new":
 		what = "its sender is told"
@@ -159,7 +160,11 @@ func (s *Service) agentReceipt(ctx context.Context, machine, session string, msg
 		return "", msg, false
 	}
 	if linked {
-		to = s.taskReceiver(ctx, t)
+		if s.agentSupervised(t) {
+			to, _ = s.supervisorAboveTask(ctx, t)
+		} else {
+			to = s.taskReceiver(ctx, t)
+		}
 	}
 	to, msg.Text = supervisequeue.AgentReceipt(session, s.machineName(machine), t.ID, t.Title, to, s.settings(ctx).Main, msg.Text, msg.Owner)
 	s.logf("a card's receipt for Agent %s goes to %q, which follows it", short(session), short(to))
