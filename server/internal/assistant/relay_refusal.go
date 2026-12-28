@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -112,22 +113,12 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 		return true, nil
 	case msg.Tool == askAnswerTool:
 		// The owner's answer to a card goes to the main conversation, as when the conversation that asked is gone
-		here := s.settings(ctx)
-		if here.Main == "" || here.Main == to {
+		if to == s.settings(ctx).Main || s.settings(ctx).Main == "" {
 			what = "a card answer stays queued"
 			return true, nil
 		}
-		if !s.moveRelay(here.Main, msg) {
-			what = "a card answer stays queued: the main conversation's queue could not be saved"
-			return true, nil
-		}
-		what = "a card answer moved to the main conversation"
-		return false, func(ctx context.Context) {
-			s.publish(ctx)
-			if c, ok := s.session(ctx, here.MachineID, here.Main); ok && c.Status != proto.StatusWorking && !c.Starting {
-				s.drainRelays(here.MachineID, []proto.Session{c})
-			}
-		}
+		stays, then, what = s.moveCardAnswer(s.settings(ctx).Main, msg)
+		return stays, then
 	case msg.Tool == "conversation_send" || msg.Tool == "conversation_new":
 		what = "its sender is told"
 		s.handovers.Ended(msg.Handover, code) // a hand-over of the owner's words it carried (relayfold/handover.go)
@@ -153,6 +144,52 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 	}
 	// Persona's own notices: a quiet task's other notices, a task's end, a spawned conversation's notice, a chat's
 	return false, push
+}
+
+// agentReceipt is where msg, the end of a card conversation session on machine raised, goes when that is an ordinary
+// Agent, which assistant.send never reaches: a message queued for it would only hold its round open. to is "" once
+// nobody follows the Agent: what was decided is stored with the card.
+func (s *Service) agentReceipt(ctx context.Context, machine, session string, msg relayMsg) (to string, out relayMsg, ordinary bool) {
+	o, known := s.originOf(ctx, session)
+	_, guest, err := s.guestOf(ctx, machine, session)
+	row, listed := s.nodeSession(machine, session)
+	m, _ := s.fleetMachine(machine)
+	t, linked := s.taskOf(ctx, machine, session)
+	if !known || o != nil || guest || err != nil || s.supervisorConversation(ctx, session) || !sessionauth.IsOrdinaryAgentSession(row, listed, m.assistantCwd(), s.id, linked) {
+		return "", msg, false
+	}
+	if linked {
+		to = s.taskReceiver(ctx, t)
+	}
+	to, msg.Text = supervisequeue.AgentReceipt(session, s.machineName(machine), t.ID, t.Title, to, s.settings(ctx).Main, msg.Text, msg.Owner)
+	s.logf("a card's receipt for Agent %s goes to %q, which follows it", short(session), short(to))
+	return to, msg, true
+}
+
+// strayAgentReceipt is agentReceipt for msg from Agent id's own queue, which the node refused for want of an origin. The
+// first refusal only has the origin book read again (reconcileRelayOrigin).
+func (s *Service) strayAgentReceipt(machine, id string, msg relayMsg, failure relayFailure) (to string, out relayMsg, stray bool) {
+	s.relays.mu.Lock()
+	checked := s.relays.originChecked[id][relayMsgID(id, msg)]
+	s.relays.mu.Unlock()
+	if !checked || failure != supervisequeue.FailureOriginUnavailable || msg.Tool != askAnswerTool || strings.HasPrefix(msg.From, approvalResultFrom) {
+		return "", msg, false
+	}
+	return s.agentReceipt(context.Background(), machine, id, msg)
+}
+
+// moveCardAnswer moves msg, the end of a card its own conversation cannot take, to conversation to ("" for nobody).
+func (s *Service) moveCardAnswer(to string, msg relayMsg) (stays bool, then func(context.Context), what string) {
+	if to == "" {
+		return false, nil, "nobody is left to tell of a card's end; it leaves the queue"
+	}
+	if !s.moveRelay(to, msg) {
+		return true, nil, "a card answer stays queued: the queue of " + short(to) + " could not be saved"
+	}
+	return false, func(ctx context.Context) {
+		s.publish(ctx)
+		s.drainIfIdle(ctx, s.reviewerMachine(ctx, to), to)
+	}, "a card answer moved to " + short(to)
 }
 
 // moveRelay queues msg, which another conversation refused, for conversation to instead, once: a copy already

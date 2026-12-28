@@ -327,6 +327,20 @@ func IsAssistantSession(sess *proto.Session, dir, manager string) bool {
 	return sess.Cwd == dir || identity.IsAssistantDirOf(sess.Cwd, manager)
 }
 
+// IsOrdinaryAgentSession reports that a session the manager keeps no origin for is an ordinary Agent's, which
+// assistant.send never reaches, and not a conversation whose origin is only missing for now. row is its row when its
+// computer lists it, dir the manager's assistant directory there ("" when not known), and linked says that an open task
+// has it as its Agent. Without either kind of evidence the answer is false.
+func IsOrdinaryAgentSession(row proto.Session, listed bool, dir, manager string, linked bool) bool {
+	if !listed {
+		return linked
+	}
+	if row.Assistant || row.LogicalPlaceholder || IsAssistantSession(&row, dir, manager) || identity.IsAssistantDirOf(row.Cwd, manager) {
+		return false
+	}
+	return linked || dir != "" && row.Cwd != ""
+}
+
 // OpenInAssistantDir: sess is one of manager's conversations running in the assistant's own directory (dir, or the same
 // one through a symlinked home), neither deleted nor archived by its node or in archived, the manager's by id. One in
 // the health space's directory, a track's, a guest's or a directory of its own is not.

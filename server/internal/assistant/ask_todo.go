@@ -208,7 +208,10 @@ func (s *Service) tellAsker(ctx context.Context, a askTodo, title, text string) 
 
 func (s *Service) relayToAskerMsg(ctx context.Context, a askTodo, msg relayMsg) error {
 	machine, to, err := s.askTarget(ctx, a)
-	if err != nil {
+	if who, moved, agent := s.agentReceipt(ctx, string(a.MachineID), string(a.SessionID), msg); agent {
+		machine, to, msg, err = s.reviewerMachine(ctx, who), who, moved, nil
+	}
+	if err != nil || to == "" {
 		return err
 	}
 	c, ok := s.session(ctx, machine, to)

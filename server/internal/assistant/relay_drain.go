@@ -827,6 +827,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				if failure == relayFailedRefused {
 					refused = true
 					stays, then = s.relayRefused(machine, id, &msg, err)
+				} else if to, moved, stray := s.strayAgentReceipt(machine, id, msg, failure); stray {
+					refused = true
+					stays, then, _ = s.moveCardAnswer(to, moved)
 				} else if failure != relayFailedInDoubt && failure != relayFailedGone {
 					on = s.logicalExecutionMachine(context.Background(), machine, id)
 					b.mu.Lock()

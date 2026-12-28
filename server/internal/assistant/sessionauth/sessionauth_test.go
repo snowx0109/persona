@@ -307,3 +307,36 @@ func TestIsAssistantSessionExcludesSubagentsAndUnownedAgentIntroduced(t *testing
 		}
 	}
 }
+
+func TestIsOrdinaryAgentSession(t *testing.T) {
+	const dir = "/home/me/.persona/assistant"
+	for _, tc := range []struct {
+		name   string
+		row    *proto.Session
+		dir    string
+		linked bool
+		want   bool
+	}{
+		{name: "task Agent in a repository", row: &proto.Session{Cwd: "/home/me/code/app"}, dir: dir, linked: true, want: true},
+		{name: "Agent without a task", row: &proto.Session{Cwd: "/home/me/code/app"}, dir: dir, want: true},
+		{name: "task Agent on a computer whose directories are not known", row: &proto.Session{Cwd: "/home/me/code/app"}, linked: true, want: true},
+		{name: "task Agent that is not listed", linked: true, want: true},
+		{name: "nothing but a directory to go by", row: &proto.Session{Cwd: "/home/me/code/app"}},
+		{name: "no directory", row: &proto.Session{}, dir: dir},
+		{name: "not listed", dir: dir},
+		{name: "marked as the assistant's", row: &proto.Session{Assistant: true, Cwd: "/home/me/code/app"}, dir: dir, linked: true},
+		{name: "waiting for its runtime", row: &proto.Session{LogicalPlaceholder: true, Cwd: "/home/me/code/app"}, dir: dir, linked: true},
+		{name: "assistant directory", row: &proto.Session{Cwd: dir}, dir: dir, linked: true},
+		{name: "assistant directory of a computer whose directories are not known", row: &proto.Session{Cwd: dir}, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var row proto.Session
+			if tc.row != nil {
+				row = *tc.row
+			}
+			if got := sessionauth.IsOrdinaryAgentSession(row, tc.row != nil, tc.dir, "", tc.linked); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
