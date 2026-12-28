@@ -62,7 +62,9 @@ export function freeSpace(header: HTMLElement): { left: number; right: number } 
   }
   let best = { left: bar.left, right: bar.left };
   let from = bar.left;
-  for (const [left, right] of [...taken.sort((a, b) => a[0] - b[0]), [bar.right, bar.right]]) {
+  taken.push([bar.right, bar.right]);
+  taken.sort((a, b) => a[0] - b[0]);
+  for (const [left, right] of taken) {
     if (left - from >= best.right - best.left) best = { left: from, right: left };
     from = Math.max(from, right);
   }
