@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { CAT, type PetRange } from "./pet-play";
 
 /** The narrowest page, in px, whose header has room for the cat beside its buttons. */
@@ -16,7 +17,7 @@ const WATCHED: MutationObserverInit = { childList: true, subtree: true, attribut
 const CLEAR = 10; // px kept free between the cat and what is beside it
 const CORNER = 12; // px from the page's edge to the cat in the corner
 const CORNER_TAKES = 56; // px at least that the header's end gives up for the corner
-const CONTENT: MutationObserverInit = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "hidden"] };
+const CONTENT: MutationObserverInit = { childList: true, subtree: true, characterData: true, attributes: true };
 const SOLID = "a, button, input, select, textarea, img, svg, canvas, video, [role]";
 const TALLEST = 72; // px; a taller header is a page's title block, which scrolls with it
 
@@ -114,12 +115,12 @@ export function usePetShelf() {
       };
     };
     // The header and what is directly in it: a button whose label unfolds changes no node. Each is observed once, as
-    // observing it again reports its size again.
+    // observing it again reports its size again; its border box, which making room for the corner does not change.
     const watched = new Set<Element>();
     const watch = (header: HTMLElement | null) => {
       const parts = new Set<Element>(header ? [header, ...header.children] : []);
       for (const el of watched) if (!parts.has(el)) { sizes.unobserve(el); watched.delete(el); }
-      for (const el of parts) if (!watched.has(el)) { sizes.observe(el); watched.add(el); }
+      for (const el of parts) if (!watched.has(el)) { sizes.observe(el, { box: "border-box" }); watched.add(el); }
     };
     const find = () => {
       frame = 0;
@@ -139,11 +140,16 @@ export function usePetShelf() {
       const found = header && measure(header);
       setShelf((was) => (same(was, found) ? was : found));
     };
+    // Sizes are told after a frame's layout and before its paint: the cat is out of a button's way in the same frame.
+    const now = () => {
+      cancelAnimationFrame(frame);
+      flushSync(find);
+    };
     const later = () => {
-      frame ||= requestAnimationFrame(find);
+      frame ||= requestAnimationFrame(now);
     };
     // a pane opened or closed beside the shelf changes the shelf's own width
-    const sizes = new ResizeObserver(later);
+    const sizes = new ResizeObserver(now);
     // what is in the header: a title renamed, a button that comes or goes
     const content = new MutationObserver(later);
     // A reply being written changes nodes all the time: nothing is measured for it while the shelf is in the page, nor on
