@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -520,6 +521,23 @@ func TestAnswerReadsAClippedReplyAgain(t *testing.T) {
 	ended := reread
 	ended.Live = false
 	same(t, "host calls for an ended caller", h.take(), []op{ended})
+}
+
+// A decision that refuses a report it could not read whole waits as long as any transcript read; a preview does not.
+func TestAnswerWholeWaitsAsLongAsATranscriptRead(t *testing.T) {
+	items := []proto.Item{{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "cut", FullSize: 4000}}
+	h := &fakeHost{full: map[string]proto.Item{"s1/a1": {ID: "a1", Text: "the whole report"}}}
+	reread := op{Kind: "call", Machine: "box", Args: []string{"session.item"},
+		Params: map[string]any{"session_id": "s1", "item_id": "a1"}, Live: true, Bound: turnread.ReadTimeout}
+	if text, whole := New(h, &Book{}).AnswerWhole(t.Context(), "box", "s1", items, "cut"); !whole || text != "the whole report" {
+		t.Fatalf("AnswerWhole = %q, %v", text, whole)
+	}
+	same(t, "host calls", h.take(), []op{reread})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, whole := New(h, &Book{}).AnswerWhole(ctx, "box", "s1", items, "cut"); whole {
+		t.Fatal("a cancelled read was reported whole")
+	}
 }
 
 func TestAnswerWholeClippedWithoutIDIsNotWhole(t *testing.T) {

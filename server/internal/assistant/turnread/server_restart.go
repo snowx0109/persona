@@ -3,7 +3,6 @@ package turnread
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -24,7 +23,7 @@ func FetchLastTurns(ctx context.Context, base platform.Base, machine, sid string
 		Partial    bool         `json:"partial"`
 		Fallback   bool         `json:"fallback"`
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, ReadTimeout)
 	defer cancel()
 	if err := base.Call(cctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": sid, "turns": turns}, &res); err != nil {
 		return nil, nil, err

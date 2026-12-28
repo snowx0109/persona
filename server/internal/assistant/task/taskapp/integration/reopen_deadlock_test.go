@@ -42,6 +42,9 @@ func (h *reopenDeadlockHub) DeviceCall(ctx context.Context, p assistant.DeviceCa
 	h.startMu.Unlock()
 	if hook != nil {
 		hook(ctx, p)
+		if err := ctx.Err(); err != nil { // a call the hook held past its caller's deadline has no answer
+			return nil, err
+		}
 	}
 	if p.Method == assistantwire.DeviceSessionItems {
 		if failErr == nil {

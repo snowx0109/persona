@@ -18,13 +18,18 @@ import (
 // UserStoppedNotice is the transcript notice for a turn the user stopped.
 const UserStoppedNotice = transcript.InterruptedNotice
 
+// ReadTimeout bounds one read of a session's transcript (session.items, or session.item for a clipped one). A long
+// transcript on a computer reached through another node takes 10 to 15 seconds, so a decision that refuses what it could
+// not read must wait at least this long before it calls the report unreadable.
+const ReadTimeout = 20 * time.Second
+
 // Last reads the latest turn through the owning computer. It retains the exact items so a later asynchronous step
 // cannot mistake a newer turn for this one.
 func Last(ctx context.Context, base platform.Base, machine, session string) (ask, answer string, items []proto.Item, err error) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, ReadTimeout)
 	defer cancel()
 	if err := base.Call(cctx, machine, assistantwire.DeviceSessionItems,
 		map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &res); err != nil {
