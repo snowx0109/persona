@@ -1,24 +1,40 @@
-// The pet cat: what the main chat is doing, as a cat on the header in the page's top right corner, and the way back to it.
-// A page too narrow to spare the room, or with no header there, shows none (use-pet-shelf.ts).
-import { Component, type ReactNode } from "react";
+// The pet cat: what the main chat is doing, as a cat on the page's header, and the way back to it. It has the free space
+// between the title and the buttons to itself, or a place in the corner where that is too narrow; a page with no room, or
+// with no header there, shows none (use-pet-shelf.ts).
+import { Component, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { mainChatHref, onLinkClick } from "../../lib/router";
 import { useMedia } from "../../lib/viewport";
 import { useXiumiPetShown } from "../../lib/xiumi-pet";
 import { REDUCE } from "../../ui/stream/motion";
-import { usePetPose } from "./use-pet-pose";
-import { usePetShelf } from "./use-pet-shelf";
+import { YarnBall } from "./PetToys";
+import { usePetMood } from "./use-pet-mood";
+import { usePetPlay } from "./use-pet-play";
+import { usePetShelf, type PetShelf } from "./use-pet-shelf";
 import { XiumiCat } from "./XiumiCat";
 import "./xiumi-pet.css";
 
-function Pet({ height }: { height: number }) {
-  const pose = usePetPose();
+const onVisibility = (listener: () => void) => {
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+};
+const usePageHidden = () => useSyncExternalStore(onVisibility, () => document.hidden, () => false);
+
+function Pet({ height, range }: PetShelf) {
+  const hidden = usePageHidden();
+  const { mood, waiting } = usePetMood(hidden);
   const still = useMedia(REDUCE);
-  const label = t(`xiumi-pet.${pose}`);
+  const { pose, face, x, move, ball } = usePetPlay({ mood, range, still, hidden });
+  const label = t(`xiumi-pet.${mood !== "play" ? mood : waiting ? "wait" : pose === "sleep" ? "sleep" : "play"}`);
   return (
-    <a href={mainChatHref()} onClick={(e) => onLinkClick(e, { name: "persona" })} className="xiumi-pet" style={{ height }} aria-label={label} title={label}>
-      <XiumiCat pose={pose} still={still} />
-    </a>
+    <div className="xiumi-stage" style={{ height }} data-paused={hidden || undefined}>
+      <a href={mainChatHref()} onClick={(e) => onLinkClick(e, { name: "persona" })} className="xiumi-pet" aria-label={label} title={label}
+        style={{ transform: `translateX(${x}px)`, transition: move ? `transform ${move}ms ${pose === "walk" ? "linear" : "ease-out"}` : "none" }}>
+        <span className="xiumi-turn" data-face={face}><XiumiCat pose={pose} still={still} /></span>
+        {waiting && mood !== "sit" && <span aria-hidden className="xiumi-dot" />}
+      </a>
+      {ball && <YarnBall ball={ball} />}
+    </div>
   );
 }
 
@@ -37,11 +53,11 @@ class PetBoundary extends Component<{ children: ReactNode }, { failed: boolean }
 }
 
 function ShownPet() {
-  const { probe, height } = usePetShelf();
+  const { probe, shelf } = usePetShelf();
   return (
     <>
       <span ref={probe} hidden />
-      {height > 0 && <Pet height={height} />}
+      {shelf && <Pet {...shelf} />}
     </>
   );
 }

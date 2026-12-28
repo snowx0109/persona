@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { petPose, setXiumiPetShown, stretchesAfter, XIUMI_PET_KEY, xiumiPetShown } from "./xiumi-pet";
+import { petMood, setXiumiPetShown, stretchesAfter, XIUMI_PET_KEY, xiumiPetShown } from "./xiumi-pet";
 
 beforeEach(() => {
   localStorage.clear();
@@ -8,17 +8,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe("petPose", () => {
+describe("petMood", () => {
   it.each([
-    [{ working: false, stretching: false, needsYou: false }, "sleep"],
-    [{ working: false, stretching: false, needsYou: true }, "sit"],
-    [{ working: false, stretching: true, needsYou: false }, "stretch"],
-    [{ working: false, stretching: true, needsYou: true }, "stretch"],
-    [{ working: true, stretching: false, needsYou: false }, "work"],
-    [{ working: true, stretching: false, needsYou: true }, "work"],
-    [{ working: true, stretching: true, needsYou: true }, "work"],
-  ] as const)("%o → %s", (mood, pose) => {
-    expect(petPose(mood)).toBe(pose);
+    [{ working: false, stretching: false, looking: false }, "play"],
+    [{ working: false, stretching: false, looking: true }, "sit"],
+    [{ working: false, stretching: true, looking: false }, "stretch"],
+    [{ working: false, stretching: true, looking: true }, "stretch"],
+    [{ working: true, stretching: false, looking: false }, "work"],
+    [{ working: true, stretching: false, looking: true }, "work"],
+    [{ working: true, stretching: true, looking: true }, "work"],
+  ] as const)("%o → %s", (state, mood) => {
+    expect(petMood(state)).toBe(mood);
   });
 });
 

@@ -1,8 +1,10 @@
 {
   "setting": "Xiumi the cat",
-  "setting_hint": "A small cat in the top right corner that shows what your main chat is doing. Click it to go back to the main chat. Saved in this browser only.",
+  "setting_hint": "A small cat at the top of the page. It walks about and plays, and keeps the assistant company at work. Click it to go back to the main chat. Saved in this browser only.",
   "sleep": "Xiumi is asleep. Go to the main chat",
   "work": "Xiumi is awake while the assistant works. Go to the main chat",
   "stretch": "Xiumi stretches: the reply is done. Go to the main chat",
-  "sit": "Xiumi is looking at you: something needs you. Go to the main chat"
+  "sit": "Xiumi is looking at you: something needs you. Go to the main chat",
+  "play": "Xiumi is playing. Go to the main chat",
+  "wait": "Something still needs you. Go to the main chat"
 }

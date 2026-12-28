@@ -44,26 +44,32 @@ if (typeof window !== "undefined") {
 
 export const useXiumiPetShown = () => useSyncExternalStore(subscribe, xiumiPetShown, () => true);
 
-export type PetPose = "sleep" | "work" | "stretch" | "sit";
+/** What the cat is about: `sit` looks at the user, and `play` is everything it does while nothing goes on. */
+export type PetMood = "work" | "stretch" | "sit" | "play";
+/** How it is drawn. */
+export type PetPose = Exclude<PetMood, "play"> | "sleep" | "idle" | "walk" | "groom" | "crouch" | "pounce" | "reach" | "nap";
 
 /** How long the stretch after a finished reply lasts. */
 export const STRETCH_MS = 2600;
+/** How long it looks at the user for something new that waits, before it goes back to playing. */
+export const LOOK_MS = 15_000;
+/** What starts waiting this soon after the cat came is the page still loading what waited before. */
+export const SETTLE_MS = 8_000;
 
-export interface PetMood {
+export interface PetState {
   /** The main chat is thinking, using tools or writing. */
   working: boolean;
-  /** Something waits for the user. */
-  needsYou: boolean;
+  /** Something new waits for the user and it has not looked at them for LOOK_MS yet. */
+  looking: boolean;
   /** A reply finished less than STRETCH_MS ago. */
   stretching: boolean;
 }
 
-/** A turn under way comes first: what already waits for the user stays waiting through it, and would otherwise hide that
- *  the assistant is busy. */
-export function petPose({ working, needsYou, stretching }: PetMood): PetPose {
+/** A turn under way comes first, then its stretch; the look at the user waits for both. */
+export function petMood({ working, looking, stretching }: PetState): PetMood {
   if (working) return "work";
   if (stretching) return "stretch";
-  return needsYou ? "sit" : "sleep";
+  return looking ? "sit" : "play";
 }
 
 /** Whether a turn that just stopped in the same chat ended in a reply. One that failed, was stopped or asks did not. */
