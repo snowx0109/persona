@@ -127,6 +127,33 @@ func WithStartupDelivery(err error) error {
 	return &rpc.Error{Code: code, Message: message, Data: raw}
 }
 
+// WithOriginRefusal gives an older node's bare origin refusal the structured form current nodes send.
+// Older nodes returned the bare message before writing any input, and their once ledger then marked
+// every uncoded error delivered "unknown", which does not mean this message may have landed.
+func WithOriginRefusal(err error) error {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, rpc.ErrDropped) || errors.Is(err, rpc.ErrClosed) {
+		return err
+	}
+	re, ok := errors.AsType[*rpc.Error](err)
+	if !ok || (re.Code != "" && re.Code != "internal") || re.Message != assistantwire.OriginUnavailableMessage {
+		return err
+	}
+	if len(re.Data) > 0 && !json.Valid(re.Data) {
+		return err
+	}
+	switch Delivered(re) {
+	case "", "none", "unknown":
+	default:
+		return err
+	}
+	data, _ := json.Marshal(map[string]string{
+		"delivered": "none",
+		"reason":    assistantwire.ReasonOriginUnavailable,
+	})
+	return &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Message: re.Message, Data: data}
+}
+
 // ProfileRefused: the node refused a config_dir because the launcher runs another agent than Claude Code, before
 // starting anything (assistantwire.ConfigDirClaudeOnly; its own words, also from a node older than the constant).
 func ProfileRefused(err error) bool {

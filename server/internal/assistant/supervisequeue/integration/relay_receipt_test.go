@@ -171,9 +171,9 @@ func (originRelayDevices) Canonical(id string) string {
 func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 	const answer = "Synthetic private answer"
 	for _, tc := range []struct {
-		name                       string
-		saved                      map[string]string
-		recoverStart, legacy, late bool
+		name                                      string
+		saved                                     map[string]string
+		recoverStart, legacy, legacyUnknown, late bool
 	}{
 		{name: "saved Inbox start", saved: map[string]string{"machine_id": "server", "origin": "inbox", "by": "start"}, recoverStart: true},
 		{name: "unrestricted Inbox start", saved: map[string]string{"machine_id": "", "origin": "inbox", "by": "start"}, recoverStart: true},
@@ -182,6 +182,7 @@ func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 		{name: "malformed start", saved: map[string]string{"origin": "inbox", "by": "start", "at": "invalid"}},
 		{name: "ordinary start", saved: map[string]string{"origin": "user", "by": "start"}},
 		{name: "legacy and wrong machine", saved: map[string]string{"machine_id": "other", "origin": "inbox", "by": "start"}, legacy: true},
+		{name: "legacy with unknown delivery", saved: map[string]string{"machine_id": "other", "origin": "inbox", "by": "start"}, legacyUnknown: true},
 		{name: "late receipt and guessed origin", saved: map[string]string{"machine_id": "server", "origin": "inbox", "by": "backfill"}, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,6 +193,10 @@ func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 						Data: json.RawMessage(`{"reason":"origin_attestation_unavailable","delivered":"none"}`)}}
 				if tc.legacy {
 					hub.refusal = &rpc.Error{Message: "manager origin attestation unavailable; resume refused"}
+				}
+				if tc.legacyUnknown {
+					hub.refusal = &rpc.Error{Message: "manager origin attestation unavailable; resume refused",
+						Data: json.RawMessage(`{"delivered":"unknown"}`)}
 				}
 				// An undecorated row cannot trigger the ordinary session-list backfill.
 				hub.sessions = []proto.Session{{SessionID: "chat", MachineID: "server", Status: proto.StatusIdle}}

@@ -422,7 +422,7 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	}
 	defer unfence()
 	if logicalSendMethod(method) || method == "assistant.segment.prepare" {
-		defer func() { err = callerror.WithStartupDelivery(err) }()
+		defer func() { err = callerror.WithStartupDelivery(callerror.WithOriginRefusal(err)) }()
 	}
 	defer larkxComponent(s).Starting(machine, method)(&result, &err) // a segment's: under way until it answers (larkxdm/visitor_starts.go)
 	pc.noteDispatched()

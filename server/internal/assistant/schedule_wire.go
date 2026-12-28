@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
@@ -580,6 +581,9 @@ func (s *Service) callDevice(ctx context.Context, call DeviceCall) (json.RawMess
 				}
 				return s.hub.DeviceCall(fctx, call)
 			})
+		}
+		if logicalSendMethod(call.Method) {
+			err = callerror.WithOriginRefusal(err)
 		}
 		return res, err
 	}

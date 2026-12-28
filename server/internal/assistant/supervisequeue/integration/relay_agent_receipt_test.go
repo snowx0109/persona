@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -11,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	devicestate "github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -113,4 +115,72 @@ func TestQueuedAgentReceiptLeavesTheQueue(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Older nodes wrapped a bare origin refusal in their once ledger, marking it delivered "unknown". A receipt already
+// stuck in an ordinary Agent's queue with prior doubt metadata still leaves after two refusals instead of looping.
+func TestQueuedAgentReceiptLeavesOnLegacyUnknownDelivery(t *testing.T) {
+	const agent, receipt = "worker-legacy", "Synthetic card result"
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		var ledger sessionexec.Deliveries
+		_, legacyErr := ledger.OnceQueued("legacy-once", func() (sessionexec.QueueReceipt, error) {
+			return sessionexec.QueueReceipt{}, errors.New(assistantwire.OriginUnavailableMessage)
+		})
+		var re *rpc.Error
+		if !errors.As(legacyErr, &re) || re.Code != "" || !strings.Contains(string(re.Data), `"delivered":"unknown"`) {
+			t.Fatalf("unexpected legacy once error: %#v", legacyErr)
+		}
+
+		st := newSetupTestStore()
+		hub := newSetupTestHub(newFakeClock(now))
+		row := proto.Session{
+			SessionID: agent, MachineID: "server", Status: proto.StatusIdle, Cwd: "/home/me/.persona/scratch/todo_1",
+		}
+		hub.sessions = []proto.Session{
+			{SessionID: "main", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/me/.persona/assistant"},
+			{SessionID: "lead", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/me/.persona/assistant"},
+			row,
+		}
+		hub.setFail(agent, legacyErr)
+		st.todos = []db.TodoRow{{ID: "todo_1", Title: "Fix the login", Origin: "main", CreatedAt: now.Add(-36 * time.Hour), UpdatedAt: now}}
+		st.agents = []db.TodoAgentRow{{TodoID: "todo_1", MachineID: "server", SessionID: agent, LinkedAt: now.Add(-36 * time.Hour), Cwd: row.Cwd}}
+		st.supervision = []db.TodoSupervisionRow{{TodoID: "todo_1", Supervisor: "lead", UpdatedAt: now}}
+		st.seedSetting("assistant", map[string]any{"machine_id": "server", "main": "main"})
+		old := now.Add(-32 * time.Hour)
+		head := map[string]any{
+			"from": "card-1", "tool": "ask_answer", "text": receipt,
+			"at": old, "queued_at": old, "tried_at": now.Add(-20 * time.Second), "doubted_at": old, "looks": 2,
+			"once_id": "legacy-once",
+		}
+		st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{agent: {head}}})
+		svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf,
+			Devices: agentReceiptDevices{autoReviewDevices{hub: &autoReviewHub{sessions: map[string][]proto.Session{"server": hub.sessions}}}}})
+		defer svc.Close()
+		for range 4 {
+			svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+			synctest.Wait()
+			<-time.After(time.Minute)
+		}
+		synctest.Wait()
+
+		if left := len(savedQueueHeads(st, agent)); left != 0 {
+			t.Fatalf("%d messages still wait for %s", left, agent)
+		}
+		if tries := hub.attemptCount(agent); tries != 2 {
+			t.Fatalf("expected 2 refusal attempts, got %d", tries)
+		}
+		if len(hub.deliveredTo(agent)) != 0 {
+			t.Fatal("the refused message was delivered to the Agent")
+		}
+		var got []string
+		for _, sent := range hub.deliveredTo("lead") {
+			if strings.Contains(sent.Text, receipt) {
+				got = append(got, sent.Text)
+			}
+		}
+		if len(got) != 1 || !strings.Contains(got[0], agent) || !strings.Contains(got[0], "todo_1") {
+			t.Fatalf("supervisor got %d receipts: %q", len(got), got)
+		}
+	})
 }
