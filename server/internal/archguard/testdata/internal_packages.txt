@@ -633,3 +633,4 @@ internal/workflowbudget core-capability durable workflow/lineage budget ledger, 
 internal/workspaceboard legacy
 internal/workspacenaming legacy
 internal/writeboundary legacy
+internal/xiumiprojects core-capability xiumi fork only: personal project view metadata in its own state file; not submitted for upstream Core approval

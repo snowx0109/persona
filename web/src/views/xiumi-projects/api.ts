@@ -1,0 +1,239 @@
+// The project view's own state on the hub, and the one copy of it every part of the page draws.
+import { useEffect, useSyncExternalStore } from "react";
+import { ApiError, api, credentialOwner, errorText } from "../../lib/api";
+import { t } from "../../i18n";
+import { byOrder } from "./model";
+import type { Folder, Project, ProjectsState, Repo, TaskMeta, ViewPrefs } from "./types";
+
+const ROOT = "/xiumi/projects";
+const PREFS_DELAY = 500;
+
+interface Reply {
+  id?: string;
+  state: ProjectsState;
+}
+
+export interface ProjectEdit {
+  name?: string;
+  icon?: string;
+  description?: string;
+  folder_id?: string;
+  position?: number;
+  pinned?: boolean;
+  archived?: boolean;
+  direction_id?: string;
+  root_todo_ids?: string[];
+  repos?: Repo[];
+}
+
+export interface FolderEdit {
+  name?: string;
+  parent_id?: string;
+  position?: number;
+}
+
+/** An edit, or how to make it from what the hub holds once the writes before it on the same object are answered. */
+type Later<T, E> = E | ((now: T) => E);
+
+interface Held {
+  owner: string;
+  /** What the hub last said. */
+  base?: ProjectsState;
+  /** The same with what was set here since. */
+  state?: ProjectsState;
+  error?: string;
+}
+
+let held: Held = { owner: "" };
+let reading: Promise<void> | null = null;
+/** How many answers were taken, so an answer knows whether another came in after its request left. */
+let taken = 0;
+/** View choices the hub has not confirmed. */
+let unsaved: ViewPrefs | undefined;
+let prefsTimer: ReturnType<typeof setTimeout> | undefined;
+/** What was set on tasks and is not answered yet, oldest first. */
+let setting: readonly { id: string; edit: TaskMeta }[] = [];
+/** The last write under way for each address. */
+const turns = new Map<string, Promise<unknown>>();
+const listeners = new Set<() => void>();
+
+const set = (next: Held) => {
+  held = next;
+  listeners.forEach((l) => l());
+};
+
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+
+/** Forgets one account's state and everything it had under way. */
+function restart(owner: string): Held {
+  clearTimeout(prefsTimer);
+  unsaved = undefined;
+  setting = [];
+  reading = null;
+  turns.clear();
+  return (held = { owner });
+}
+
+/** Another account's state is never shown, not even for the moment until its own is read. */
+const current = (): Held => (held.owner === credentialOwner() ? held : restart(credentialOwner()));
+
+function drawn(base: ProjectsState): ProjectsState {
+  if (!unsaved && !setting.length) return base;
+  const task_meta = { ...base.task_meta };
+  for (const { id, edit } of setting) task_meta[id] = { ...task_meta[id], ...edit };
+  return { ...base, task_meta, view_prefs: { ...base.view_prefs, ...unsaved } };
+}
+
+function redraw(): void {
+  const now = current();
+  if (now.base) set({ ...now, state: drawn(now.base) });
+}
+
+/** Takes an answer to a request that left when `taken` was `since`. Answers can overtake each other, so an older state
+ *  is dropped when another answer came in meanwhile; when none did, the hub itself went back (a restored file). */
+function accept(owner: string, reply: Reply, since: number): void {
+  if (owner !== credentialOwner()) return;
+  const { base } = current();
+  if (base && reply.state.revision < base.revision && since !== taken) return;
+  taken++;
+  set({ owner, base: reply.state, state: drawn(reply.state) });
+}
+
+/** What went wrong, in words: the two refusals only this feature has, else the hub's own. */
+export function projectsError(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.body.code === "projects_unreadable") return t("xiumi-projects.error_unreadable");
+    if (e.body.code === "folder_cycle") return t("xiumi-projects.error_cycle");
+  }
+  return errorText(e);
+}
+
+export function readProjects(): Promise<void> {
+  const { owner } = current();
+  if (reading) return reading;
+  const since = taken;
+  const read: Promise<void> = api<Reply>(`${ROOT}/state`)
+    .then(
+      (reply) => accept(owner, reply, since),
+      (e: unknown) => {
+        if (owner === credentialOwner()) set({ ...current(), error: projectsError(e) });
+      },
+    )
+    .finally(() => {
+      if (reading === read) reading = null;
+    });
+  return (reading = read);
+}
+
+/** Sends a write once the ones before it to the same address are answered, so the hub gets them in the order they were
+ *  made. After a refusal the state is read again: what is shown may not be what the hub holds. */
+function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?: object | (() => object)): Promise<string> {
+  const { owner } = current();
+  const send = async (): Promise<string> => {
+    if (owner !== credentialOwner()) throw new DOMException("The account changed", "AbortError");
+    const since = taken;
+    try {
+      const reply = await api<Reply>(ROOT + path, { method, ...(json && { json: typeof json === "function" ? json() : json }) });
+      accept(owner, reply, since);
+      return reply.id ?? "";
+    } catch (e) {
+      // a read already under way may have left before this write reached the hub
+      if (owner === credentialOwner()) void (reading ? reading.then(readProjects) : readProjects());
+      throw e;
+    }
+  };
+  const before = turns.get(path);
+  const turn = before ? before.then(send, send) : send();
+  turns.set(path, turn);
+  const done = () => {
+    if (turns.get(path) === turn) turns.delete(path);
+  };
+  turn.then(done, done);
+  return turn;
+}
+
+const enc = encodeURIComponent;
+
+const later = <T extends { id: string }, E extends object>(list: "folders" | "projects", id: string, edit: Later<T, E>) =>
+  typeof edit !== "function"
+    ? edit
+    : () => {
+        const now = (current().base?.[list] as readonly { id: string }[] | undefined)?.find((x) => x.id === id);
+        return now ? edit(now as T) : {}; // gone meanwhile: the hub says so
+      };
+
+export const createFolder = (edit: FolderEdit & { name: string }) => write("POST", "/folders", edit);
+export const editFolder = (id: string, edit: Later<Folder, FolderEdit>) => write("PATCH", `/folders/${enc(id)}`, later<Folder, FolderEdit>("folders", id, edit));
+export const deleteFolder = (id: string) => write("DELETE", `/folders/${enc(id)}`);
+export const createProject = (edit: ProjectEdit & { name: string }) => write("POST", "", edit);
+export const editProject = (id: string, edit: Later<Project, ProjectEdit>) => write("PATCH", `/${enc(id)}`, later<Project, ProjectEdit>("projects", id, edit));
+export const deleteProject = (id: string) => write("DELETE", `/${enc(id)}`);
+
+/** Where a folder or project stands among those beside it, in what the hub last said. */
+export function placeOf(list: "folders" | "projects", id: string): number {
+  const all: readonly (Folder | Project)[] = current().base?.[list] ?? [];
+  const parent = (x: Partial<Folder & Project> | undefined) => x?.parent_id || x?.folder_id || "";
+  const at = parent(all.find((x) => x.id === id));
+  return all.filter((x) => parent(x) === at).sort(byOrder).findIndex((x) => x.id === id);
+}
+
+/** Saves what was set on a task. The page shows it at once, and until the hub answers no other answer hides it. */
+export async function editTaskMeta(id: string, edit: TaskMeta): Promise<void> {
+  const one = { id, edit };
+  const sent = write("PATCH", `/tasks/${enc(id)}/meta`, edit);
+  setting = [...setting, one];
+  redraw();
+  try {
+    await sent;
+  } finally {
+    setting = setting.filter((x) => x !== one);
+    redraw();
+  }
+}
+
+/** Changes how the page is arranged, at once here and a moment later on the hub, so a run of clicks is one write. A
+ *  refused write is not worth interrupting anyone: the choice stays for this visit. */
+export function setPrefs(edit: ViewPrefs): void {
+  const { owner, state } = current();
+  if (!state) return;
+  unsaved = { ...unsaved, ...edit };
+  redraw();
+  clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(() => {
+    const sent = unsaved;
+    if (!sent || owner !== credentialOwner()) return;
+    void write("PUT", "/prefs", () => ({ ...current().base?.view_prefs, ...sent })).then(
+      () => {
+        if (unsaved === sent) unsaved = undefined;
+        redraw();
+      },
+      () => {},
+    );
+  }, PREFS_DELAY);
+}
+
+/** The state, read when the page opens and again when its window comes back to the front. */
+export function useProjects(): { state?: ProjectsState; error?: string } {
+  const now = useSyncExternalStore(subscribe, current);
+  useEffect(() => {
+    void readProjects();
+    const seen = () => {
+      if (document.visibilityState === "visible") void readProjects();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [now.owner]);
+  return now;
+}
+
+/** For tests: forgets what was read. */
+export function resetProjects(): void {
+  restart("");
+}
+
+export const titleOfProject = (p: Pick<Project, "name" | "icon">): string => (p.icon ? `${p.icon} ${p.name}` : p.name);
