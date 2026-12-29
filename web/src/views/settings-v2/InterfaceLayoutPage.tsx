@@ -19,18 +19,6 @@ import { WorkbenchStage } from "./layout-workbench/WorkbenchStage";
 import { WorkbenchToolbar } from "./layout-workbench/WorkbenchToolbar";
 import "./interface-layout.css";
 
-const RegionAdoptionDialog = lazyPage(() =>
-  import("./layout-workbench/RegionAdoptionDialog").then((m) => m.RegionAdoptionDialog),
-);
-
-const OverallAdoptionDialog = lazyPage(() =>
-  import("./layout-workbench/OverallAdoptionDialog").then((m) => m.OverallAdoptionDialog),
-);
-
-const PresetApplyDialog = lazyPage(() =>
-  import("./layout-workbench/PresetApplyDialog").then((m) => m.PresetApplyDialog),
-);
-
 const ServerRegionAdoptionDialog = lazyPage(() =>
   import("./layout-workbench/ServerPlanDialogs").then((m) => m.ServerRegionAdoptionDialog),
 );
@@ -39,10 +27,9 @@ const ServerOverallAdoptionDialog = lazyPage(() =>
   import("./layout-workbench/ServerPlanDialogs").then((m) => m.ServerOverallAdoptionDialog),
 );
 
-const ServerPresetApplyDialog = lazyPage(() =>
-  import("./layout-workbench/ServerPlanDialogs").then((m) => m.ServerPresetApplyDialog),
+const TemplateDiffDialog = lazyPage(() =>
+  import("./layout-workbench/TemplateDiffDialog").then((m) => m.TemplateDiffDialog),
 );
-
 const LayoutTransferDialog = lazyPage(() =>
   import("./layout-workbench/LayoutTransferDialog").then((m) => m.LayoutTransferDialog),
 );
@@ -60,7 +47,8 @@ export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNa
 export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const controller = useWorkbenchController({ onNavigate });
   const [transferMode, setTransferMode] = useState<LayoutTransferMode | null>(null);
-  const { navigation, layout, sidebar, restore, status, undo, adoption, overallAdoption, preset, timelineTakeover, edits } = controller;
+  const [templateDiffOpen, setTemplateDiffOpen] = useState(false);
+  const { navigation, layout, sidebar, restore, status, undo, adoption, overallAdoption, timelineTakeover, edits } = controller;
   const {
     formFactor,
     scene,
@@ -75,7 +63,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     handleSelectZone,
     handleSelectItem,
   } = navigation;
-  const { assistantName, regionsById, previewPinnedSavedPrompts } = layout;
+  const { assistantName, regionsById, shownRegionsById, previewPinnedSavedPrompts } = layout;
   const { navArrangement } = sidebar;
   const { canWritePlacements } = status;
 
@@ -114,17 +102,18 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     onInteractStart: handleCanvasInteractStart,
   });
 
+  const { setScene } = navigation;
   const handleStageSelectItem = useCallback(
     (regionId: string, itemId: string, anchor: HTMLElement | null) => {
       if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
         setFloatBar(null);
         setRegionPopover(null);
-        navigation.setScene("timeline");
+        setScene("timeline");
         return;
       }
       handleSelectItem(regionId, itemId, anchor);
     },
-    [handleSelectItem, navigation, setFloatBar, setRegionPopover],
+    [handleSelectItem, setFloatBar, setRegionPopover, setScene],
   );
 
   const topbarEl = (
@@ -137,6 +126,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       onStepZoom={stepZoom}
       onResetView={resetView}
       onOpenTransfer={setTransferMode}
+      onOpenTemplateDiff={() => setTemplateDiffOpen(true)}
     />
   );
 
@@ -154,7 +144,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       assistantName={assistantName}
       formFactor={formFactor}
       scene={scene}
-      regionsById={regionsById}
+      regionsById={shownRegionsById}
       navArrangement={navArrangement}
       activeRegionId={activeRegionId}
       focusedItemId={focusedItemId}
@@ -236,101 +226,40 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
         onUndo={() => void undo.execute()}
         onDismiss={undo.dismiss}
       />
-      {adoption.useServerPlan
-        ? adoption.activeServerPlan && adoption.activeResolved && typeof document !== "undefined" &&
-          createPortal(
-            <Suspense fallback={null}>
-              <ServerRegionAdoptionDialog
-                serverPlan={adoption.activeServerPlan}
-                resolved={adoption.activeResolved}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                conflictNotice={adoption.conflictNotice}
-                onConfirmServerPlan={(plan, selectedKeys) => void adoption.confirmServerPlan(plan, selectedKeys)}
-                onCancel={adoption.closePreview}
-                onDismiss={overallAdoption.dismiss}
-              />
-            </Suspense>,
-            document.body,
-          )
-        : adoption.activePlan && adoption.activeResolved && (
-            <Suspense fallback={null}>
-              <RegionAdoptionDialog
-                plan={adoption.activePlan}
-                resolved={adoption.activeResolved}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                onConfirm={(plan, selectedKeys) => void adoption.confirmAdoption(plan, selectedKeys)}
-                onCancel={adoption.closePreview}
-                onDismiss={overallAdoption.dismiss}
-              />
-            </Suspense>
-          )}
-      {overallAdoption.open && (overallAdoption.useServerPlan
-        ? typeof document !== "undefined" &&
-          createPortal(
-            <Suspense fallback={null}>
-              <ServerOverallAdoptionDialog
-                serverPlan={overallAdoption.serverPlan}
-                loading={overallAdoption.loading}
-                loadError={overallAdoption.loadError}
-                regionsById={regionsById}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                conflictNotice={overallAdoption.conflictNotice}
-                onConfirmServerPlan={(plan, selectedKeys) => void overallAdoption.confirmServerPlan(plan, selectedKeys)}
-                onRetryLoad={overallAdoption.retryLoad}
-                onCancel={overallAdoption.closePreview}
-              />
-            </Suspense>,
-            document.body,
-          )
-        : (
-            <Suspense fallback={null}>
-              <OverallAdoptionDialog
-                plan={overallAdoption.plan}
-                regionsById={regionsById}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                conflictNotice={overallAdoption.conflictNotice}
-                onConfirm={(plan, selectedKeys) => void overallAdoption.confirm(plan, selectedKeys)}
-                onCancel={overallAdoption.closePreview}
-              />
-            </Suspense>
-          ))}
-      {preset.open && (preset.useServerPlan
-        ? typeof document !== "undefined" &&
-          createPortal(
-            <Suspense fallback={null}>
-              <ServerPresetApplyDialog
-                serverPlan={preset.serverPlan}
-                loading={preset.loading}
-                loadError={preset.loadError}
-                regionsById={regionsById}
-                scope={layout.effectiveScope}
-                presetId={preset.plan.presetId}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                conflictNotice={preset.conflictNotice}
-                onConfirmServerPlan={(plan, selectedKeys) => void preset.confirmServerPlan(plan, selectedKeys)}
-                onRetryLoad={preset.retryLoad}
-                onCancel={preset.closePreview}
-              />
-            </Suspense>,
-            document.body,
-          )
-        : (
-            <Suspense fallback={null}>
-              <PresetApplyDialog
-                plan={preset.plan}
-                canWrite={canWritePlacements}
-                busy={status.busy}
-                conflictNotice={preset.conflictNotice}
-                onConfirm={(plan) => void preset.confirm(plan)}
-                onCancel={preset.closePreview}
-              />
-            </Suspense>
-          ))}
+      {adoption.activeServerPlan && adoption.activeResolved && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <ServerRegionAdoptionDialog
+              serverPlan={adoption.activeServerPlan}
+              resolved={adoption.activeResolved}
+              canWrite={canWritePlacements}
+              busy={status.busy}
+              conflictNotice={adoption.conflictNotice}
+              onConfirmServerPlan={(plan, selectedKeys) => void adoption.confirmServerPlan(plan, selectedKeys)}
+              onCancel={adoption.closePreview}
+              onDismiss={overallAdoption.dismiss}
+            />
+          </Suspense>,
+          document.body,
+        )}
+      {overallAdoption.open && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <ServerOverallAdoptionDialog
+              serverPlan={overallAdoption.serverPlan}
+              loading={overallAdoption.loading}
+              loadError={overallAdoption.loadError}
+              regionsById={regionsById}
+              canWrite={canWritePlacements}
+              busy={status.busy}
+              conflictNotice={overallAdoption.conflictNotice}
+              onConfirmServerPlan={(plan, selectedKeys) => void overallAdoption.confirmServerPlan(plan, selectedKeys)}
+              onRetryLoad={overallAdoption.retryLoad}
+              onCancel={overallAdoption.closePreview}
+            />
+          </Suspense>,
+          document.body,
+        )}
       {timelineTakeover.pending && layout.snapshot && typeof document !== "undefined" &&
         createPortal(
           <Suspense fallback={null}>
@@ -344,6 +273,13 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
               onConfirm={(keepInactive) => void timelineTakeover.confirm(keepInactive)}
               onCancel={timelineTakeover.cancel}
             />
+          </Suspense>,
+          document.body,
+        )}
+      {templateDiffOpen && controller.template.available && typeof document !== "undefined" &&
+        createPortal(
+          <Suspense fallback={null}>
+            <TemplateDiffDialog scope={navigation.effectiveScope} onClose={() => setTemplateDiffOpen(false)} />
           </Suspense>,
           document.body,
         )}

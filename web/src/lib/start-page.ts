@@ -14,12 +14,12 @@ import { feedCacheScope } from "./feed-cache";
 import { useChosenManager } from "./manager-choice";
 import { NAV_PAGES } from "./persona-nav";
 import { adoptOverview, getOverviewPrefs, isSection, keepSections, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewChosen, overviewElsewhere, overviewKept, readOverview, sectionsLocal, type CardEntry, type SectionEntry } from "./overview-cards";
-import { adoptSidebarOmitted, adoptSidebarPrefs, chosen, getSidebarOmitted, getSidebarPrefs, onSidebarPrefsSaved, pageKey, readPrefs, readSidebarOmitted, type SidebarEdit } from "./sidebar-pages";
-import { getHiddenNavPages, hasSidebarVisibility, isProtectedNavPage, setNavPageHidden } from "./sidebar-display";
+import { adoptSidebarEnabled, adoptSidebarOmitted, adoptSidebarPrefs, chosen, getSidebarEnabled, getSidebarOmitted, getSidebarPrefs, onSidebarPrefsSaved, readPrefs, type SidebarEdit } from "./sidebar-pages";
+import { hasSidebarVisibility, hasSidebarVisibilityV2 } from "./sidebar-display";
 import { isResumed } from "./reconnect";
 import { navigate, parse, type Route } from "./router";
 import { enabledNavItems } from "../core/module-host";
-import { getState, onHubEvent, useStore } from "./store";
+import { onHubEvent, useStore } from "./store";
 
 const KEY = "persona.startPage";
 export const savedStartPage = () => localStorage.getItem(KEY) ?? "";
@@ -127,36 +127,20 @@ export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: 
   });
 }
 
-export { hasSidebarVisibility };
+export { hasSidebarVisibility, hasSidebarVisibilityV2 };
 
 let omissionVersion = 0;
+let enabledVersion = 0;
 
-export async function patchSidebarVisibility(op: "omit_page" | "restore_page", key: string): Promise<"unsupported" | "saved"> {
-  const scope = feedCacheScope();
-  if (helloScope !== scope || !hasSidebarVisibility(getState().features)) return "unsupported";
-  const page = pageKey(key);
-  if (!page || isProtectedNavPage(page)) throw new RangeError("Invalid sidebar page");
-  const version = ++omissionVersion;
-  const hello = helloOverview;
-  const result = await api<{ sidebar_omitted?: unknown }>("/navigation", { method: "PATCH", json: { op, page } });
-  if (!Array.isArray(result.sidebar_omitted)) throw new Error("Missing sidebar_omitted");
-  let latestOmitted = result.sidebar_omitted;
-  // Restoring standalone Health also clears a legacy "health" omission so the read-time fallback never re-hides it.
-  if (op === "restore_page" && page === HEALTH_EXTENSION_START_KEY && readSidebarOmitted(latestOmitted).has(LEGACY_HEALTH_START_KEY)) {
-    const cleaned = await api<{ sidebar_omitted?: unknown }>("/navigation", { method: "PATCH", json: { op: "restore_page", page: LEGACY_HEALTH_START_KEY } });
-    if (Array.isArray(cleaned.sidebar_omitted)) latestOmitted = cleaned.sidebar_omitted;
-  }
-  if (hello === helloOverview && scope === feedCacheScope()) {
-    for (const k of getHiddenNavPages()) {
-      const ck = pageKey(k);
-      if (ck === page || (op === "restore_page" && page === HEALTH_EXTENSION_START_KEY && ck === LEGACY_HEALTH_START_KEY)) {
-        setNavPageHidden(k, false);
-      }
-    }
-    if (version === omissionVersion) adoptSidebarOmitted(latestOmitted);
-  }
-  return "saved";
-}
+/** Internal hello/version fence shared with lib/sidebar-visibility-write.ts (loaded only with Settings/Workbench). */
+export const sidebarVisibilitySync = {
+  ready: (scope: string | null) => helloScope === scope,
+  hello: () => helloOverview,
+  nextOmission: () => ++omissionVersion,
+  omission: () => omissionVersion,
+  nextEnabled: () => ++enabledVersion,
+  enabled: () => enabledVersion,
+};
 
 // Edits update this browser immediately; while a hello read is pending, replay their intent on its hub copy before
 // sending the complete arrangement. PUTs go in order, and failed edits remain for the next hello.
@@ -424,12 +408,14 @@ onHubEvent("hello", (msg) => {
   const sidebarSending = sending;
   const sidebarVersion = pushedSidebar;
   const omissions = getSidebarOmitted();
+  const enabledPages = getSidebarEnabled();
   readingSidebar = [...pendingSidebar]; // keep replay intent even if an earlier PUT is acknowledged during this read
-  api<{ start?: string; pages?: unknown; sidebar_omitted?: unknown; overview?: unknown }>("/navigation", { dedupe: false }).then(
+  api<{ start?: string; pages?: unknown; sidebar_omitted?: unknown; sidebar_enabled?: unknown; overview?: unknown }>("/navigation", { dedupe: false }).then(
     (r) => {
       if (overtaken()) return;
       noteStartPageSynced();
       if (omissions === getSidebarOmitted()) adoptSidebarOmitted(r.sidebar_omitted);
+      if (enabledPages === getSidebarEnabled()) adoptSidebarEnabled(r.sidebar_enabled);
       const handover: Record<string, unknown> = {};
       if (typeof r.start === "string") keepStartPage(r.start);
       else if (current) handover.start = current;
@@ -456,6 +442,7 @@ onHubEvent("hello", (msg) => {
       if (overtaken()) return;
       noteStartPageSynced(e);
       if (synced === false && omissions === getSidebarOmitted()) adoptSidebarOmitted([]);
+      if (synced === false && enabledPages === getSidebarEnabled()) adoptSidebarEnabled([]);
       readingSidebar = null;
       if (unsent) sendSidebar();
     },
@@ -467,6 +454,10 @@ onHubEvent("navigation", (msg) => {
   if (Array.isArray(msg.sidebar_omitted) && helloScope === feedCacheScope()) {
     omissionVersion++;
     adoptSidebarOmitted(msg.sidebar_omitted);
+  }
+  if (Array.isArray(msg.sidebar_enabled) && helloScope === feedCacheScope()) {
+    enabledVersion++;
+    adoptSidebarEnabled(msg.sidebar_enabled);
   }
   if (msg.pages && helloScope === feedCacheScope()) {
     pushedSidebar++;

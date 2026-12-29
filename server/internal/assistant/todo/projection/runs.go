@@ -55,10 +55,18 @@ type run struct {
 	orphaned bool
 	kind     runKind
 	card     *proto.Interaction
+	carded   bool // the hub holds a card of this run, also one that card does not name
 }
 
 // noSession is the session of a run the hub does not list: the zero session, never written.
 var noSession proto.Session
+
+// waitsInTerminal says whether what the run waits for can only be answered in its terminal: the hub holds no card of it, its
+// reply asked nothing, a message would not start it, and there is a terminal to go to.
+func (r run) waitsInTerminal() bool {
+	return !r.carded && r.card == nil && r.s.Asks == "" && !r.s.AwaitingFirstMessage &&
+		r.s.PaneID != "" && (r.s.Capabilities == nil || r.s.Capabilities.Terminal)
+}
 
 // title is the run's title as the session list has it, else as the link recorded it.
 func (r run) title() string {
@@ -170,6 +178,7 @@ func activeRuns(f *Facts, now time.Time) []run {
 		if linked == nil && r.found && (r.s.Archived || r.s.IsDeleted()) {
 			continue
 		}
+		r.carded = slices.ContainsFunc(f.Interactions, func(c proto.Interaction) bool { return cardForRun(&c, a) })
 		if f.Canonical != nil {
 			if f.Canonical.ExecutionState == "waiting_agent_input" {
 				for i := range f.Interactions {
@@ -611,19 +620,11 @@ func canWaitSLADuration(f *Facts) (time.Duration, bool) {
 	return canWaitEscalateAfter, true
 }
 
-// BriefingHolds answers, for each to-do id, whether its decision held for a briefing still stands at clock() under an
-// SLA of hours (0: aging disabled) and when that hold ends. It copies what it needs from asks when called (held gives
-// an ask's asked-at time and whether it is held for a briefing), under the caller's lock on the acceptance book, so
-// answering later takes no lock (#39237). loaded false, a book that could not be read, holds nothing.
-func BriefingHolds[A any](loaded bool, asks map[string]A, held func(A) (time.Time, bool), hours int, clock func() time.Time) func(string) (bool, time.Time) {
-	asked := map[string]time.Time{}
-	for id, a := range asks {
-		if at, ok := held(a); loaded && ok {
-			asked[id] = at
-		}
-	}
+// BriefingHolds answers, for each to-do id, whether its decision held for a briefing since the time in held still stands
+// at clock() under an SLA of hours (0: aging disabled) and when that hold ends.
+func BriefingHolds(held map[string]time.Time, hours int, clock func() time.Time) func(string) (bool, time.Time) {
 	return func(id string) (bool, time.Time) {
-		at, ok := asked[id]
+		at, ok := held[id]
 		if !ok {
 			return false, time.Time{}
 		}

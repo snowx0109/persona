@@ -44,6 +44,10 @@ export class PromptSession {
   #settle?: (observe: boolean) => void;
   #finish?: () => void;
   #waiting?: () => boolean;
+  /** The last open request of the foreground has ended, and how. Undefined while one is open or was dropped unanswered: agy
+   *  may still work on that. */
+  ended?: Outcome;
+  #dropped = false;
 
   constructor(acp: PromptTransport, sessionId: string) {
     this.acp = acp;
@@ -104,6 +108,10 @@ export class PromptSession {
         pending.delete(request);
         if (this.#observer === request) {
           this.#observer = undefined;
+          // A stop and the loss of the process are the whole session's, whichever request says so.
+          if (!this.#dropped || reply?.stopReason === "cancelled" || failure !== undefined && this.acp.proc !== this.#child) {
+            this.ended = { result: reply, failure };
+          }
           this.wake();
         }
         if (request.detached) return;
@@ -146,7 +154,12 @@ export class PromptSession {
     };
     this.#settle = observe => {
       // Keep one native receipt for the open session. Only this foreground owns the other requests.
-      if (observe) this.#observer ??= [...pending].find(request => request.sent);
+      if (observe) {
+        const sent = [...pending].filter(request => request.sent);
+        this.#observer ??= sent[0];
+        this.#dropped = sent.length !== 1 || sent[0] !== this.#observer;
+        this.ended = undefined;
+      }
       for (const request of pending) {
         request.detached = true;
         if (request !== this.#observer) request.controller.abort();
@@ -181,15 +194,17 @@ export class PromptSession {
     timeoutMs: number;
     expired: (entry: Entry) => void;
   }): Promise<Entry | undefined> {
-    let waiting: Entry | undefined;
+    let waiting: Entry | undefined, settled: boolean | undefined;
     let deadline = 0;
     while (!options.abandoned()) {
-      const entry = head();
-      if (options.ready() && (!this.open || entry && options.compatible(entry))) return entry;
-      if (entry !== waiting) {
+      const entry = head(), ready = options.ready();
+      // The end of its request ends the turn, also one that late words of its reply made look at work again.
+      if (this.open ? ready && entry && options.compatible(entry) : ready || this.ended) return entry;
+      if (entry !== waiting || ready && !settled && !deadline) { // anew once the foreground has settled
         waiting = entry;
         deadline = entry ? performance.now() + options.timeoutMs : 0;
       }
+      settled = ready;
       if (entry && deadline && performance.now() >= deadline) {
         options.expired(entry);
         deadline = 0;
@@ -306,6 +321,7 @@ export function exportedWork(step: TurnStep) {
 
 interface RetryTurn {
   userText: string;
+  silentMeetingUpdate?: boolean;
   streamingText: string;
   toolActivity?: boolean;
   unverifiedTool?: boolean;
@@ -438,8 +454,23 @@ export function capturePendingInput(turn: RetryTurn & { exportBaseInputs: number
   };
 }
 
+// The room header and room_feed updates ask for silence. Heard questions use the same source but an ask- id.
+// A photo still owes a tool call. Only a withdrawal can finish without one. Check the first provenance block
+// so an owner's pasted meeting message cannot override its author marker.
+export function silentMeetingUpdate(text: string, clientMsgId?: string): boolean {
+  if (!clientMsgId || !/^(?:meeting|artifact|feed|role|photo-withdrawn)-.+/.test(clientMsgId)) return false;
+  const [source] = findLeadingContextBlocks(text).blocks;
+  if (!source || source.name !== source.closeName || !hasContextKind(source.attrs, ["message-source"], true)) return false;
+  try {
+    const meta = JSON.parse(text.slice(source.openEnd, source.closeAt));
+    return meta?.kind === "meeting" && !meta.author;
+  } catch {
+    return false;
+  }
+}
+
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
-  return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
+  return !turn.silentMeetingUpdate && !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
     normalizeStepType(turn.liveSteps[0]?.type) === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
       normalizeStepType(step.type) === "ERROR_MESSAGE" ||
       ["ERROR", "CANCELLED", "CANCELED"].includes(normalizeStepStatus(step.status)));

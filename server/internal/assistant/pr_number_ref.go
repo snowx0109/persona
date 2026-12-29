@@ -259,7 +259,7 @@ func (s *Service) attributedTaskTurn(ctx context.Context, t Todo, a TodoAgent) (
 // reportedTaskPR reads explicit delivery artifacts hidden by clipped session previews. noPR is true only when
 // every active agent's own final closeout explicitly reports a finished, non-PR deliverable.
 func (s *Service) reportedTaskPR(ctx context.Context, t Todo, current string) (pr string, noPR bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, turnread.ReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	active := 0
 	noPR = true

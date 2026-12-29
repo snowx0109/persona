@@ -34,9 +34,6 @@ const (
 	taskFilesMostBytes = 100 << 20
 )
 
-// previewReadTimeout bounds the second read of a clipped answer where the page's own text will do instead.
-const previewReadTimeout = 5 * time.Second
-
 // taskFileLine is a hand-over line in a reply: `file: /a/b`, or `文件：/a/b`.
 // i18n-ignore: the marker matched in an Agent's reply (prompts/agents/task_files.md), not text anyone reads.
 var taskFileLine = lazyre.New(`(?mi)^[ \t]*(?:file|文件)[ \t]*[:：][ \t]*(.+?)[ \t]*$`)
@@ -262,18 +259,14 @@ func oldNodeUpload(err error) bool {
 }
 
 // Answer is a turn's last assistant text whole: the page's text, or the item again when the node cut it
-// (FullSize set) and session.item can give the whole one. A second read that fails, or takes longer than
-// previewReadTimeout, keeps what the page had.
+// (FullSize set) and session.item can give the whole one. A second read that fails keeps what the page had.
 func (c *Component) Answer(ctx context.Context, machine, sid string, items []proto.Item, text string) string {
-	ctx, cancel := context.WithTimeout(ctx, previewReadTimeout)
-	defer cancel()
 	answer, _ := c.AnswerWhole(ctx, machine, sid, items, text)
 	return answer
 }
 
 // AnswerWhole is Answer plus whether the returned text is whole: false when the page clipped the
 // item (FullSize set) and session.item failed, was unavailable, or still returned a clipped or empty item.
-// Acceptance refuses a report that is not whole, so this waits as long as any transcript read does.
 func (c *Component) AnswerWhole(ctx context.Context, machine, sid string, items []proto.Item, text string) (string, bool) {
 	var id string
 	clipped := false
@@ -298,7 +291,7 @@ func (c *Component) AnswerWhole(ctx context.Context, machine, sid string, items 
 	if sid == "" {
 		return text, false
 	}
-	cctx, cancel := context.WithTimeout(ctx, turnread.ReadTimeout)
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var full proto.Item
 	if err := c.host.Call(cctx, machine, "session.item", map[string]any{"session_id": sid, "item_id": id}, &full); err != nil ||

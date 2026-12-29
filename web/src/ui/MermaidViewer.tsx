@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../i18n";
 import { useCloseOnBack } from "../lib/back-close";
@@ -6,6 +6,7 @@ import { listenZoomGestures, type At } from "../lib/zoom-gestures";
 import { IconButton } from "./atoms";
 import { NARROW, useMedia } from "./media-query";
 import { useEscapeClose, useModalFocus } from "./overlay";
+import { useVisualExport, VisualExportMenu } from "./VisualExportMenu";
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
@@ -44,6 +45,13 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
   const stage = useRef<HTMLDivElement>(null);
   const drawing = useRef<HTMLDivElement>(null);
   const controls = useRef<{ fit: () => void; zoom: (factor: number) => void } | null>(null);
+  const getDrawing = useCallback(() => drawing.current, []);
+  const exporter = useVisualExport({
+    getElement: getDrawing,
+    fileStem: "Persona-mermaid",
+    options: { padding: 24, resetTransform: true },
+    stopPropagationOnDefer: true,
+  });
   useModalFocus(dialog);
   useCloseOnBack(true, onClose, useMedia(NARROW));
   useEscapeClose(true, onClose);
@@ -76,10 +84,14 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
       return { x: (width * view.zoom - viewport.x) / 2 + INSET, y: (height * view.zoom - viewport.y) / 2 + INSET };
     }
 
-    function panBy({ x, y }: Point) {
+    /** Room the center may move each way: the overflow past an edge, or the free space when the axis fits. */
+    function limits(): Point {
       const over = overflow();
-      const maxX = Math.max(0, over.x);
-      const maxY = Math.max(0, over.y);
+      return { x: Math.abs(over.x), y: Math.abs(over.y) };
+    }
+
+    function panBy({ x, y }: Point) {
+      const { x: maxX, y: maxY } = limits();
       // Zoom can leave the drawing off-center. Let pan move it back without snapping or going farther out.
       setView({
         x: clamp(view.x + x, Math.min(view.x, -maxX), Math.max(view.x, maxX)),
@@ -94,9 +106,7 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
 
     /** The drawing never leaves the window: longer than it, it covers it; shorter, it stays inside. */
     function hold() {
-      const over = overflow();
-      const maxX = Math.abs(over.x);
-      const maxY = Math.abs(over.y);
+      const { x: maxX, y: maxY } = limits();
       setView({ x: clamp(view.x, -maxX, maxX), y: clamp(view.y, -maxY, maxY), zoom: view.zoom });
     }
 
@@ -218,15 +228,34 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
         e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
+      onContextMenu={(e) => e.stopPropagation()}
     >
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-line bg-surface shadow-lg">
-        <div className="flex shrink-0 justify-end gap-2 border-b border-line p-2">
-          <IconButton icon="minus" label={t("ui-mermaid.zoom_out")} size={44} onClick={() => controls.current?.zoom(1 / STEP)} />
-          <IconButton icon="plus" label={t("ui-mermaid.zoom_in")} size={44} onClick={() => controls.current?.zoom(STEP)} />
-          <IconButton icon="external" label={t("ui-mermaid.fit")} size={44} onClick={() => controls.current?.fit()} />
-          <IconButton icon="x" label={t("ui-atoms.close")} size={44} onClick={onClose} />
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-line bg-page shadow-lg">
+        <div className="absolute top-3 right-3 z-10 flex shrink-0 items-center gap-0.5 rounded-control border border-line bg-surface/90 p-1 shadow-overlay backdrop-blur-md">
+          <IconButton
+            icon={exporter.copied ? "check" : "image"}
+            label={t("chat-exportimage.copy_image")}
+            size={36}
+            disabled={exporter.copying}
+            onClick={exporter.handleCopyImage}
+          />
+          <div className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+          <IconButton icon="minus" label={t("ui-mermaid.zoom_out")} size={36} onClick={() => controls.current?.zoom(1 / STEP)} />
+          <IconButton icon="plus" label={t("ui-mermaid.zoom_in")} size={36} onClick={() => controls.current?.zoom(STEP)} />
+          <IconButton icon="external" label={t("ui-mermaid.fit")} size={36} onClick={() => controls.current?.fit()} />
+          <div className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
+          <IconButton icon="x" label={t("ui-atoms.close")} size={36} onClick={onClose} />
         </div>
-        <div ref={stage} data-mermaid-stage="" className="relative min-h-0 flex-1 touch-none cursor-grab overflow-hidden overscroll-none select-none active:cursor-grabbing">
+        <div
+          ref={stage}
+          data-mermaid-stage=""
+          onContextMenu={exporter.onContextMenu}
+          style={{
+            backgroundImage: "radial-gradient(circle, color-mix(in srgb, var(--ink-3) 22%, transparent) 1px, transparent 1px)",
+            backgroundSize: "20px 20px",
+          }}
+          className="relative min-h-0 flex-1 touch-none cursor-grab overflow-hidden overscroll-none select-none active:cursor-grabbing"
+        >
           <div
             ref={drawing}
             className="pointer-events-none absolute top-1/2 left-1/2 [&>svg]:block [&>svg]:h-full [&>svg]:w-full [&>svg]:max-h-none [&>svg]:max-w-none!"
@@ -234,6 +263,13 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
           />
         </div>
       </div>
+      <VisualExportMenu
+        point={exporter.point}
+        onClose={exporter.close}
+        onCopyImage={exporter.handleCopyImage}
+        onDownloadPng={exporter.handleDownloadPng}
+        container={dialog.current}
+      />
     </div>,
     document.body,
   );

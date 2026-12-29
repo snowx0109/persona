@@ -10,10 +10,10 @@ import (
 )
 
 // U8 rapid property tests over the real to-do projection (View, Views, VisitRows, Counts). Randomized task sets
-// cover owner asks, quiet tasks, Can wait decisions (the pinned server count drift), supervised and unsupervised
+// cover owner asks, quiet tasks, Can wait decisions (listed in Needs you and not counted), supervised and unsupervised
 // failed starts and interruptions, superseded/dismissed/deferred/resolved rows, and parent-child part_of graphs
 // (waiting parents and canonical parked parents). The properties assert conservation, no double counting,
-// suppressed-zero (with the can_wait drift explicit), and parent-child once.
+// suppressed-zero, and parent-child once.
 
 type u8RapidKind int
 
@@ -253,14 +253,16 @@ func TestU8RapidProjectionConservationAndNoDoubleCount(t *testing.T) {
 					visited[i].Phase, visited[i].Section, visited[i].Reason, views[i].Phase, views[i].Section, views[i].Reason)
 			}
 		}
-		// Oracle: a row counts iff it is in Needs you, not quiet, and not carried by an open parent.
+		// Oracle: a row counts iff it is in Needs you, not quiet, not carried by an open parent, and not a Can wait
+		// decision held for the briefing.
 		counted := make([]bool, len(list))
 		total, listedNeedsYou := 0, 0
 		for i := range list {
 			if views[i].Section == assistantwire.TodoListSectionNeedsYou && !carried[i] {
 				listedNeedsYou++
 			}
-			counted[i] = views[i].Section == assistantwire.TodoListSectionNeedsYou && !list[i].Quiet && !carried[i]
+			counted[i] = views[i].Section == assistantwire.TodoListSectionNeedsYou && !list[i].Quiet && !carried[i] &&
+				views[i].Reason != assistantwire.TodoReasonCanWait
 			if counted[i] {
 				total++
 			}
@@ -276,16 +278,14 @@ func TestU8RapidProjectionConservationAndNoDoubleCount(t *testing.T) {
 			t.Fatalf("counted %d rows out of %d", total, len(list))
 		}
 		// Quiet tasks: listed in Needs you, never counted.
-		// Can wait drift: the server counts Can wait decisions (pinned U8-P1-4-SERVER-COUNTS-CAN-WAIT).
-		canWaitRows, canWaitCounted := 0, 0
+		// Can wait decisions: listed in Needs you, never counted while the briefing hold lasts.
 		for i := range list {
 			if views[i].Reason == assistantwire.TodoReasonCanWait && views[i].Section == assistantwire.TodoListSectionNeedsYou {
-				canWaitRows++
 				genHits["can_wait:row"]++
 				if counted[i] {
-					canWaitCounted++
-					genHits["can_wait:counted"]++
+					t.Fatalf("can_wait row %s was counted (listed-not-counted)", list[i].ID)
 				}
+				genHits["can_wait:listed_not_counted"]++
 			}
 			if list[i].Quiet {
 				if views[i].Section == assistantwire.TodoListSectionNeedsYou {
@@ -344,16 +344,6 @@ func TestU8RapidProjectionConservationAndNoDoubleCount(t *testing.T) {
 				t.Fatalf("dismissed/deferred row %s was counted", list[i].ID)
 			}
 		}
-		// Can wait decisions that are neither quiet nor carried are counted today (the pinned drift).
-		expectedCanWaitCounted := 0
-		for i := range list {
-			if views[i].Reason == assistantwire.TodoReasonCanWait && views[i].Section == assistantwire.TodoListSectionNeedsYou && !list[i].Quiet && !carried[i] {
-				expectedCanWaitCounted++
-			}
-		}
-		if canWaitCounted != expectedCanWaitCounted || canWaitRows < expectedCanWaitCounted {
-			t.Fatalf("can_wait rows=%d counted=%d, want %d counted (pinned drift)", canWaitRows, canWaitCounted, expectedCanWaitCounted)
-		}
 		// Parent-child once: for every attached pair whose child has an active ask, the pair counts exactly once.
 		if childOf >= 0 {
 			parentIdx := -1
@@ -397,7 +387,7 @@ func TestU8RapidProjectionConservationAndNoDoubleCount(t *testing.T) {
 		"rollup:none", "rollup:waiting_parent", "rollup:parked_canonical", "rollup:parked_legacy",
 		"child:ask", "child:no_ask",
 		"held_card:held", "held_card:escalated",
-		"can_wait:row", "can_wait:counted",
+		"can_wait:row", "can_wait:listed_not_counted",
 		"quiet:listed",
 	})
 }
@@ -453,5 +443,247 @@ func TestU8RapidProjectionViewIsPure(t *testing.T) {
 		"kind:unsupervised_failed_start", "kind:supervised_interrupted", "kind:superseded",
 		"kind:dismissed", "kind:deferred", "kind:resolved", "kind:parked", "kind:held_card",
 		"held_card:held", "held_card:escalated",
+	})
+}
+
+// TestU8RapidRowAttentionStepLedAndFreshness exercises RowAttention, Counts, and Places across randomized
+// non-canonical parent/child trees covering step-led parents (including Can-wait + active work with
+// independent delivery.owner or live run asks), recheck freshness suppression, and multi-child rollups.
+func TestU8RapidRowAttentionStepLedAndFreshness(t *testing.T) {
+	genHits := map[string]int{}
+	parentModes := []string{"plain", "can_wait_idle", "can_wait_working", "recheck", "current"}
+	childModes := []string{"recheck", "current", "can_wait", "quiet_current", "recheck_delivery", "resolved"}
+	nonAlertChildModes := []string{"recheck", "can_wait", "quiet_current", "resolved"}
+	alertChildModes := []string{"current", "recheck_delivery"}
+	scenarios := []string{"random", "step_led_delivery", "recheck_suppressed", "child_lifted_recheck", "multi_current", "quiet_and_live"}
+
+	rapid.Check(t, func(t *rapid.T) {
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		recent := now.Add(-5 * time.Minute)
+		aged := now.Add(-8 * 24 * time.Hour)
+
+		scenario := rapid.SampledFrom(scenarios).Draw(t, "scenario")
+		parentMode := rapid.SampledFrom(parentModes).Draw(t, "parentMode")
+		parentQuiet := rapid.Bool().Draw(t, "parentQuiet")
+		parentDelivery := rapid.Bool().Draw(t, "parentDelivery")
+		parentLiveAsk := rapid.Bool().Draw(t, "parentLiveAsk")
+		childCount := rapid.IntRange(1, 3).Draw(t, "childCount")
+		drawnChildModes := make([]string, childCount)
+		for i := range childCount {
+			drawnChildModes[i] = rapid.SampledFrom(childModes).Draw(t, "childMode")
+		}
+
+		// Stratify rare high-value combinations so every invariant branch is exercised deterministically within
+		// rapid's default 100-iteration budget while keeping all remaining dimensions randomized.
+		switch scenario {
+		case "step_led_delivery":
+			parentMode = "can_wait_working"
+			parentQuiet, parentDelivery, parentLiveAsk = false, true, false
+			drawnChildModes[0] = rapid.SampledFrom([]string{"recheck", "can_wait", "quiet_current"}).Draw(t, "stepLedChild0")
+			for i := 1; i < childCount; i++ {
+				drawnChildModes[i] = rapid.SampledFrom(nonAlertChildModes).Draw(t, "stepLedChild")
+			}
+		case "recheck_suppressed":
+			parentMode = rapid.SampledFrom([]string{"plain", "can_wait_idle", "can_wait_working", "recheck"}).Draw(t, "suppressedParentMode")
+			parentQuiet, parentDelivery, parentLiveAsk = false, false, false
+			for i := range childCount {
+				drawnChildModes[i] = rapid.SampledFrom(nonAlertChildModes).Draw(t, "suppressedChild")
+			}
+			if parentMode != "recheck" {
+				drawnChildModes[0] = "recheck"
+			}
+		case "child_lifted_recheck":
+			parentMode = "recheck"
+			parentQuiet, parentDelivery, parentLiveAsk = false, false, false
+			drawnChildModes[0] = rapid.SampledFrom(alertChildModes).Draw(t, "liftedChild0")
+		case "multi_current":
+			parentQuiet = false
+			if childCount < 2 {
+				childCount = rapid.IntRange(2, 3).Draw(t, "multiChildCount")
+				drawnChildModes = make([]string, childCount)
+				for i := range childCount {
+					drawnChildModes[i] = rapid.SampledFrom(childModes).Draw(t, "multiChildMode")
+				}
+			}
+			drawnChildModes[0] = "current"
+			drawnChildModes[1] = "current"
+		case "quiet_and_live":
+			if rapid.Bool().Draw(t, "forceQuiet") {
+				parentQuiet = true
+			} else {
+				parentQuiet = false
+				parentLiveAsk = true
+			}
+		}
+
+		genHits["parent:"+parentMode]++
+		if parentQuiet {
+			genHits["parent:quiet"]++
+		}
+		if parentDelivery {
+			genHits["parent:delivery_owner"]++
+		}
+		if parentLiveAsk {
+			genHits["parent:live_ask"]++
+		}
+
+		parent := Facts{
+			ID: "p", Title: "Parent task", Project: "release",
+			CreatedAt: recent, UpdatedAt: recent, Quiet: parentQuiet,
+		}
+		if parentDelivery {
+			parent.Delivery = &Delivery{Owner: true, Gate: "Approve release", At: recent}
+		}
+		switch parentMode {
+		case "can_wait_idle":
+			parent.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Briefing choice", ForBriefing: true}
+		case "can_wait_working":
+			parent.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Briefing choice", ForBriefing: true}
+			parent.Agents = append(parent.Agents, Agent{MachineID: "m1", SessionID: "s-work", LinkedAt: &recent})
+			parent.Sessions = append(parent.Sessions, proto.Session{
+				MachineID: "m1", SessionID: "s-work", Title: "Worker",
+				State: proto.StateWorking, StateSince: recent, UpdatedAt: recent,
+			})
+		case "recheck":
+			parent.CreatedAt, parent.UpdatedAt = aged, aged
+			parent.Freshness = assistantwire.TodoFreshnessRecheck
+			parent.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: aged, Question: "Old parent choice"}
+		case "current":
+			parent.Freshness = assistantwire.TodoFreshnessCurrent
+			parent.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Current parent choice"}
+		}
+		if parentLiveAsk {
+			parent.Agents = append(parent.Agents, Agent{MachineID: "m1", SessionID: "s-ask", LinkedAt: &recent})
+			parent.Sessions = append(parent.Sessions, proto.Session{
+				MachineID: "m1", SessionID: "s-ask", Title: "Asker",
+				Status: proto.StatusBlocked, State: proto.StateNeedsYou,
+				StateSince: recent, UpdatedAt: recent, PendingInteractions: 1,
+			})
+			parent.Interactions = append(parent.Interactions, proto.Interaction{
+				ID: "ix-parent", MachineID: "m1", SessionID: "s-ask",
+				Kind: proto.IxQuestion, Delegating: false, CreatedAt: recent,
+			})
+		}
+
+		list := make([]Facts, 1+childCount)
+		list[0] = parent
+		currentChildren := 0
+		anyChildAlerts := false
+		anyChildRecheck := false
+		for i := range childCount {
+			cm := drawnChildModes[i]
+			genHits["child:"+cm]++
+			c := Facts{
+				ID: "c" + string(rune('a'+i)), PartOf: parent.ID, Title: "Step " + string(rune('A'+i)),
+				Project: "release", CreatedAt: recent, UpdatedAt: recent,
+			}
+			switch cm {
+			case "recheck":
+				c.CreatedAt, c.UpdatedAt = aged, aged
+				c.Freshness = assistantwire.TodoFreshnessRecheck
+				c.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: aged, Question: "Old step"}
+				anyChildRecheck = true
+			case "current":
+				c.Freshness = assistantwire.TodoFreshnessCurrent
+				c.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Current step"}
+				anyChildAlerts = true
+				currentChildren++
+			case "can_wait":
+				c.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Held step", ForBriefing: true}
+			case "quiet_current":
+				c.Quiet = true
+				c.Freshness = assistantwire.TodoFreshnessCurrent
+				c.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: recent, Question: "Quiet step"}
+			case "recheck_delivery":
+				c.CreatedAt, c.UpdatedAt = aged, aged
+				c.Freshness = assistantwire.TodoFreshnessRecheck
+				c.Ask = &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: aged, Question: "Old step"}
+				c.Delivery = &Delivery{Owner: true, Gate: "Ship", At: recent}
+				anyChildAlerts = true
+			case "resolved":
+				// plain open child with no ask
+			}
+			list[1+i] = c
+		}
+		if currentChildren >= 2 {
+			genHits["children:multi_current"]++
+		}
+
+		views := Views(list, now)
+		stepCarried := carried(list, views)
+		needs, hidden := RowAttention(list, views)
+		counts := Counts(list, views)
+		places := Places(list, views, nil)
+
+		// Every open child must be carried by its non-canonical parent (never counted separately).
+		for i := 1; i < len(list); i++ {
+			if !stepCarried[i] {
+				t.Fatalf("open child %s was not carried by non-canonical parent (view=%+v)", list[i].ID, views[i])
+			}
+		}
+
+		if views[0].Section != assistantwire.TodoListSectionNeedsYou {
+			if needs[0] || hidden[0] || counts.NeedsYou != 0 || places.Counts.NeedsYou != 0 {
+				t.Fatalf("non-needs_you parent %s/%s: needs=%v hidden=%v counts=%+v places=%+v",
+					views[0].Section, views[0].Reason, needs[0], hidden[0], counts, places)
+			}
+			return
+		}
+
+		stepLed := views[0].Line != nil && views[0].Line.Args["step"] != ""
+		if stepLed {
+			genHits["step_led:true"]++
+		} else {
+			genHits["step_led:false"]++
+		}
+
+		// Independent oracle for parent's NeedsYou attention and recheck suppression.
+		wantOwnAlerts := !parentQuiet && (parentDelivery || parentLiveAsk || (!stepLed && parentMode == "current"))
+		wantNeeds := !parentQuiet && (wantOwnAlerts || anyChildAlerts)
+		wantHidden := !parentQuiet && !wantNeeds && ((!stepLed && parentMode == "recheck") || anyChildRecheck)
+
+		if needs[0] != wantNeeds || hidden[0] != wantHidden {
+			t.Fatalf("parentMode=%s quiet=%v delivery=%v liveAsk=%v stepLed=%v anyChildAlerts=%v anyChildRecheck=%v: "+
+				"RowAttention=(needs=%v, hidden=%v), want=(%v, %v) (views=%v)",
+				parentMode, parentQuiet, parentDelivery, parentLiveAsk, stepLed, anyChildAlerts, anyChildRecheck,
+				needs[0], hidden[0], wantNeeds, wantHidden, u8RapidViews(views))
+		}
+		wantCount := 0
+		if wantNeeds {
+			wantCount = 1
+		}
+		if counts.NeedsYou != wantCount {
+			t.Fatalf("Counts.NeedsYou = %d, want %d (needs=%v, views=%v)", counts.NeedsYou, wantCount, needs, u8RapidViews(views))
+		}
+		if places.Counts.NeedsYou != wantCount || places.Places[0].NeedsYou != wantCount {
+			t.Fatalf("Places NeedsYou = %+v, want %d", places, wantCount)
+		}
+		if len(places.Places) > 3 && places.Places[3].NeedsYou != wantCount {
+			t.Fatalf("Project place NeedsYou = %d, want %d", places.Places[3].NeedsYou, wantCount)
+		}
+
+		// Track key semantic outcomes reached by the generator.
+		if stepLed && !parentQuiet && parentDelivery && !parentLiveAsk && !anyChildAlerts {
+			genHits["outcome:step_led_delivery_alert"]++
+		}
+		if !parentQuiet && !wantNeeds && wantHidden {
+			genHits["outcome:recheck_suppressed"]++
+		}
+		if !parentQuiet && parentMode == "recheck" && !parentDelivery && !parentLiveAsk && anyChildAlerts {
+			genHits["outcome:child_lifted_recheck_parent"]++
+		}
+		if !parentQuiet && currentChildren >= 2 && counts.NeedsYou == 1 {
+			genHits["outcome:multi_current_counted_once"]++
+		}
+	})
+
+	u8RapidRequireBranchHits(t, genHits, []string{
+		"parent:plain", "parent:can_wait_idle", "parent:can_wait_working", "parent:recheck", "parent:current",
+		"parent:quiet", "parent:delivery_owner", "parent:live_ask",
+		"child:recheck", "child:current", "child:can_wait", "child:quiet_current", "child:recheck_delivery", "child:resolved",
+		"children:multi_current",
+		"step_led:true", "step_led:false",
+		"outcome:step_led_delivery_alert", "outcome:recheck_suppressed",
+		"outcome:child_lifted_recheck_parent", "outcome:multi_current_counted_once",
 	})
 }

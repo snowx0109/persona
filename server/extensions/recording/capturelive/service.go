@@ -45,11 +45,23 @@ type Service struct {
 	hubRefs    HubSegmentsLoader
 	liveHints  LiveHints
 
+	speechChanged func(id string)
+
+	openCaptures func(ctx context.Context) ([]string, error)
+	stopped      func(ctx context.Context, id string) bool
+
+	// attachedPhone reports whether the phone audio uplink is attached, using
+	// the host's registry shared with the idle sweep. When it is nil, only an
+	// open audio connection (capture feed) counts as an attached source.
+	attachedPhone func(id string) bool
+
 	maxRequestBytes int64
 
-	// now and liveEndWait are fixed in production; tests set them.
-	now         func() time.Time
-	liveEndWait time.Duration
+	// now and the waits are fixed in production; tests set them.
+	now                  func() time.Time
+	livePrepareWait      time.Duration
+	liveEndWait          time.Duration
+	beforeIdleSweepClose func()
 
 	// activeMu guards admission, the quiesce gate and the active set together.
 	// Checking quiesce and registering an activity under the same lock closes
@@ -80,6 +92,7 @@ type Service struct {
 	// markMu is taken last, also under liveMu or a run's own lock.
 	markMu    sync.Mutex
 	liveMarks map[string]liveMark
+	spans     map[string]*speakingSpan
 
 	// streams tracks open feed connections for deterministic drain.
 	feedMu sync.Mutex
@@ -134,7 +147,12 @@ func New(opts ...Option) (*Service, error) {
 		eventSink:       cfg.eventSink,
 		hubRefs:         cfg.hubSegments,
 		liveHints:       cfg.liveHints,
+		speechChanged:   cfg.speechChanged,
+		openCaptures:    cfg.openCaptures,
+		stopped:         cfg.stopped,
+		attachedPhone:   cfg.attachedPhone,
 		now:             time.Now,
+		livePrepareWait: livePrepareWait,
 		liveEndWait:     liveEndWait,
 		maxRequestBytes: cfg.maxRequestBytes,
 		active:          map[*activity]struct{}{},
@@ -142,6 +160,7 @@ func New(opts ...Option) (*Service, error) {
 		recs:            map[string]*recordingState{},
 		liveRuns:        map[string]*LiveTranscriber{},
 		liveMarks:       map[string]liveMark{},
+		spans:           map[string]*speakingSpan{},
 		feeds:           map[*feedConn]struct{}{},
 		subs:            map[string]map[*feedSubscription]struct{}{},
 		interims:        map[string]*LiveInterim{},
@@ -224,15 +243,25 @@ func (s *Service) Drain(ctx context.Context) error {
 	s.activeMu.Lock()
 	if len(s.active) == 0 {
 		s.activeMu.Unlock()
-		return s.closeAllLiveTranscriptions(ctx)
+		return s.EndLiveTranscriptions(ctx)
 	}
 	idle := s.idle
 	s.activeMu.Unlock()
 	select {
 	case <-idle:
-		return s.closeAllLiveTranscriptions(ctx)
+		return s.EndLiveTranscriptions(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// DropFeeds closes the connections of the open capture feeds, as the end of
+// the process does.
+func (s *Service) DropFeeds() {
+	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+	for f := range s.feeds {
+		go func() { _ = f.conn.CloseNow() }()
 	}
 }
 

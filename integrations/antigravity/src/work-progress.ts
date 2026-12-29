@@ -17,7 +17,7 @@ interface Task {
   kind: string;
   started_at?: string;
   command?: string;
-  [nonDaemonShell]?: true;
+  [nonDaemonShell]?: boolean;
 }
 
 interface Inventory {
@@ -37,6 +37,11 @@ export const PROBE_MS = 8 * 60_000;
 export const FOREGROUND_LIMIT_MS = 16 * 60_000;
 export const CONVERSATION_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 export const STALE_WORKING = ".persona-stale-working";
+/**
+ * Beside STALE_WORKING: that step count too when the turn did not end there but its process did. Empty once it is known that
+ * it waited for no background command.
+ */
+export const CUT_TURN = ".persona-cut-turn";
 
 export type StaleWorkingRecord =
   | { kind: "step"; mark: number }
@@ -179,7 +184,8 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     for (const file of [db, `${db}-wal`, generated(id, "logs", "transcript.jsonl"), generated(id, "logs", "transcript_full.jsonl")]) {
       try {
         const stat = statSync(file);
-        if (!requireContent || stat.size > 0) latest = Math.max(latest, stat.mtimeMs);
+        // Whoever only reads a database makes an empty -wal beside it, and Persona reads all the time: that is no write.
+        if (stat.size > 0 || !requireContent && !file.endsWith("-wal")) latest = Math.max(latest, stat.mtimeMs);
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
         if (code !== "ENOENT" && code !== "ENOTDIR") return -1;

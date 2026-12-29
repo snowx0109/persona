@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/acceptgap"
 	"github.com/nwverse/persona/server/internal/assistant/acceptlanding"
@@ -64,7 +65,7 @@ func (s *Service) acceptanceCloseoutGaps(ctx context.Context, t Todo) ([]acceptg
 		if agent.ReleasedAt != nil || agent.DismissedAt != nil || agent.Source == sourceReview || agent.SessionID == "" {
 			continue
 		}
-		readCtx, cancel := context.WithTimeout(ctx, turnread.ReadTimeout)
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		items, _, clipped, attributed, readErr := s.attributedTaskTurn(readCtx, t, agent)
 		cancel()
 		if readErr != nil { // what the read, the computer and its session list say (acceptgap.ClassifyUnread)

@@ -2,7 +2,6 @@
 // The most important one is shown; the list of all of them, in full, floats over the page.
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { t } from "../../../i18n";
-import { COMPACT_FOCUS_PRESET_ID } from "../../../lib/ui-placements-edits";
 import { Icon, type IconName } from "../../../ui/icons";
 import type { WorkbenchController } from "./useWorkbenchController";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
@@ -48,61 +47,44 @@ function workbenchNotices({ layout, status, protectedUndo, overallAdoption }: Wo
   }
   const undo = readOnlyReason ? undefined : protectedUndo.available;
   if (undo) {
-    const preset = undo.preset_id;
     notices.push({
       id: "undo",
       tone: "accent",
       icon: "undo",
-      text: t(
-        preset === COMPACT_FOCUS_PRESET_ID
-          ? "settings-ui-layout.protected_undo_preset_compact_focus_hint"
-          : preset
-            ? "settings-ui-layout.protected_undo_preset_generic_hint"
-            : "settings-ui-layout.protected_undo_hint",
-      ),
+      text: t("settings-ui-layout.protected_undo_hint"),
       detail: undo.scopes?.map((scope) => (
         <span key={scope} className="uil-pop-scope-pill" data-protected-undo-scope={scope}>{scopeLabelFor(scope)}</span>
       )),
       data: {
         "data-testid": "uil-protected-undo-banner",
         "data-protected-undo-revision": undo.revision,
-        "data-protected-undo-preset": preset || undefined,
       },
       action: {
-        label: protectedUndo.undoing
-          ? t("settings-ui-layout.undo_in_progress")
-          : t(preset ? "settings-ui-layout.protected_undo_preset_btn" : "settings-ui-layout.protected_undo_btn"),
+        label: t(protectedUndo.undoing ? "settings-ui-layout.undo_in_progress" : "settings-ui-layout.protected_undo_btn"),
         testId: "uil-protected-undo-btn",
         disabled: !canWritePlacements || protectedUndo.undoing || status.busy,
         run: () => void protectedUndo.execute(),
       },
     });
   }
-  if (overallAdoption.canShowBanner) {
-    const { plan, serverSummary, useServerPlan } = overallAdoption;
-    const totalChanges = useServerPlan ? (serverSummary?.totalChanges ?? 0) : plan.totalChanges;
-    const regionCount = useServerPlan ? (serverSummary?.regionCount ?? 0) : plan.regions.length;
-    const safeCount = useServerPlan ? (serverSummary?.safeCount ?? 0) : plan.safeCount;
-    const customCount = useServerPlan
-      ? ((serverSummary?.overrideCount ?? 0) + (serverSummary?.dormantCount ?? 0))
-      : plan.overrideCount;
-    const digest = useServerPlan ? (serverSummary?.digest ?? "") : plan.recommendationDigest;
-    const scope = useServerPlan ? (serverSummary?.scope ?? layout.effectiveScope) : plan.scope;
+  if (overallAdoption.canShowBanner && overallAdoption.serverSummary) {
+    const { serverSummary } = overallAdoption;
+    const customCount = serverSummary.overrideCount + serverSummary.dormantCount;
     notices.push({
       id: "recommendation",
       tone: "accent",
       icon: "spark",
-      text: t("settings-ui-layout.overall_adopt_banner_title", { count: totalChanges }),
+      text: t("settings-ui-layout.overall_adopt_banner_title", { count: serverSummary.totalChanges }),
       detail: [
-        t("settings-ui-layout.overall_adopt_banner_regions", { count: regionCount }),
-        ...(safeCount > 0 ? [t("settings-ui-layout.adopt_banner_safe", { count: safeCount })] : []),
+        t("settings-ui-layout.overall_adopt_banner_regions", { count: serverSummary.regionCount }),
+        ...(serverSummary.safeCount > 0 ? [t("settings-ui-layout.adopt_banner_safe", { count: serverSummary.safeCount })] : []),
         ...(customCount > 0 ? [t("settings-ui-layout.adopt_banner_custom_kept", { count: customCount })] : []),
       ].join(" · "),
       data: {
         "data-testid": "uil-overall-adopt-banner",
-        "data-overall-adopt-digest": digest,
-        "data-overall-adopt-scope": scope,
-        "data-overall-adopt-total": totalChanges,
+        "data-overall-adopt-digest": serverSummary.digest,
+        "data-overall-adopt-scope": serverSummary.scope,
+        "data-overall-adopt-total": serverSummary.totalChanges,
       },
       action: {
         label: t("settings-ui-layout.overall_adopt_review_btn"),

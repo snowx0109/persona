@@ -280,7 +280,7 @@ describe("ChatView U7 ARK remediations", () => {
     });
     renderSession(sid, "working");
     await settle();
-    // a card that names no row is shown by its time, not held until the reply ends
+    // Unanchored cards render immediately, even during an active turn.
     expect(host.textContent).toContain("Pre-clear free card");
 
     await act(async () => {

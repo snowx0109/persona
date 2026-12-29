@@ -539,17 +539,19 @@ type modelsState struct {
 	secret *secretkey.Box              // secret.key; a key made for this run only in tests
 	quotas staleread.Cache[quotaEntry] // the launchers' quota (models_quota.go)
 
-	CacheMu          sync.Mutex                        `json:"-"`
-	CacheAt          map[string]time.Time              `json:"-"`
-	Have             map[string]map[string]bool        `json:"-"` // machine \x00 launcher → its models (ids and what aliases resolve to)
-	declared         map[string][]string               // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
-	aliases          map[string]map[string]string      // machine \x00 launcher → alias id → its resolved id
-	defaults         map[string]string                 // machine \x00 launcher → its default model's resolved or own id
-	RowsAt           map[string]time.Time              `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
-	Rows             map[string][]proto.AgentModel     `json:"-"`
-	modelRowsChanged time.Time                         // discards cache fills started before a gateway catalog change
-	LocalDefaultsAt  map[string]time.Time              `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
-	LocalDefaults    map[string]*proto.LocalCLIDefault `json:"-"`
+	CacheMu            sync.Mutex                        `json:"-"`
+	CacheAt            map[string]time.Time              `json:"-"`
+	Have               map[string]map[string]bool        `json:"-"` // machine \x00 launcher → its models (ids and what aliases resolve to)
+	partial            map[string]time.Time              // machine \x00 launcher → when a list was last asked for that lacks an extension's models
+	declared           map[string][]string               // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
+	aliases            map[string]map[string]string      // machine \x00 launcher → alias id → its resolved id
+	defaults           map[string]string                 // machine \x00 launcher → its default model's resolved or own id
+	RowsAt             map[string]time.Time              `json:"-"` // machine \x00 launcher (+\x00 purpose) → full row cache timestamp
+	Rows               map[string][]proto.AgentModel     `json:"-"`
+	modelRowsChanged   time.Time                         // discards cache fills started before a gateway catalog change
+	LocalDefaultsAt    map[string]time.Time              `json:"-"` // machine \x00 launcher (or \x00 agent:<name>) → LocalCLIDefault cache timestamp
+	LocalDefaults      map[string]*proto.LocalCLIDefault `json:"-"`
+	localDefaultsAgent map[string]string
 
 	customMu     sync.Mutex // one change of the remembered typed ids at a time (models_custom.go)
 	requestedMu  sync.Mutex // one change of the extensions' requested candidate lists at a time (model_candidates.go)
@@ -563,6 +565,7 @@ type modelsState struct {
 	ZshrcRefreshAgain bool                                 `json:"-"` // a directory change or reconnect came during the refresh
 	// ZshrcSync: how each machine's list came in the last time they were asked (设置 › 模型供应商's 各台电脑).
 	ZshrcSync           map[string]LauncherSync `json:"-"`
+	zshrcPartial        map[string]bool
 	zshrcGen            uint64
 	zshrcMissAt         time.Time
 	zshrcMissStore      platform.Store
@@ -803,17 +806,24 @@ func viewAgent(v LauncherView) string {
 }
 
 func (c *Component) ModelProviders(ctx context.Context) []ModelProvider {
-	launchers := c.ZshrcLaunchers(ctx, false)
-	out := c.connectionProviders(ctx, launchers)
-	if p, ok := c.claudeDesktopProvider(ctx, launchers, out); ok {
-		out = append(out, p) // Agents' only (models_desktop.go)
-	}
+	out := c.launcherProviders(ctx)
 	for _, p := range c.voicePlugins(ctx) {
 		models := make([]proto.ProviderModel, len(p.Models))
 		for i, m := range p.Models {
 			models[i] = proto.ProviderModel{ID: m.ID, Name: m.Name}
 		}
 		out = append(out, ModelProvider{ID: "plugin." + p.ID, Name: p.Name, Kind: "plugin", Model: p.Default, Models: models, Status: p.Error})
+	}
+	return out
+}
+
+// launcherProviders are ModelProviders without the voice extensions. Those are asked each time, five seconds for one that
+// hangs, and none of them runs an Agent.
+func (c *Component) launcherProviders(ctx context.Context) []ModelProvider {
+	launchers := c.ZshrcLaunchers(ctx, false)
+	out := c.connectionProviders(ctx, launchers)
+	if p, ok := c.claudeDesktopProvider(ctx, launchers, out); ok {
+		out = append(out, p) // Agents' only (models_desktop.go)
 	}
 	return out
 }

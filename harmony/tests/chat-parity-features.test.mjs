@@ -41,7 +41,7 @@ registerHooks({
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/TodoWorkspace.ets')) {
       return { url: 'parity-stub:client', shortCircuit: true };
     }
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) {
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor' || specifier === '../core/QuickApprovalGuard' || specifier === '../core/ScreenNotice')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -367,6 +367,43 @@ test('ChatExport truncateExportText tracks CommonMark nested, tilde, indented, a
   assert.match(crOnly.text, /\n```\n\n_\d+ cut_$/);
 });
 
+test('ChatExport closes unclosed fences on non-truncated sections and keeps headings single-line', () => {
+  const exported = exportChatToMarkdown(
+    [
+      { id: 'w1', role: 'work', text: '', work: '~~~sh\necho running' },
+      { id: 'a1', role: 'assistant', speaker: 'Bot\nName', text: 'Interrupted:\n\n````ts\nconst x = 1;' },
+      { id: 'u1', role: 'user', text: 'Next turn stays outside code blocks.' }
+    ],
+    {
+      title: 'Release\r\nAudit\rSummary',
+      machineName: 'Mac\nStudio',
+      modelName: 'claude\r\nsonnet',
+      userSpeaker: 'My\nSelf',
+      workLabel: 'Tool\nLog',
+      includeTimestamps: false,
+      includeWorkSteps: true
+    }
+  );
+
+  assert.equal(exported.truncatedCount, 0);
+  assert.equal(exported.messageCount, 2);
+  assert.equal(exported.workStepCount, 1);
+  assert.match(exported.markdown, /^# Release Audit Summary\n\n> Mac Studio · claude sonnet\n\n---\n\n/);
+  assert.match(exported.markdown, /### Tool Log\n\n~~~sh\necho running\n~~~\n\n---\n\n/);
+  assert.match(exported.markdown, /## Bot Name\n\nInterrupted:\n\n````ts\nconst x = 1;\n````\n\n---\n\n## My Self\n\nNext turn stays outside code blocks\.$/);
+
+  // Whitespace/newline-only labels fall back cleanly to defaults.
+  const fallback = exportChatToMarkdown(
+    [{ id: 'u2', role: 'user', speaker: ' \r\n ', text: 'Hello' }],
+    { title: '\n\r', userSpeaker: '\n', includeTimestamps: false }
+  );
+  assert.match(fallback.markdown, /^# Conversation\n\n---\n\n## Me\n\nHello$/);
+
+  // truncateExportText itself preserves its pure contract for non-truncated inputs.
+  const raw = truncateExportText('```ts\nconst x = 1;', 100);
+  assert.deepEqual(raw, { text: '```ts\nconst x = 1;', truncated: false });
+});
+
 test('QuickCommandPalette exposes opt-in starred, archived, and export actions across locales', () => {
   const groups = buildQuickCommandGroups('', [], {
     showStarred: true,
@@ -568,7 +605,7 @@ test('Wave 23B: Markdown monotonic heading scale across 0.85x-3.20x, Flex table 
   const codeButtons = md.slice(md.indexOf('@Builder codeBlockCardWithMetrics'), md.indexOf(".id('markdown.code.copy')"));
   const [wrap, copy] = codeButtons.split(".id('markdown.code.wrap')");
   assert.match(wrap, /\.responseRegion\(\{[^}]*width: '100%', height: Tokens\.controlBar/);
-  assert.match(copy, /\.responseRegion\(\{[^}]*width: 76, height: Tokens\.controlBar/);
+  assert.match(copy, /\.responseRegion\(\{[^}]*width: '100%', height: Tokens\.controlBar/);
 
   const starred = readEts('components/StarredMessagesSheet.ets');
   assert.match(starred, /maxReadingScale:\s*1\.85/);

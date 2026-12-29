@@ -23,7 +23,7 @@ import { cardLinkWords } from "./card-links";
 import { optionPreviewText } from "../../lib/option-preview";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
 import { isSessionReview } from "../../lib/types";
-import type { Interaction } from "../../lib/types";
+import type { Interaction, ScreenDialog } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
 import { answerBlock, cardToRead, handsBackOnly, isNativeAsyncQuestion } from "../../lib/answer-target";
@@ -46,7 +46,7 @@ import remarkGfm from "../../ui/remark-gfm-parse";
 import type { MenuItem } from "../../ui/menu-model";
 import { cardLine } from "./dock";
 import { ANSWERED_LIST_MAX, cardFold, nextWaiting, showsAnswered } from "./dock-cards";
-import { useCardCut, useFitsAboveRow } from "./card-cut";
+import { scrollBox, useCardCut, useFitsAboveRow } from "./card-cut";
 import { FoldRow } from "./FoldRow";
 import { answeredShown, answeredTally, keptAnswers, latestAnswer, nextRun, runPosition, tallyDetail, answeredHideAt } from "./card-stack";
 import { CardDetails, CardText, WholeText } from "./CardDetails";
@@ -633,8 +633,8 @@ const questionBodyLinks: Components = {
 const foldedQuestionBodyLinks: Components = { a: ({ children }) => <>{children}</> };
 
 /** A question's body, or with `option` an option's preview (lib/option-preview.ts): a well folded past the body's limit,
- *  with Show full text. An option's preview is monospace plain text, its lines and indentation kept (a mockup's columns),
- *  under its option and lined up with the option's words. */
+ *  with Show full text right under the fading line, where the text stops. An option's preview is monospace plain text, its
+ *  lines and indentation kept (a mockup's columns), under its option and lined up with the option's words. */
 function QuestionBodyPreview({ text, markdown, option = false }: { text: string; markdown: boolean; option?: boolean }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -642,6 +642,23 @@ function QuestionBodyPreview({ text, markdown, option = false }: { text: string;
   const limit = useRef<HTMLSpanElement>(null);
   const [size, setSize] = useState({ height: 0, limit: 0 });
   const cut = size.height > size.limit;
+  // What stays where it is on screen while the fold moves: the text as it opens, the button as it closes. When the options
+  // under it are taller than the scroll box, the browser alone can open the text above the view or leave the button there.
+  const place = useRef<{ el: Element; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const held = place.current;
+    const box = limit.current?.parentElement;
+    const scroller = held && scrollBox(held.el);
+    if (!held || !box || !scroller) return;
+    let frame = 0;
+    const hold = () => {
+      scroller.scrollTop += held.el.getBoundingClientRect().top - held.top;
+      if (box.getAnimations?.().length) frame = requestAnimationFrame(hold);
+    };
+    hold();
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   useLayoutEffect(() => {
     const words = content.current;
@@ -663,10 +680,6 @@ function QuestionBodyPreview({ text, markdown, option = false }: { text: string;
   return (
     <div data-question-body data-option-preview={option || undefined} className={cx("min-w-0 rounded-control bg-inset px-3 py-2 font-normal",
       option ? "ml-3 font-mono text-label leading-snug text-ink-2" : "mb-2 text-meta leading-relaxed text-ink")}>
-      {cut && (
-        <DisclosureButton kind="full" open={open} onToggle={() => setOpen((value) => !value)} controls={id}
-          className="mb-1 -ml-2 motion-reduce:[&_*]:transition-none" />
-      )}
       <div id={id} className="question-body-preview relative overflow-clip" data-folded={cut && !open || undefined}
         style={open && cut ? { maxHeight: size.height } : undefined}>
         <span ref={limit} className="question-body-limit" aria-hidden="true" />
@@ -680,6 +693,15 @@ function QuestionBodyPreview({ text, markdown, option = false }: { text: string;
           ) : cut && !open ? text : cardLinkWords(text)}
         </div>
       </div>
+      {cut && (
+        <DisclosureButton kind="full" open={open} controls={id} className="mt-1 -ml-2 motion-reduce:[&_*]:transition-none"
+          onToggle={() => {
+            const box = limit.current?.parentElement;
+            const el = open ? box?.nextElementSibling : box;
+            place.current = el ? { el, top: el.getBoundingClientRect().top } : null;
+            setOpen((value) => !value);
+          }} />
+      )}
     </div>
   );
 }
@@ -1151,9 +1173,11 @@ const SecretRunCard = lazyPage(() => import("./SecretCards").then((m) => m.Secre
 const SecretHandoffCard = lazyPage(() => import("./SecretCards").then((m) => m.SecretHandoffCard));
 const ElicitationCard = lazyPage(() => import("./ElicitationCard").then((m) => m.ElicitationCard));
 const MultiScreenCard = lazyPage(() => import("./MultiScreenCard").then((m) => m.MultiScreenCard));
+// The generic card reuses the command card's warning and live countdown (#23311); its chunk stays lazy.
+const ScreenDeadlineNotice = lazyPage(() => import("./CommandScreenCard").then((m) => m.ScreenDeadlineNotice));
 const ArtifactDraftCard = lazyPage(() => import("../artifacts/ArtifactDraftCard").then((m) => m.ArtifactDraftCard));
 /** Their chunks loaded, so a card draws at once (tests). */
-export const preloadInteractionCards = () => Promise.all([SecretRunCard.preload(), SecretHandoffCard.preload(), ElicitationCard.preload(), MultiScreenCard.preload()]);
+export const preloadInteractionCards = () => Promise.all([SecretRunCard.preload(), SecretHandoffCard.preload(), ElicitationCard.preload(), MultiScreenCard.preload(), ScreenDeadlineNotice.preload()]);
 
 /** An MCP server's form or link while its card loads: its own kicker and title, as ElicitationCard draws them. */
 function ElicitationLoading({ ix }: { ix: Interaction }) {
@@ -1467,6 +1491,14 @@ function ScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; closeBelo
   return isCommandPrompt(ix.dialog) ? <Suspense fallback={<fieldset disabled className="contents">{plain}</fieldset>}><CommandScreenCard ix={ix} onCloseBlockedAgent={closeBelow ? null : undefined} /></Suspense> : plain;
 }
 
+/** The same "is there anything to show" test as screenNotice (lib/command-ask.ts), kept local so importing that reader
+ *  does not pull its command wording onto every first screen (#43954 review): a trimmed warning or a parseable deadline. */
+function screenCardHasNotice(d: ScreenDialog | undefined): boolean {
+  if (d?.warning?.trim()) return true;
+  const deadlineAt = d?.deadline_at;
+  return deadlineAt ? Number.isFinite(Date.parse(deadlineAt)) : false;
+}
+
 function PlainScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; closeBelow: boolean; answersOff: boolean }) {
   const ime = useComposition();
   const input = useRef<HTMLInputElement>(null);
@@ -1542,6 +1574,14 @@ function PlainScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; clos
       {/* long words (a command the hub did not read as one, #6638) fold to their first lines, so the choices under them
           are in view; Details shows them whole beside the chat (#24195) */}
       {d?.detail && <CardText id={`${ix.id}:detail`} title={d?.question || t("chat-interactions.screen_title")} text={d.detail} look="mono" className="mb-2" data-screen-detail="" />}
+      {/* the same risk warning and running countdown a command card shows, for a dialog not read as a command (#23311).
+          Gate the lazy chunk on real content: mounting ScreenDeadlineNotice fetches the whole CommandScreenCard chunk,
+          so a plain card with neither warning nor deadline must never mount it (#43954 review). */}
+      {screenCardHasNotice(d) && (
+        <Suspense fallback={null}>
+          <ScreenDeadlineNotice dialog={d} />
+        </Suspense>
+      )}
       {d?.options?.length ? (
         <div className="flex flex-col gap-0.5">
           {d.options.map((o, i) =>

@@ -11,12 +11,13 @@ contract on the four clients).
 | File | Purpose |
 | --- | --- |
 | `schema.json` | JSON Schema (draft 2020-12 subset used by `scripts/test/test_extension_schema.py`) for `cases.json`. |
-| `cases.json` | `{"version": 1, "cases": [...]}` with the 13 original required scenarios plus 6 branch-rewind defer/reconcile/truncation scenarios (19 total). |
-| `scripts/test/test_chat_timeline_fixtures.py` | Pure Python standard-library validator: schema check plus a reference replay of every event sequence and every expected field, including deferred-buffer promotion, scope-change reconciliation, fail-closed truncated retraction, non-resurrection, the bounded anchor window and tamper probes. |
+| `cases.json` | `{"version": 1, "cases": [...]}` with the 13 original required scenarios plus 7 branch-rewind defer/reconcile/truncation scenarios (20 total). |
+| `replay_manifest.json` | `{"version": 1, "lanes": {...}, "server_formal_trace": {...}}`: per-client replay status for the four client lanes plus the server formal trace emitter. Covered lanes cite an existing test path whose text references `chat-timeline/cases.json` and replays all 20 cases; pending lanes cite a reason and a tracking reference. `server_formal_trace` names the existing server trace test (whose text references `ChatTimelineU7.tla`) and the existing model; it is not a replay of the 20 client cases. Coverage only goes up against the base commit. |
+| `scripts/test/test_chat_timeline_fixtures.py` | Pure Python standard-library validator: schema check plus a reference replay of every event sequence and every expected field, including deferred-buffer promotion, scope-change reconciliation, fail-closed truncated retraction, non-resurrection, the bounded anchor window, the replay-manifest ratchet and tamper probes. |
 
 ## Case shape
 
-- `name`: stable snake_case scenario id; all 13 original names plus the 6 branch-rewind names below are required.
+- `name`: stable snake_case scenario id; all 13 original names plus the 7 branch-rewind names below are required.
 - `anchor_window_limit` (optional positive integer): upper bound used for the stored branch-rewind anchor window and
   its companion anchor collections in this case. Production clients use the explicit constant `512`; minimized cases may
   declare a smaller bound to exercise eviction deterministically.
@@ -138,7 +139,11 @@ post-rewrite anchored card, and every companion collection caps to the same cons
 
 Classify all in-memory cards with the complete, untruncated incoming retraction evidence before bounding the
 retained collections; then cap each set and record explicit truncation flags (`removedItemIdsTruncated`,
-`removedTurnIdsTruncated`, `retiredCardIdsTruncated`) plus compact surviving-turn/item proof metadata. When
+`removedTurnIdsTruncated`, `retiredCardIdsTruncated`) plus compact surviving-turn/item proof metadata. A new branch
+rewind never carries the previous rewrite's surviving-turn proof forward: it rebuilds `survivingTurnIds` strictly from
+the post-rewrite transcript snapshot and drops every id present in the complete merged `removedItemIds`/`removedTurnIds`
+evidence before bounding. Non-destructive older-page reconciliation unions newly observed surviving turn identities from
+the loaded transcript into `survivingTurnIds` while still excluding every removed id and keeping the set bounded. When
 evidence is truncated, a turn-only card that is not a `postRewriteReplacement` and is not proven
 alive by an authoritative surviving turn or item must never default to `keep`: with
 `earlier_history_pending === false` it fails closed to `retire`; with `earlier_history_pending === true` it
@@ -146,7 +151,9 @@ fails closed to `defer` (hidden from active state, no proof while pending, and r
 false without proof). A card that names neither an item nor a turn stays `keep`: the client has no evidence about it
 either way. A genuinely surviving older turn-only card converges to `keep` when the older
 transcript page that proves its turn identity loads. Truncation never resurrects an evicted retracted card
-on a stale replay, including chained rewinds.
+on a stale replay, including chained rewinds: a turn proven surviving by rewrite 1 and retracted by chained
+rewrite 2 is excluded from the rebuilt proof even after accumulated removals evict it from the bounded
+removed-item/removed-turn sets.
 
 ### Events
 
@@ -242,6 +249,30 @@ is an inclusive effective-causal-sequence boundary.
 | `branch_rewind_leave_before_clear_reconciles_deferred` | U7-CONVERGENCE | Loading the older page while `before_clear` is true keeps `c1` deferred and the window unchanged; leaving before-clear reconciles the snapshot and promotes `c1`; final `u1, c1, u4`. |
 | `branch_rewind_leading_slice_trim_bounded_anchor_window` | U7-CONVERGENCE, R4 | With `anchor_window_limit` 2, leading-slice trim swaps `u3` for `u5`, evicts oldest non-live `u3`, promotes `c5`; loading `u1` protects `u1` and newest `u5`, keeps `c1` deferred then promotes it, and every window stays bounded; final `u1, c1, u4, u5, c5`. |
 | `branch_rewind_truncated_retraction_turns_fail_closed` | U7-CONVERGENCE | With `anchor_window_limit` 2, a branch rewind removes three turn identities (`u3`, `u4`, `u5`) so the bounded removed-turn/removed-item/retired-card sets overflow and record truncation. All three retired turn-only cards leave active state immediately. While earlier history is pending, an unknown turn-only card and a stale replay of the evicted `c-removed-0` fail closed to `defer` while the genuinely surviving `c-alive` also waits; loading the older page proving `turn-alive` survives promotes `c-alive`, and unknown/stale cards retire once history is no longer pending and stay retired on a later stale replay; final `u0, u1, u2, c-alive`. |
+| `branch_rewind_chained_stale_surviving_proof_fails_closed` | U7-CONVERGENCE | With `anchor_window_limit` 3, rewrite 1 retracts only `u-tail` and leaves turn `turn-t` surviving; chained rewrite 2 retracts `turn-t` plus three queued node-log items so accumulated removals overflow and evict `turn-t` from both bounded removed sets. `survivingTurnIds` is rebuilt fresh from the post-rewrite snapshot only (never carrying `turn-t` forward). The delayed pre-rewrite turn-only card `c-stale-turn` for `turn-t` defers while history is pending, retires once complete, and stays retired on a stale feed page replay; `c-unknown` also defers then retires. The genuinely surviving post-rewrite-2 `c-survivor` keeps immediately and `c-older` promotes when the older page proves `turn-older-alive` through reconciliation; final `u-old, u-s, c-older, c-survivor`. |
+
+## Replay manifest
+
+`replay_manifest.json` records which client lanes replay all 20 shared cases through their production
+path and, separately, the server's formal trace emitter. `lanes` has one entry for each of the four
+client lanes `web`, `apple`, `android` and `harmony`:
+
+- `covered`: carries `test`, a repository-relative path that must exist, and the test's source text must
+  reference `chat-timeline/cases.json`; the lane's test replays every required case with no skips.
+- `pending`: carries `reason` and `tracking`; the lane has no production replay yet and is tracked as a
+  gap.
+
+`server_formal_trace` carries `test` and `model`: `test` is the existing repository-relative path
+`server/internal/assistant/feedwindow/formal_trace_test.go`, whose source text must reference
+`ChatTimelineU7.tla`, and `model` is the existing repository-relative path
+`spec/formal/ux/chat-timeline/ChatTimelineU7.tla`. The server test emits a trace of the formal model; it
+does not read `cases.json` and is not a replay of the 20 shared client cases.
+
+The validator requires the exact top-level keys, every client lane to be present, covered test paths to
+exist and reference `chat-timeline/cases.json`, both `server_formal_trace` paths to exist as
+repository-relative files with the test referencing `ChatTimelineU7.tla`, and pending entries to name a
+reason and tracking reference. Coverage is a one-way ratchet: against the base commit (`CI_BASE_SHA`,
+else the merge base with `origin/main`), a client lane that was `covered` cannot become `pending`.
 
 ## Verification
 
@@ -250,7 +281,7 @@ python3 -B scripts/test/test_chat_timeline_fixtures.py -v
 ```
 
 The validator checks `cases.json` against `schema.json`, requires all 13 original scenario names and the
-6 additional branch-rewind scenarios (19 total, each once), and replays every event sequence through the
+7 additional branch-rewind scenarios (20 total, each once), and replays every event sequence through the
 reference model, checking every held checkpoint, every optional `window_after_*` window checkpoint,
 every optional `deferred_after_*` deferred-buffer checkpoint,
 `final_order`, `forbidden_before`, causal precedence by effective causal sequence, unique inline ids,
@@ -259,7 +290,8 @@ bubbles, clear floor clipping by effective causal sequence (including a resolved
 `causal_seq` exceeds the floor while its anchor is clipped), branch rewind log pruning and replacement
 state reset, three-state keep/defer/retire classification without cross-coordinate comparison, deferred
 buffer promotion and atomic resolution, scope/before-clear reconciliation, fail-closed bounded
-retraction truncation (overflow eviction, stale replay rejection and surviving older-page convergence),
+retraction truncation (overflow eviction, stale replay rejection, chained-rewrite proof invalidation and surviving
+older-page convergence),
 non-resurrection across pagination and stale pages, bounded anchor-window and retraction set size, settled fallback placement, monotonic
 placement, the skew cases against wall-clock ordering, the untimed Unknown rule and the legacy
 out-of-band separation. Synthetic regression cases additionally cover anchors whose `causal_seq`
@@ -268,4 +300,8 @@ ordering, accepted optimistic send pruning on clear floor and branch rewind, bra
 non-resume catch-up, and reused replacement card ids for settled, resolved and below-clear-floor states.
 Both this validator and the Web contract replay (`web/src/lib/chat-timeline-u7.contract.test.ts`)
 include tamper probes that reject altered expectations, a reversed/omitted promoted card, an altered
-held/window/deferred checkpoint, an oversized anchor window and a cross-coordinate verdict.
+held/window/deferred checkpoint, an oversized anchor window and a cross-coordinate verdict. The validator
+also checks `replay_manifest.json`: the four client lanes, covered test paths whose text references
+`chat-timeline/cases.json`, pending reasons and tracking references, the `server_formal_trace` test and
+model with the test text referencing `ChatTimelineU7.tla`, and the coverage-only-up ratchet against the
+base commit.

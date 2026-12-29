@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,9 @@ func TestWriteAtomicPersistsPrivateJSON(t *testing.T) {
 // directory returns an error, keeps the previous file byte-for-byte, and leaves
 // no temporary file behind.
 func TestWriteAtomicReadOnlyDirPreservesFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permission bits")
 	}
@@ -73,6 +77,8 @@ func TestWriteAtomicReadOnlyDirPreservesFile(t *testing.T) {
 
 	if err := writeAtomic(path, []byte(`{"format":2}`)); err == nil {
 		t.Fatal("expected the write to fail in a read-only directory")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("write failure leaked host path: %v", err)
 	}
 
 	after, err := os.ReadFile(path)
@@ -99,4 +105,72 @@ func assertNoAtomicTempFiles(t *testing.T, dir string) {
 			t.Fatalf("temporary file left behind in %s: %s", dir, name)
 		}
 	}
+}
+
+func TestRememberAndRememberZoneAreAtomicAndDoNotFollowSymlink(t *testing.T) {
+	base := t.TempDir()
+	locDir := filepath.Join(base, "config")
+	locPath := filepath.Join(locDir, locName)
+	oldLocator := Locator
+	Locator = func() string { return locPath }
+	t.Cleanup(func() { Locator = oldLocator })
+
+	dataDir := filepath.Join(base, "data")
+	if err := os.MkdirAll(locDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place symlinks at both locator and zone paths pointing to sentinel files.
+	// Atomic replacement must replace the symlink entry itself and leave sentinel targets intact.
+	locTarget := filepath.Join(base, "loc-sentinel")
+	zoneTarget := filepath.Join(base, "zone-sentinel")
+	if err := os.WriteFile(locTarget, []byte("untouched-loc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zoneTarget, []byte("untouched-zone"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	createTestSymlink(t, locTarget, locPath)
+	zonePath := filepath.Join(dataDir, zoneFile)
+	createTestSymlink(t, zoneTarget, zonePath)
+
+	Remember(dataDir)
+	RememberZone(dataDir, "Asia/Shanghai")
+
+	if got, err := os.ReadFile(locTarget); err != nil || string(got) != "untouched-loc" {
+		t.Fatalf("Remember followed symlink and modified target: %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(zoneTarget); err != nil || string(got) != "untouched-zone" {
+		t.Fatalf("RememberZone followed symlink and modified target: %q (%v)", got, err)
+	}
+	if got, err := Resolve(""); err != nil || got != dataDir {
+		t.Fatalf("Resolve = %q (%v), want %q", got, err, dataDir)
+	}
+	if got := Zone(dataDir).String(); got != "Asia/Shanghai" {
+		t.Fatalf("Zone = %q, want Asia/Shanghai", got)
+	}
+	// Concurrent readers must never see a truncated zone file while RememberZone updates it.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 40; i++ {
+			if i%2 == 0 {
+				RememberZone(dataDir, "Asia/Shanghai")
+			} else {
+				RememberZone(dataDir, "America/New_York")
+			}
+		}
+	}()
+	for i := 0; i < 80; i++ {
+		got := Zone(dataDir).String()
+		if got != "Asia/Shanghai" && got != "America/New_York" {
+			t.Fatalf("concurrent Zone read observed torn/fallback zone %q", got)
+		}
+	}
+	<-done
+	assertNoAtomicTempFiles(t, locDir)
+	assertNoAtomicTempFiles(t, dataDir)
 }

@@ -2,26 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { getOverviewPrefs } from "../../../lib/overview-cards";
 import { saveOverview } from "../../../lib/overview-card-more";
-import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
+import { getSidebarEnabled, getSidebarOmitted, getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
+import { getLocalEnabledNavPages, hasSidebarVisibility, hasSidebarVisibilityV2, resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../../../lib/sidebar-display";
+import { putSidebarVisibility } from "../../../lib/sidebar-visibility-write";
+import { getState } from "../../../lib/store";
 import { fetchPublicUIPlacementPlan } from "../../../lib/ui-placements-plan";
 import {
   allPlanChangeItems,
   buildAdoptTimelineBaselineEdit,
   buildApplyPlanEdit,
-  buildGroupedAdoptOperations,
-  buildOverallAdoptOperations,
   buildResetTimelineScopeOps,
   buildTakeOverTimelineBatch,
-  COMPACT_FOCUS_PRESET_ID,
   filterPlanByRegion,
   isPlanChangeDefaultSelected,
-  planOverallLayoutAdoption,
-  planPresetApply,
-  type OverallAdoptionPlan,
-  type PresetApplyPlan,
-  type RegionAdoptionPlan,
-  type RegionAdoptionPlanOptions,
   type UIPlacementEdit,
 } from "../../../lib/ui-placements-edits";
 import {
@@ -31,7 +25,6 @@ import {
   type UIPlacementIndent,
   type UIPlacementOwnerRef,
   type UIPlacementPlan,
-  type UIPlacementPresetID,
   type UIPlacementScope,
   type UIPlacementTimelineClassID,
   type UIPlacementTimelineDisclosure,
@@ -88,6 +81,7 @@ import { scopeLabelFor, useWorkbenchNavigation, type InterfaceLayoutPageProps } 
 import { useWorkbenchPersistence } from "./useWorkbenchPersistence";
 import { useWorkbenchRestore } from "./useWorkbenchRestore";
 import { useWorkbenchSidebar } from "./useWorkbenchSidebar";
+import { useWorkbenchTemplate, type TemplateChoice } from "./useWorkbenchTemplate";
 
 export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const [pendingPreviews, setPendingPreviews] = useState<readonly PendingPublicPreview[]>([]);
@@ -95,16 +89,10 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const [regionAdoptConflictNotice, setRegionAdoptConflictNotice] = useState<string | null>(null);
   const [overallAdoptOpen, setOverallAdoptOpen] = useState(false);
   const [overallAdoptConflictNotice, setOverallAdoptConflictNotice] = useState<string | null>(null);
-  const [pendingPresetId, setPendingPresetId] = useState<UIPlacementPresetID | null>(null);
-  const [presetConflictNotice, setPresetConflictNotice] = useState<string | null>(null);
   const [serverRecPlan, setServerRecPlan] = useState<UIPlacementPlan | null>(null);
   const [serverRecPlanLoading, setServerRecPlanLoading] = useState(false);
   const [serverRecPlanError, setServerRecPlanError] = useState<string | null>(null);
   const [serverRecPlanRefreshSeq, setServerRecPlanRefreshSeq] = useState(0);
-  const [serverPresetPlan, setServerPresetPlan] = useState<UIPlacementPlan | null>(null);
-  const [serverPresetLoading, setServerPresetLoading] = useState(false);
-  const [serverPresetError, setServerPresetError] = useState<string | null>(null);
-  const [serverPresetRefreshSeq, setServerPresetRefreshSeq] = useState(0);
   const [pendingTimelineTakeover, setPendingTimelineTakeover] = useState<{
     scope: UIPlacementScope;
     followUpOps: readonly UIPlacementEdit[];
@@ -122,20 +110,21 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const persistence = useWorkbenchPersistence(layout, setPendingPreviews);
   const sidebar = useWorkbenchSidebar(layout.sidebarPrefs, persistence.applyLocalEdit);
   const restore = useWorkbenchRestore(layout, persistence, navigation.toolbar);
+  const template = useWorkbenchTemplate(layout, persistence, pendingPreviews);
   const {
     snapshot, displaySnapshot, privateSnapshot, capabilities, timelineTakenOver, sidebarPrefs, overviewPrefs, shownManagerId,
-    effectiveScope, resolvedRegions, regionsById, privateResolved, publicWritable, privateWritable,
+    effectiveScope, resolvedRegions, regionsById, shownRegionsById, privateResolved, publicWritable, privateWritable,
   } = layout;
   const { runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit, saving, privateSaving, protectedUndoing } = persistence;
-  const { restoringAll, restoringHistoryId, retryingSource } = restore;
+  const { restoringHistoryId, retryingSource } = restore;
   const { closeMenu, setConfirmClearHistory } = navigation.toolbar;
   const { pendingCopyTarget, setPendingCopyTarget } = navigation;
-  const restoring = restoringAll || restoringHistoryId !== null || retryingSource !== null;
+  const restoring = restoringHistoryId !== null || retryingSource !== null;
   // A running save does not lock the controls: later edits queue behind it (usePlacementSaveQueue).
   const canWritePlacements = publicWritable && !restoring && !protectedUndoing;
   const canWritePrivate = privateWritable && !restoring;
   const canResetRegion = ({ region, modified }: ResolvedWorkbenchRegion) =>
-    modified && (region.owner === "navigation" || canWritePlacements);
+    (regionsById.get(region.id)?.modified ?? modified) && (region.owner === "navigation" || canWritePlacements);
   const canResetIndent = (resolved: ResolvedWorkbenchRegion) =>
     Boolean(
       canWritePlacements &&
@@ -202,14 +191,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const handleEntryVariantChange = useCallback(
     (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem, variantId: string) => {
       if (!snapshot) return;
-      const ops = buildEntryVariantOps(snapshot, uIPlacementRegionID(region.id), entry, variantId);
+      const ops = buildEntryVariantOps(snapshot, uIPlacementRegionID(region.id), entry, variantId, effectiveScope);
       if (!ops.length) return;
       void runPlacementPatch(ops, {
         undoLabel: t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) }),
         singleEdit: true,
       });
     },
-    [runPlacementPatch, snapshot],
+    [effectiveScope, runPlacementPatch, snapshot],
   );
 
   const handleResetEntry = useCallback(
@@ -229,8 +218,18 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [effectiveScope, runPlacementPatch, displaySnapshot],
   );
 
+  // Panels pass the region as shown. Writes are computed on the complete one, and a step passes over the controls
+  // advanced options leave out, so it always moves the control on screen.
   const handleReorder = useCallback(
-    (resolved: ResolvedWorkbenchRegion, itemId: string, direction: -1 | 1) => {
+    (shown: ResolvedWorkbenchRegion, itemId: string, direction: -1 | 1) => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
+      const shownIds = new Set(shown.items.map((row) => row.item.id));
+      const leftOut = new Set<string>(resolved.items.map((row) => row.item.id).filter((id) => !shownIds.has(id)));
+      const stepFrom = (ids: readonly string[], index: number) => {
+        let next = index + direction;
+        while (next >= 0 && next < ids.length && leftOut.has(ids[next]!)) next += direction;
+        return next;
+      };
       const regionId = uIPlacementRegionID(resolved.region.id);
       const targetId = uIPlacementID(itemId);
       const pos = direction > 0 ? "after" : "before";
@@ -240,7 +239,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         : t("settings-ui-layout.undo_saved_generic");
       const liveIds = resolved.liveEntryIds;
       const liveIdx = liveIds.indexOf(targetId);
-      const liveNextIdx = liveIdx + direction;
+      const liveNextIdx = stepFrom(liveIds, liveIdx);
       // When moving a live entry within live entries, emit pure move_before without adopting unrelated entries.
       if (liveIdx >= 0 && liveNextIdx >= 0 && liveNextIdx < liveIds.length) {
         const ops = buildReorderOps(regionId, liveIds, liveIds[liveIdx]!, liveIds[liveNextIdx]!, pos);
@@ -249,7 +248,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       }
       const { order, adoptable, visibilityById } = reorderableOrderOf(resolved);
       const idx = order.indexOf(targetId);
-      const nextIdx = idx + direction;
+      const nextIdx = stepFrom(order, idx);
       if (idx < 0 || nextIdx < 0 || nextIdx >= order.length || !snapshot) return;
       const ops = buildAdoptAndReorderOps(
         snapshot,
@@ -264,11 +263,12 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [effectiveScope, runPlacementPatch, snapshot],
+    [effectiveScope, regionsById, runPlacementPatch, snapshot],
   );
 
   const handleMoveItem = useCallback(
-    (resolved: ResolvedWorkbenchRegion, fromId: string, toId: string, pos: "before" | "after") => {
+    (shown: ResolvedWorkbenchRegion, fromId: string, toId: string, pos: "before" | "after") => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
       const regionId = uIPlacementRegionID(resolved.region.id);
       const fromPid = uIPlacementID(fromId);
       const toPid = uIPlacementID(toId);
@@ -296,7 +296,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [effectiveScope, runPlacementPatch, snapshot],
+    [effectiveScope, regionsById, runPlacementPatch, snapshot],
   );
 
   // Canvas cross-slot drag & drop commit: one atomic PATCH for set_visibility + set_slot + move_before (#28869 Phase 12-2).
@@ -348,12 +348,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
               (row.visibility !== "pinned" || activeDestinationOf(row) === activeDest),
           )
         : legacyPeers.filter((row) => (row.item.targetRegionId ?? composerResolved.region.id) === entryTargetRegion);
-      const idx = slotPeers.findIndex((row) => row.item.id === entryId);
-      const neighbor = slotPeers[idx + direction];
+      const shownIds = new Set(shownRegionsById.get(COMPOSER_ACTIONS_REGION)?.items.map((row) => row.item.id));
+      const shownPeers = slotPeers.filter((row) => shownIds.has(row.item.id));
+      const idx = shownPeers.findIndex((row) => row.item.id === entryId);
+      const neighbor = shownPeers[idx + direction];
       if (idx < 0 || !neighbor) return;
       handleMoveItem(composerResolved, entryId, neighbor.item.id, direction > 0 ? "after" : "before");
     },
-    [canWritePlacements, handleMoveItem, regionsById, snapshot],
+    [canWritePlacements, handleMoveItem, regionsById, shownRegionsById, snapshot],
   );
 
   // Keyboard & button non-drag alternative: switch a Composer item between in-composer and bottom-bar (#28869 Phase 12-2).
@@ -497,15 +499,41 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   );
 
   const handleResetRegion = useCallback(
-    (resolved: ResolvedWorkbenchRegion) => {
+    (shown: ResolvedWorkbenchRegion) => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
       const { region } = resolved;
       if (region.id === "core/navigation.sidebar-pages") {
         const before = getSidebarPrefs();
+        const state = getState();
+        const syncedV1 = state.conn === "online" && hasSidebarVisibility(state.features);
+        const syncedV2 = state.conn === "online" && hasSidebarVisibilityV2(state.features);
+        const beforeEnabled = syncedV2 ? [...getSidebarEnabled()] : [...getLocalEnabledNavPages()];
+        const beforeOmitted = syncedV1 ? [...getSidebarOmitted()] : [];
+        const resetVisibility = () => {
+          const change: { sidebar_enabled?: string[]; sidebar_omitted?: string[] } = {};
+          if (syncedV2 && beforeEnabled.length > 0) change.sidebar_enabled = [];
+          if (syncedV1 && beforeOmitted.length > 0) change.sidebar_omitted = [];
+          if (Object.keys(change).length > 0) void putSidebarVisibility(change).catch(() => {});
+          if (!syncedV2) resetLocalEnabledNavPages();
+        };
+        const restoreVisibility = () => {
+          const restore: { sidebar_enabled?: string[]; sidebar_omitted?: string[] } = {};
+          if (syncedV2 && beforeEnabled.length > 0) restore.sidebar_enabled = beforeEnabled;
+          if (syncedV1 && beforeOmitted.length > 0) restore.sidebar_omitted = beforeOmitted;
+          if (Object.keys(restore).length > 0) void putSidebarVisibility(restore).catch(() => {});
+          if (!syncedV2) restoreLocalEnabledNavPages(beforeEnabled);
+        };
         applyLocalEdit(
-          () => resetSidebarPrefs(),
+          () => {
+            resetSidebarPrefs();
+            resetVisibility();
+          },
           {
             label: t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }),
-            undo: () => restoreSidebarPrefs(before),
+            undo: () => {
+              restoreSidebarPrefs(before);
+              restoreVisibility();
+            },
           },
         );
         toast(t("settings-ui-layout.reset_slot_done", { area: t(region.titleKey) }), "ok");
@@ -547,7 +575,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         undoLabel: label,
       });
     },
-    [effectiveScope, applyLocalEdit, cancelIndentDebounce, runPlacementPatch, displaySnapshot],
+    [effectiveScope, applyLocalEdit, cancelIndentDebounce, regionsById, runPlacementPatch, displaySnapshot],
   );
 
   const copyDiffPlan = useMemo<CopyScopeDiffPlan | null>(() => {
@@ -555,7 +583,9 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     return planCopyScopeDiff(snapshot, resolvedRegions, effectiveScope, pendingCopyTarget);
   }, [effectiveScope, pendingCopyTarget, resolvedRegions, snapshot]);
 
-  const useServerPlan = capabilities.planV1;
+  // Templates are how Web gets a new arrangement, and what nobody changed already follows Standard. Recommendations would
+  // offer to undo that, so they stay for native layouts and for a hub without templates.
+  const useServerPlan = capabilities.planV1 && !template.available;
   const serverPlanScopeSupported = useMemo(() => {
     const sep = effectiveScope.indexOf(":");
     if (sep <= 0) return false;
@@ -584,7 +614,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     setServerRecPlanError(null);
     fetchPublicUIPlacementPlan({
       scope: effectiveScope,
-      source: { kind: "recommendation" },
       signal: controller.signal,
     }).then(
       (plan) => {
@@ -610,45 +639,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     serverRecPlanRefreshSeq,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (!useServerPlan || !serverPlanScopeSupported || !pendingPresetId || !publicWritable || !snapshot) {
-      setServerPresetPlan(null);
-      setServerPresetLoading(false);
-      setServerPresetError(null);
-      return;
-    }
-    const controller = new AbortController();
-    setServerPresetLoading(true);
-    setServerPresetError(null);
-    fetchPublicUIPlacementPlan({
-      scope: effectiveScope,
-      source: { kind: "preset", preset_id: pendingPresetId },
-      signal: controller.signal,
-    }).then(
-      (plan) => {
-        if (controller.signal.aborted) return;
-        setServerPresetPlan(plan);
-        setServerPresetLoading(false);
-      },
-      () => {
-        if (controller.signal.aborted) return;
-        setServerPresetError(t("settings-ui-layout.plan_load_failed"));
-        setServerPresetLoading(false);
-      },
-    );
-    return () => controller.abort();
-  }, [
-    useServerPlan,
-    serverPlanScopeSupported,
-    pendingPresetId,
-    publicWritable,
-    planOwnerKey,
-    snapshotRevision,
-    snapshotDigest,
-    effectiveScope,
-    serverPresetRefreshSeq,
-  ]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const samePlacementOwner = (a: UIPlacementOwnerRef | undefined, b: UIPlacementOwnerRef | undefined): boolean =>
     Boolean(a && b && a.kind === b.kind && a.hub_scope === b.hub_scope && a.manager_id === b.manager_id);
 
@@ -668,23 +658,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     }
     return filterWorkbenchServerPlan(serverRecPlan, regionsById, layout.isEntryAvailable);
   }, [effectiveScope, layout.isEntryAvailable, regionsById, serverPlanScopeSupported, serverRecPlan, snapshot, useServerPlan]);
-
-  const activeServerPresetPlan = useMemo(() => {
-    if (
-      !useServerPlan ||
-      !serverPlanScopeSupported ||
-      !pendingPresetId ||
-      !serverPresetPlan ||
-      !snapshot ||
-      serverPresetPlan.scope !== effectiveScope ||
-      serverPresetPlan.source.kind !== "preset" ||
-      serverPresetPlan.source.preset_id !== pendingPresetId ||
-      !samePlacementOwner(serverPresetPlan.owner, snapshot.layout.owner)
-    ) {
-      return null;
-    }
-    return filterWorkbenchServerPlan(serverPresetPlan, regionsById, layout.isEntryAvailable);
-  }, [effectiveScope, layout.isEntryAvailable, pendingPresetId, regionsById, serverPlanScopeSupported, serverPresetPlan, snapshot, useServerPlan]);
 
   const serverRegionSummaries = useMemo(() => {
     const map = new Map<
@@ -726,73 +699,23 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     };
   }, [activeServerRecPlan, serverRegionSummaries.size, snapshot?.recommendation.digest]);
 
-  const overallAdoptionPlan = useMemo<OverallAdoptionPlan>(() => {
-    if (useServerPlan) {
-      return {
-        scope: effectiveScope,
-        revision: snapshot?.layout.revision ?? ("" as ReturnType<typeof uIPlacementScope> & never),
-        recommendationDigest: snapshot?.recommendation.digest ?? "",
-        regions: [],
-        totalChanges: 0,
-        safeCount: 0,
-        overrideCount: 0,
-      };
-    }
-    const regionIds: ReturnType<typeof uIPlacementRegionID>[] = [];
-    const optionsByRegion = new Map<string, RegionAdoptionPlanOptions>();
-    for (const resolved of resolvedRegions) {
-      if (resolved.region.owner !== "ui_placements") continue;
-      const regionId = uIPlacementRegionID(resolved.region.id);
-      regionIds.push(regionId);
-      const excludedEntryIds = new Set<string>();
-      const visibilityLockedEntryIds = new Set<string>();
-      for (const item of resolved.region.items) {
-        if (item.hostProtected || !layout.isEntryAvailable(item.id)) excludedEntryIds.add(item.id);
-        if (item.visibilityLocked) visibilityLockedEntryIds.add(item.id);
-      }
-      optionsByRegion.set(regionId, { excludedEntryIds, visibilityLockedEntryIds });
-    }
-    return planOverallLayoutAdoption(snapshot, effectiveScope, regionIds, {
-      regionOptions: (regionId) => optionsByRegion.get(regionId),
-    });
-  }, [effectiveScope, layout.isEntryAvailable, resolvedRegions, snapshot, useServerPlan]);
-
-  const adoptionPlansByRegion = useMemo(() => {
-    const map = new Map<string, RegionAdoptionPlan>();
-    if (useServerPlan) return map;
-    for (const group of overallAdoptionPlan.regions) {
-      map.set(group.regionId, group.plan);
-    }
-    return map;
-  }, [overallAdoptionPlan.regions, useServerPlan]);
-
   const activeDismissDigest = snapshot?.recommendation.digest;
-
   const overallAdoptionDismissed = useDismissedRecommendationDigest(
     snapshot?.layout.owner,
     effectiveScope,
-    activeDismissDigest,
+    useServerPlan ? activeDismissDigest : undefined,
   );
-  const overallSafeCount = useServerPlan
-    ? (serverOverallSummary?.safeCount ?? 0)
-    : overallAdoptionPlan.safeCount;
+  const overallSafeCount = useServerPlan ? (serverOverallSummary?.safeCount ?? 0) : 0;
   const canShowOverallAdoptionBanner =
-    publicWritable && overallSafeCount > 0 && !overallAdoptionDismissed;
+    useServerPlan && publicWritable && overallSafeCount > 0 && !overallAdoptionDismissed;
 
   useEffect(() => {
-    if (overallAdoptOpen && !useServerPlan && (!publicWritable || overallAdoptionPlan.safeCount === 0)) {
+    if (overallAdoptOpen && (!useServerPlan || !publicWritable)) {
       setOverallAdoptOpen(false);
       setOverallAdoptConflictNotice(null);
     }
-    if (overallAdoptOpen && useServerPlan && !publicWritable) {
-      setOverallAdoptOpen(false);
-      setOverallAdoptConflictNotice(null);
-    }
-  }, [overallAdoptOpen, overallAdoptionPlan.safeCount, publicWritable, useServerPlan]);
+  }, [overallAdoptOpen, publicWritable, useServerPlan]);
 
-  const activeAdoptionPlan = !useServerPlan && pendingAdoptionRegionId
-    ? adoptionPlansByRegion.get(pendingAdoptionRegionId) ?? null
-    : null;
   const activeServerRegionPlan = useServerPlan && pendingAdoptionRegionId
     ? serverRegionSummaries.get(pendingAdoptionRegionId)?.plan ?? null
     : null;
@@ -800,21 +723,16 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
 
   useEffect(() => {
     if (!pendingAdoptionRegionId) return;
-    if (!publicWritable) {
+    if (!useServerPlan || !publicWritable) {
       setPendingAdoptionRegionId(null);
       setRegionAdoptConflictNotice(null);
       return;
     }
-    if (!useServerPlan && (!activeAdoptionPlan || activeAdoptionPlan.safeCount === 0)) {
-      setPendingAdoptionRegionId(null);
-      setRegionAdoptConflictNotice(null);
-    }
-    if (useServerPlan && !serverRecPlanLoading && (!activeServerRegionPlan || activeServerRegionPlan.changes.length === 0)) {
+    if (!serverRecPlanLoading && (!activeServerRegionPlan || activeServerRegionPlan.changes.length === 0)) {
       setPendingAdoptionRegionId(null);
       setRegionAdoptConflictNotice(null);
     }
   }, [
-    activeAdoptionPlan,
     activeServerRegionPlan,
     pendingAdoptionRegionId,
     publicWritable,
@@ -824,11 +742,12 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
 
   const handleOpenAdoptPreview = useCallback(
     (regionId: string) => {
+      if (!useServerPlan) return;
       navigation.syncCanvasToRegion(regionId);
       setRegionAdoptConflictNotice(null);
       setPendingAdoptionRegionId(regionId);
     },
-    [navigation],
+    [navigation, useServerPlan],
   );
 
   const handleCloseAdoptPreview = useCallback(() => {
@@ -872,33 +791,13 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [pendingAdoptionRegionId, regionsById, runPlacementPatch, snapshot],
   );
 
-  const handleConfirmGroupedAdopt = useCallback(
-    async (plan: RegionAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
-      if (!snapshot) return;
-      const batch = buildGroupedAdoptOperations(plan, selectedKeys);
-      if (!batch.operations.length || batch.exceedsLimit) return;
-      const resolved = regionsById.get(plan.regionId);
-      const areaTitle = resolved ? t(resolved.region.titleKey) : plan.regionId;
-      const result = await runPlacementPatch(batch.operations, {
-        scope: plan.scope,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.adopt_done", { area: areaTitle }),
-      });
-      if (result?.status === "saved") {
-        setPendingAdoptionRegionId(null);
-      }
-    },
-    [regionsById, runPlacementPatch, snapshot],
-  );
-
   const handleOpenOverallAdoptPreview = useCallback(() => {
-    if (!publicWritable || overallSafeCount === 0) return;
+    if (!useServerPlan || !publicWritable || overallSafeCount === 0) return;
     navigation.setFloatBar(null);
     navigation.setRegionPopover(null);
     setOverallAdoptConflictNotice(null);
     setOverallAdoptOpen(true);
-  }, [navigation, overallSafeCount, publicWritable]);
+  }, [navigation, overallSafeCount, publicWritable, useServerPlan]);
 
   const handleCloseOverallAdoptPreview = useCallback(() => {
     setOverallAdoptOpen(false);
@@ -942,41 +841,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [runPlacementPatch, snapshot],
   );
 
-  const handleConfirmOverallAdopt = useCallback(
-    async (plan: OverallAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
-      if (!snapshot) return;
-      const batch = buildOverallAdoptOperations(plan, selectedKeys);
-      if (!batch.operations.length || batch.exceedsLimit) return;
-      const selectedCount = plan.regions.reduce(
-        (sum, group) => sum + group.changes.filter((change) => selectedKeys.has(change.key)).length,
-        0,
-      );
-      setOverallAdoptConflictNotice(null);
-      const result = await runPlacementPatch(batch.operations, {
-        scope: plan.scope,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.overall_adopt_done", { count: selectedCount }),
-      });
-      if (result?.status === "saved") {
-        setOverallAdoptOpen(false);
-        setOverallAdoptConflictNotice(null);
-      } else if (result?.status === "conflict") {
-        setOverallAdoptConflictNotice(
-          t(
-            result.reason === "outcome_unknown"
-              ? "settings-ui-layout.save_failed_reverted"
-              : "settings-ui-layout.overall_adopt_conflict_refreshed",
-          ),
-        );
-      } else if (result?.status === "read_only") {
-        setOverallAdoptOpen(false);
-        setOverallAdoptConflictNotice(null);
-      }
-    },
-    [runPlacementPatch, snapshot],
-  );
-
   const savingSingleEdit = pendingPreviews.find((preview) => preview.singleEdit)?.singleEdit;
   const protectedUndo = snapshot?.protected_undo;
   const protectedUndoAvailable =
@@ -986,105 +850,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       && (!savingSingleEdit || savingSingleEdit.undoBefore === protectedUndo.revision)
       ? protectedUndo
       : undefined;
-
-  const compactFocusPlan = useMemo<PresetApplyPlan>(
-    () =>
-      useServerPlan
-        ? {
-            available:
-              serverPlanScopeSupported &&
-              Boolean(snapshot?.recommendation.presets?.some((item) => item.id === (pendingPresetId ?? COMPACT_FOCUS_PRESET_ID))),
-            presetId: pendingPresetId ?? COMPACT_FOCUS_PRESET_ID,
-            scope: effectiveScope,
-            revision: snapshot?.layout.revision ?? ("" as ReturnType<typeof uIPlacementScope> & never),
-            changes: [],
-            operations: [],
-            overrideCount: 0,
-            globalChangeCount: 0,
-          }
-        : planPresetApply(snapshot, effectiveScope, pendingPresetId ?? COMPACT_FOCUS_PRESET_ID),
-    [effectiveScope, pendingPresetId, serverPlanScopeSupported, snapshot, useServerPlan],
-  );
-  const presetAvailable = compactFocusPlan.available && !layout.readOnlyReason;
-
-  useEffect(() => {
-    if (pendingPresetId && !presetAvailable) {
-      setPendingPresetId(null);
-      setPresetConflictNotice(null);
-    }
-  }, [pendingPresetId, presetAvailable]);
-
-  const handleOpenPresetPreview = useCallback(() => {
-    if (!presetAvailable) return;
-    navigation.setFloatBar(null);
-    navigation.setRegionPopover(null);
-    setPresetConflictNotice(null);
-    setPendingPresetId(COMPACT_FOCUS_PRESET_ID);
-  }, [navigation, presetAvailable]);
-
-  const handleClosePresetPreview = useCallback(() => {
-    setPendingPresetId(null);
-    setPresetConflictNotice(null);
-  }, []);
-
-  const handleConfirmServerPresetApply = useCallback(
-    async (plan: UIPlacementPlan, selectedKeys: ReadonlySet<string>) => {
-      if (!snapshot) return;
-      const op = buildApplyPlanEdit(plan, selectedKeys);
-      if (!op) return;
-      setPresetConflictNotice(null);
-      const result = await runPlacementPatch([op], {
-        scope: plan.scope,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.preset_compact_focus_done"),
-      });
-      if (result?.status === "saved") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      } else if (result?.status === "conflict") {
-        setPresetConflictNotice(planFailureNoticeFor(result.reason));
-        if (result.reason !== "payload_too_large") {
-          setServerPresetRefreshSeq((seq) => seq + 1);
-        }
-      } else if (result?.status === "read_only") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      }
-    },
-    [runPlacementPatch, snapshot],
-  );
-
-  const handleConfirmPresetApply = useCallback(
-    async (plan: PresetApplyPlan) => {
-      if (!snapshot || !plan.available || !plan.operations.length) return;
-      setPresetConflictNotice(null);
-      const result = await runPlacementPatch(plan.operations, {
-        scope: plan.scope,
-        presetId: plan.presetId,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.preset_compact_focus_done"),
-      });
-      if (result?.status === "saved") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      } else if (result?.status === "conflict") {
-        // Keep the dialog open so the user reviews the refreshed diff from the reread snapshot before confirming again.
-        setPresetConflictNotice(
-          t(
-            result.reason === "outcome_unknown"
-              ? "settings-ui-layout.save_failed_reverted"
-              : "settings-ui-layout.preset_conflict_refreshed",
-          ),
-        );
-      } else if (result?.status === "read_only") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      }
-    },
-    [runPlacementPatch, snapshot],
-  );
 
   const handleRequestCopyToScope = useCallback(
     (targetScope: UIPlacementScope) => {
@@ -1358,6 +1123,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
 
   return {
     navigation, layout, sidebar, restore,
+    template: {
+      ...template,
+      choose: (next: TemplateChoice) => {
+        // An adjustment that was not sent yet belongs to the arrangement being left.
+        cancelIndentDebounce();
+        return template.choose(next);
+      },
+    },
     status: {
       canWritePlacements, canWritePrivate, canResetRegion, canResetIndent, canResetEntry,
       canResetPrivate: canWritePrivate && privateResolved.modified,
@@ -1381,50 +1154,28 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       execute: persistence.executeProtectedUndo,
     },
     adoption: {
-      useServerPlan,
-      plansByRegion: adoptionPlansByRegion,
       serverRegionsById: serverRegionSummaries,
-      activePlan: publicWritable && activeAdoptionPlan && activeAdoptionPlan.safeCount > 0 ? activeAdoptionPlan : null,
       activeServerPlan: publicWritable && activeServerRegionPlan && activeServerRegionPlan.changes.length > 0 ? activeServerRegionPlan : null,
       activeResolved: activeAdoptionResolved,
       conflictNotice: regionAdoptConflictNotice,
       expand: handleOpenAdoptPreview,
       closePreview: handleCloseAdoptPreview,
-      confirmAdoption: handleConfirmGroupedAdopt,
       confirmServerPlan: handleConfirmServerRegionPlan,
     },
     overallAdoption: {
-      useServerPlan,
-      plan: overallAdoptionPlan,
       serverPlan: activeServerRecPlan,
       serverSummary: serverOverallSummary,
       loading: serverRecPlanLoading,
       loadError: serverRecPlanError,
       dismissed: overallAdoptionDismissed,
       canShowBanner: canShowOverallAdoptionBanner,
-      open: overallAdoptOpen && publicWritable && (useServerPlan || overallAdoptionPlan.safeCount > 0),
+      open: overallAdoptOpen && useServerPlan && publicWritable,
       conflictNotice: overallAdoptConflictNotice,
       expand: handleOpenOverallAdoptPreview,
       closePreview: handleCloseOverallAdoptPreview,
       dismiss: handleDismissOverallAdopt,
-      confirm: handleConfirmOverallAdopt,
       confirmServerPlan: handleConfirmServerOverallPlan,
       retryLoad: () => setServerRecPlanRefreshSeq((seq) => seq + 1),
-    },
-    preset: {
-      useServerPlan,
-      available: presetAvailable,
-      open: pendingPresetId !== null && presetAvailable,
-      plan: compactFocusPlan,
-      serverPlan: activeServerPresetPlan,
-      loading: serverPresetLoading,
-      loadError: serverPresetError,
-      conflictNotice: presetConflictNotice,
-      expand: handleOpenPresetPreview,
-      closePreview: handleClosePresetPreview,
-      confirm: handleConfirmPresetApply,
-      confirmServerPlan: handleConfirmServerPresetApply,
-      retryLoad: () => setServerPresetRefreshSeq((seq) => seq + 1),
     },
     timelineTakeover: {
       enabled: capabilities.timelineV2,
