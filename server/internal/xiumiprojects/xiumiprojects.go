@@ -21,10 +21,12 @@ import (
 // BasePath is where the hub mounts the handler; every route is this path or below it.
 const BasePath = "/api/v1/xiumi/projects"
 
-// dirName is the feature's directory in the Persona home, stateFile its only durable file.
+// dirName is the feature's directory in the Persona home, stateFile its only durable file. The version before the last
+// write stands beside it with backupSuffix; nothing reads it, it is there to be put back by hand.
 const (
-	dirName   = "xiumi-projects"
-	stateFile = "state.json"
+	dirName      = "xiumi-projects"
+	stateFile    = "state.json"
+	backupSuffix = ".bak"
 )
 
 // Service answers the project view's routes over one state file. Its lock serializes every read-modify-write, so

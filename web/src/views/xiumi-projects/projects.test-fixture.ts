@@ -1,7 +1,7 @@
 // The hub these tests talk to: /api/v1/xiumi/projects and the Core Task routes the page reads, over plain objects.
 import { vi } from "vitest";
 import type { TaskDetailsResponse, TaskSummary, TaskTimeline } from "../../features/tasks";
-import type { Project, ProjectsState } from "./types";
+import type { Project, ProjectsState, ViewPrefs } from "./types";
 
 export const task = (id: string, over: Record<string, unknown> = {}): TaskSummary =>
   ({ id, title: `Task ${id}`, phase: "idle", priority: "normal", created_at: "2026-03-02T09:00:00Z", updated_at: "2026-03-05T09:00:00Z", kind: "task", ...over }) as unknown as TaskSummary;
@@ -22,11 +22,17 @@ export interface FakeHub {
   details: Record<string, Partial<TaskDetailsResponse["task"]> & { blocks?: { id: string; title: string }[] }>;
   timelines: Record<string, TaskTimeline["events"]>;
   asked: Asked[];
+  /** Holds the answer to a request back until it resolves. */
+  hold?: (asked: Asked) => Promise<void> | undefined;
   /** Answers a write in place of the default one. */
   refuse?: (asked: Asked) => { status: number; body: unknown } | undefined;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+/** What the hub sends back for stored view choices: Go leaves empty ones out, a chosen sort direction never. */
+const sentPrefs = (prefs: ViewPrefs): ViewPrefs =>
+  Object.fromEntries(Object.entries(prefs).filter(([key, value]) => key === "sort_desc" || (Array.isArray(value) ? value.length : value)));
+
 const PROJECTS = "/api/v1/xiumi/projects";
 
 export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
@@ -41,7 +47,7 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       const one = next.projects.find((p) => path === `${PROJECTS}/${p.id}`);
       let id: string | undefined;
       if (meta) next.task_meta[meta] = { ...next.task_meta[meta], ...body };
-      else if (path.endsWith("/prefs")) next.view_prefs = body as ProjectsState["view_prefs"];
+      else if (path.endsWith("/prefs")) next.view_prefs = sentPrefs(body as ViewPrefs);
       else if (path.endsWith("/folders")) next.folders.push({ order: next.folders.length, ...body, id: (id = "fld_new") } as ProjectsState["folders"][number]);
       else if (folder) next.folders = method === "DELETE" ? next.folders.filter((f) => f.id !== folder) : next.folders.map((f) => (f.id === folder ? { ...f, ...body } : f));
       else if (path === PROJECTS) next.projects.push(newProject((id = "prj_new"), body));
@@ -71,7 +77,9 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
     const asked: Asked = { method: init?.method ?? "GET", path: url.pathname, ...(typeof init?.body === "string" && { body: JSON.parse(init.body) as Record<string, unknown> }) };
     hub.asked.push(asked);
     const no = hub.refuse?.(asked);
-    return no ? json(no.body, no.status) : answer(asked.path, url.searchParams, asked.method, asked.body);
+    const reply = no ? json(no.body, no.status) : answer(asked.path, url.searchParams, asked.method, asked.body);
+    await hub.hold?.(asked);
+    return reply;
   });
   return hub;
 }

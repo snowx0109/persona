@@ -5,7 +5,7 @@ import { href, onLinkClick } from "../../lib/router";
 import { Button, cx, IconButton, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
-import { createFolder, createProject, deleteFolder, editFolder, editProject, titleOfProject, projectsError, setPrefs } from "./api";
+import { createFolder, createProject, deleteFolder, editFolder, editProject, placeOf, projectsError, setPrefs, titleOfProject } from "./api";
 import { byOrder, isWithin, treeOf, type Progress, type TreeFolder } from "./model";
 import { NameField } from "./NameField";
 import { ProgressBar } from "./parts";
@@ -85,11 +85,15 @@ export function ProjectTree({ place, counts, onOpen }: { place: string; counts: 
       .sort(byOrder)
       .map((f) => ({ key: f.id, label: f.name, checked: f.id === at, onSelect: () => pick(f.id) })),
   ];
-  const step = (items: readonly { id: string }[], id: string, save: (position: number) => Promise<unknown>): MenuItem[] => {
+  const step = (list: "folders" | "projects", items: readonly { id: string }[], id: string): MenuItem[] => {
+    const save = (by: number) => {
+      const edit = () => ({ position: Math.max(placeOf(list, id) + by, 0) });
+      attempt(list === "folders" ? editFolder(id, edit) : editProject(id, edit));
+    };
     const at = items.findIndex((x) => x.id === id);
     return [
-      { key: "up", label: t("xiumi-projects.move_up"), icon: "arrowUp", disabled: at <= 0, onSelect: () => attempt(save(at - 1)) },
-      { key: "down", label: t("xiumi-projects.move_down"), icon: "arrowDown", disabled: at >= items.length - 1, onSelect: () => attempt(save(at + 1)) },
+      { key: "up", label: t("xiumi-projects.move_up"), icon: "arrowUp", disabled: at <= 0, onSelect: () => save(-1) },
+      { key: "down", label: t("xiumi-projects.move_down"), icon: "arrowDown", disabled: at >= items.length - 1, onSelect: () => save(1) },
     ];
   };
   const folderMenu = (f: Folder): MenuItem[] => [
@@ -97,7 +101,7 @@ export function ProjectTree({ place, counts, onOpen }: { place: string; counts: 
     { key: "new-folder", label: t("xiumi-projects.new_folder"), icon: "folder", onSelect: () => add("new-folder", f.id) },
     { key: "rename", label: t("xiumi-projects.rename"), icon: "write", divider: true, onSelect: () => setNaming({ kind: "folder", id: f.id }) },
     { key: "move", label: t("xiumi-projects.move_to_folder"), icon: "arrowRight", onSelect: () => {}, children: folderItems(f.parent_id ?? "", (id) => attempt(editFolder(f.id, { parent_id: id })), f.id) },
-    ...step(state.folders.filter((x) => (x.parent_id ?? "") === (f.parent_id ?? "")).sort(byOrder), f.id, (position) => editFolder(f.id, { position })),
+    ...step("folders", state.folders.filter((x) => (x.parent_id ?? "") === (f.parent_id ?? "")).sort(byOrder), f.id),
     {
       key: "delete",
       label: t("xiumi-projects.delete_folder"),
@@ -115,7 +119,7 @@ export function ProjectTree({ place, counts, onOpen }: { place: string; counts: 
     { key: "rename", label: t("xiumi-projects.rename"), icon: "write", onSelect: () => setNaming({ kind: "project", id: p.id }) },
     { key: "pin", label: t(p.pinned ? "xiumi-projects.unpin" : "xiumi-projects.pin"), icon: "pin", onSelect: () => attempt(editProject(p.id, { pinned: !p.pinned })) },
     { key: "move", label: t("xiumi-projects.move_to_folder"), icon: "arrowRight", onSelect: () => {}, children: folderItems(p.folder_id ?? "", (id) => attempt(editProject(p.id, { folder_id: id }))) },
-    ...step(state.projects.filter((x) => (x.folder_id ?? "") === (p.folder_id ?? "")).sort(byOrder), p.id, (position) => editProject(p.id, { position })),
+    ...step("projects", state.projects.filter((x) => (x.folder_id ?? "") === (p.folder_id ?? "")).sort(byOrder), p.id),
     { key: "archive", label: t(p.archived_at ? "xiumi-projects.restore" : "xiumi-projects.archive"), icon: "archive", divider: true, onSelect: () => attempt(editProject(p.id, { archived: !p.archived_at })) },
   ];
 

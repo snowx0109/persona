@@ -238,6 +238,44 @@ describe("the other views", () => {
     expect(all(".xp-table-group").map((e) => e.textContent)).toEqual(["high", "normal", "low"].map((p) => `${t(`xiumi-projects.priority_${p as "high"}`)} 1`));
   });
 
+  it("keeps an ascending order once the hub has answered, and after other answers", async () => {
+    const old = task("d", { title: "Delta", updated_at: "2026-03-01T09:00:00Z" });
+    const hub = await open({ state: state({ view_prefs: { layout: "table" } }), tasks: [task("a", { title: "Alpha" }), old] });
+    expect(titles()).toEqual(["Alpha", "Delta"]);
+    await click(named(t("xiumi-projects.sort_updated"), "th button"));
+    expect(titles()).toEqual(["Delta", "Alpha"]);
+    await settle();
+    await settle();
+    expect(writes(hub)).toEqual(['PUT /prefs {"layout":"table","sort_desc":false}']);
+    expect(hub.state.view_prefs.sort_desc).toBe(false);
+    expect(titles()).toEqual(["Delta", "Alpha"]);
+    await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(hub.asked.filter((a) => a.path.endsWith("/state"))).toHaveLength(2);
+    expect(titles()).toEqual(["Delta", "Alpha"]);
+  });
+
+  it("tells tasks whose details are not read from those without a computer", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString();
+    const many = Array.from({ length: 203 }, (_, n) => task(`t${n}`, { title: `T${n}`, updated_at: at(n) }));
+    const hub = await open({ state: state({ view_prefs: { layout: "table" } }), tasks: many, details: { t202: { agents: [{ machine_id: "m1", session_id: "s1", linked_at: at(0) }] as never } } });
+    for (let i = 0; i < 60; i++) await flush();
+    expect(hub.asked.filter((a) => /\/tasks\/t\d+$/.test(a.path))).toHaveLength(200);
+    expect(all(".xp-toolbar [role=status]").map((e) => e.textContent)).toEqual([t("xiumi-projects.details_skipped", { count: 3, most: 200 })]);
+    const machine = choice(t("xiumi-projects.filter_machine"));
+    expect([...machine.options].map((o) => o.value)).toEqual(["", "m1", "-", "?"]);
+    type(machine, "?");
+    expect(titles()).toEqual(["T2", "T1", "T0"]);
+    expect(all(".xp-table td:nth-child(4)").map((e) => e.textContent)).toEqual(Array(3).fill(t("xiumi-projects.machine_unread")));
+    type(machine, "-");
+    expect(titles()).not.toContain("T0");
+    expect($(".xp-table td:nth-child(4)")?.textContent).toBe(t("xiumi-projects.no_machine"));
+    type(machine, "");
+    await click(named(t("xiumi-projects.layout_swimlane")));
+    type(choice(t("xiumi-projects.lane")), "machine");
+    expect(text(".xp-lane-name")).toEqual(["m11", `${t("xiumi-projects.no_machine")}199`, `${t("xiumi-projects.machine_unread")}3`]);
+  });
+
   it("draws lanes by priority or parent", async () => {
     await open({ state: state({ view_prefs: { layout: "swimlane" } }), tasks });
     const cells = (phase: string) => all(`[data-phase="${phase}"]`).map((e) => e.textContent);

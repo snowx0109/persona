@@ -15,7 +15,15 @@ export interface Row {
   meta: TaskMeta;
   machine?: string;
   model?: string;
+  /** Its details are not read, so whether it has a machine is not known. */
+  unread?: boolean;
 }
+
+/** The keys of the rows without a value, and of those whose value is not known. */
+export const NONE = "-";
+export const UNREAD = "?";
+
+export const machineKey = (r: Row): string => r.machine ?? (r.unread ? UNREAD : NONE);
 
 /** A priority this app does not know sorts and groups as normal, which is what an absent one means. */
 export const priorityOf = (task: TaskSummary): Priority => PRIORITIES.find((p) => p === task.priority) ?? "normal";
@@ -133,7 +141,7 @@ export interface Filters {
   text: string;
   phase: "" | CoreTaskPhase;
   priority: "" | Priority;
-  /** A machine's id; "-" is the tasks without one. */
+  /** A machine's id, NONE or UNREAD. */
   machine: string;
 }
 
@@ -145,7 +153,7 @@ export function matches(row: Row, f: Filters): boolean {
     (!words || row.task.title.toLocaleLowerCase().includes(words)) &&
     (!f.phase || phaseOf(row.task) === f.phase) &&
     (!f.priority || priorityOf(row.task) === f.priority) &&
-    (!f.machine || (row.machine ?? "-") === f.machine)
+    (!f.machine || machineKey(row) === f.machine)
   );
 }
 
@@ -186,9 +194,7 @@ export interface Bucket {
   rows: Row[];
 }
 
-const NONE = "-";
-
-/** Rows by one of their values, the known values in their own order and the rest by first appearance. "-" is without. */
+/** Rows by one of their values, the known values in their own order and the rest by first appearance; NONE and then UNREAD end them. */
 export function bucketsOf(rows: readonly Row[], by: Exclude<Group, "none"> | Lane): Bucket[] {
   const keyOf = (r: Row): string => {
     switch (by) {
@@ -197,7 +203,7 @@ export function bucketsOf(rows: readonly Row[], by: Exclude<Group, "none"> | Lan
       case "priority":
         return priorityOf(r.task);
       case "machine":
-        return r.machine ?? NONE;
+        return machineKey(r);
       case "parent":
         return r.task.part_of ?? NONE;
       case "project":
@@ -212,6 +218,6 @@ export function bucketsOf(rows: readonly Row[], by: Exclude<Group, "none"> | Lan
     else buckets.set(key, [r]);
   }
   const fixed: readonly string[] = by === "phase" ? PHASE_ORDER : by === "priority" ? PRIORITIES : [];
-  const rank = (key: string) => (key === NONE ? Infinity : fixed.indexOf(key));
+  const rank = (key: string) => (key === UNREAD ? Infinity : key === NONE ? Number.MAX_SAFE_INTEGER : fixed.indexOf(key));
   return [...buckets].map(([key, held]) => ({ key, rows: held })).sort((a, b) => (rank(a.key) === rank(b.key) ? 0 : rank(a.key) - rank(b.key)));
 }

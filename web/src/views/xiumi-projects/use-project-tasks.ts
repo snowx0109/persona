@@ -157,6 +157,8 @@ export interface TaskDetails {
   /** Still being read. */
   left: number;
   failed: number;
+  /** Older tasks past MAX_DETAILS, not asked for. */
+  skipped: number;
 }
 
 /**
@@ -203,5 +205,5 @@ export function useTaskDetails(tasks: readonly TaskSummary[], on: boolean): Task
     if (at?.version !== task.updated_at) left++;
     else if (!at.details) failed++;
   }
-  return { details, left, failed };
+  return { details, left, failed, skipped: on ? tasks.length - wanted.length : 0 };
 }

@@ -7,14 +7,15 @@ import { Segmented } from "../assistant/parts";
 import { setPrefs } from "./api";
 import { BoardView } from "./BoardView";
 import { GanttView } from "./GanttView";
-import { BOARD_PHASES, matches, NO_FILTERS, PRIORITIES, sortRows, type Filters, type Row } from "./model";
+import { BOARD_PHASES, matches, NO_FILTERS, NONE, PRIORITIES, sortRows, UNREAD, type Filters, type Row } from "./model";
 import { Choice, phaseLabel } from "./parts";
 import { SwimlaneView } from "./SwimlaneView";
 import { TableView } from "./TableView";
 import { ALL, GROUPS, LANES, LAYOUTS, SCALES, SORTS, UNFILED } from "./types";
+import { MAX_DETAILS } from "./use-project-tasks";
 import { useView } from "./view";
 
-export function ProjectIssues({ place, rows, reading, unread }: { place: string; rows: readonly Row[]; reading: number; unread: number }) {
+export function ProjectIssues({ place, rows, reading, failed, skipped }: { place: string; rows: readonly Row[]; reading: number; failed: number; skipped: number }) {
   const { prefs, span, machineName } = useView();
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const layout = prefs.layout ?? "board";
@@ -28,8 +29,9 @@ export function ProjectIssues({ place, rows, reading, unread }: { place: string;
   const shownLane = lanes.includes(lane) ? lane : "priority";
 
   const machines = useMemo(() => [...new Set(rows.flatMap((r) => r.machine ?? []))].sort((a, b) => machineName(a).localeCompare(machineName(b))), [rows, machineName]);
+  const unread = rows.some((r) => r.unread);
   // a machine no longer among the rows cannot stay chosen: its option is gone and every row would be hidden
-  const machine = filters.machine === "-" || machines.includes(filters.machine) ? filters.machine : "";
+  const machine = filters.machine === NONE || (unread && filters.machine === UNREAD) || machines.includes(filters.machine) ? filters.machine : "";
   const found = sortRows(rows.filter((r) => matches(r, { ...filters, machine: layout === "board" ? "" : machine })), sort, desc, span, machineName);
 
   return (
@@ -42,7 +44,7 @@ export function ProjectIssues({ place, rows, reading, unread }: { place: string;
         )}
         <Choice label={t("xiumi-projects.filter_priority")} value={filters.priority} onChange={(priority) => only({ priority })} options={[["", t("xiumi-projects.any")], ...PRIORITIES.map((p) => [p, t(`xiumi-projects.priority_${p}`)] as const)]} />
         {layout !== "board" && (
-          <Choice label={t("xiumi-projects.filter_machine")} value={machine} onChange={(v) => only({ machine: v })} options={[["", t("xiumi-projects.any")], ...machines.map((m) => [m, machineName(m)] as const), ["-", t("xiumi-projects.no_machine")]]} />
+          <Choice label={t("xiumi-projects.filter_machine")} value={machine} onChange={(v) => only({ machine: v })} options={[["", t("xiumi-projects.any")], ...machines.map((m) => [m, machineName(m)] as const), [NONE, t("xiumi-projects.no_machine")], ...(unread ? [[UNREAD, t("xiumi-projects.machine_unread")] as const] : [])]} />
         )}
         {layout === "table" && <Choice label={t("xiumi-projects.group")} value={prefs.group ?? "none"} onChange={(group) => setPrefs({ group })} options={GROUPS.map((g) => [g, t(`xiumi-projects.group_${g}`)] as const)} />}
         {layout === "swimlane" && <Choice label={t("xiumi-projects.lane")} value={shownLane} onChange={(v) => setPrefs({ lane: v })} options={lanes.map((l) => [l, t(`xiumi-projects.lane_${l}`)] as const)} />}
@@ -51,7 +53,8 @@ export function ProjectIssues({ place, rows, reading, unread }: { place: string;
         )}
         {layout === "gantt" && <Segmented value={scale} label={t("xiumi-projects.scale")} options={SCALES.map((v) => ({ v, label: t(`xiumi-projects.scale_${v}`) }))} onChange={(v) => setPrefs({ scale: v })} />}
         {reading > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.reading_details", { count: reading })}</span>}
-        {!reading && unread > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_failed", { count: unread })}</span>}
+        {!reading && failed > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_failed", { count: failed })}</span>}
+        {skipped > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_skipped", { count: skipped, most: MAX_DETAILS })}</span>}
       </div>
       {!found.length && layout !== "board" ? (
         <p className="xp-empty">{t(rows.length ? "xiumi-projects.no_matches" : place === UNFILED ? "xiumi-projects.nothing_unfiled" : "xiumi-projects.no_tasks")}</p>

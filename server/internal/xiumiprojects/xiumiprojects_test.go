@@ -2,6 +2,7 @@ package xiumiprojects
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -276,8 +277,67 @@ func TestPrefsTakeOnlyKnownChoices(t *testing.T) {
 	f := c.ok("POST", "/folders", `{"name":"F"}`).ID
 	c.refused("PUT", "/prefs", `{"layout":"pie"}`, http.StatusBadRequest, "invalid_request")
 	got := c.ok("PUT", "/prefs", `{"layout":"swimlane","lane":"machine","group":"phase","sort":"due","sort_desc":true,"collapsed":["`+f+`","fld_gone"]}`).State.ViewPrefs
-	if got.Lane != "machine" || !got.SortDesc || !slices.Equal(got.Collapsed, []string{f}) {
+	if got.Lane != "machine" || got.SortDesc == nil || !*got.SortDesc || !slices.Equal(got.Collapsed, []string{f}) {
 		t.Errorf("prefs = %+v", got)
+	}
+}
+
+func TestASortDirectionIsKeptAsChosen(t *testing.T) {
+	c := newClient(t)
+	for _, tc := range []struct{ sent, want string }{
+		{`{"sort":"due"}`, `{"sort":"due"}`},
+		{`{"sort":"due","sort_desc":false}`, `{"sort":"due","sort_desc":false}`},
+		{`{"sort":"due","sort_desc":true}`, `{"sort":"due","sort_desc":true}`},
+	} {
+		answered := c.ok("PUT", "/prefs", tc.sent).State.ViewPrefs
+		stored, err := loadState(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := c.ok("GET", "/state", "").State.ViewPrefs
+		for where, got := range map[string]viewPrefs{"answer": answered, "file": stored.ViewPrefs, "next read": read} {
+			if raw, err := json.Marshal(got); err != nil || string(raw) != tc.want {
+				t.Errorf("sent %s, %s has %s (%v), want %s", tc.sent, where, raw, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestTheVersionBeforeIsBackedUp(t *testing.T) {
+	c := newClient(t)
+	backup := c.file + backupSuffix
+	c.ok("POST", "", `{"name":"first"}`)
+	if _, err := os.Stat(backup); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a backup of nothing: %v", err)
+	}
+	first, err := os.ReadFile(c.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ok("POST", "", `{"name":"second"}`)
+	if got, err := os.ReadFile(backup); err != nil || string(got) != string(first) {
+		t.Errorf("backup = %q (%v), want the first version", got, err)
+	}
+	if info, err := os.Stat(backup); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("backup mode = %v (%v)", info, err)
+	}
+	// A damaged file is refused and must not push the good backup out; put back, the backup reads.
+	if err := os.WriteFile(c.file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.refused("POST", "", `{"name":"third"}`, http.StatusConflict, "projects_unreadable")
+	if err := os.Rename(backup, c.file); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ok("GET", "/state", "").State.Projects; len(got) != 1 || got[0].Name != "first" {
+		t.Errorf("after putting the backup back: %+v", got)
+	}
+	// No backup is a smaller loss than the change itself.
+	if err := os.MkdirAll(filepath.Join(backup, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ok("POST", "", `{"name":"fourth"}`).State.Projects; len(got) != 2 {
+		t.Errorf("a blocked backup stopped the write: %+v", got)
 	}
 }
 

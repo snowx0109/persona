@@ -3,7 +3,7 @@ import type { CoreTaskPhase, TaskSummary } from "../../features/tasks";
 import { taskPhaseTone } from "../../features/tasks/cache";
 import { t } from "../../i18n";
 import { Button, cx, Dialog, IconButton, Menu, useMenu, type MenuItem } from "../../ui/atoms";
-import { byOrder, phaseMove, phaseOf, priorityOf, type Row } from "./model";
+import { byOrder, NONE, phaseMove, phaseOf, priorityOf, UNREAD, type Row } from "./model";
 import { titleOfProject } from "./api";
 import { ALL, NO_PROJECT, UNFILED } from "./types";
 import { TASK_DRAG, useView, type View } from "./view";
@@ -18,9 +18,9 @@ export function bucketLabel(view: View, by: "phase" | "priority" | "machine" | "
     case "priority":
       return t(`xiumi-projects.priority_${key}`);
     case "machine":
-      return key === "-" ? t("xiumi-projects.no_machine") : view.machineName(key);
+      return key === NONE ? t("xiumi-projects.no_machine") : key === UNREAD ? t("xiumi-projects.machine_unread") : view.machineName(key);
     case "parent":
-      return key === "-" ? t("xiumi-projects.no_parent") : (view.tasks.get(key)?.title ?? key);
+      return key === NONE ? t("xiumi-projects.no_parent") : (view.tasks.get(key)?.title ?? key);
     case "project": {
       const project = view.state.projects.find((p) => p.id === key);
       return project ? titleOfProject(project) : t("xiumi-projects.unfiled");
@@ -129,7 +129,7 @@ export function TaskCard({ row, showPhase }: { row: Row; showPhase?: boolean }) 
           </span>
         )}
         {priority !== "normal" && <span className={cx("xp-tag", priority === "high" && "xp-tag-high")}>{t(`xiumi-projects.priority_${priority}`)}</span>}
-        {row.machine && <span className="xp-tag">{view.machineName(row.machine)}</span>}
+        {row.machine ? <span className="xp-tag">{view.machineName(row.machine)}</span> : row.unread && <span className="xp-tag xp-tag-unread">{t("xiumi-projects.machine_unread")}</span>}
         {span && <span className={cx("xp-dates", late && "xp-late")}>{t("xiumi-projects.date_range", { start: span.start, end: span.end })}</span>}
       </div>
     </article>

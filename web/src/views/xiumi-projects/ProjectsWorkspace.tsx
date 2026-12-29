@@ -78,7 +78,8 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   const hereTasks = useMemo(() => here.map((r) => r.task), [here]);
   // the board shows nothing only a task's own read knows, so it alone costs no extra reads
   const layout = state?.view_prefs.layout ?? "board";
-  const read1 = useTaskDetails(hereTasks, Boolean(state) && shownTab !== "activity" && (shownTab === "overview" || layout !== "board"));
+  const detailed = Boolean(state) && shownTab !== "activity" && (shownTab === "overview" || layout !== "board");
+  const read1 = useTaskDetails(hereTasks, detailed);
   const { details } = read1;
 
   const models = useMemo(() => {
@@ -94,10 +95,10 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
         const agent = agentOf(found?.agents);
         const machine = agent?.machine_id ?? found?.planned_run?.machine_id;
         const model = (agent && models.get(sessionKey(agent.machine_id, agent.session_id))) ?? found?.planned_run?.model;
-        return machine || model ? { ...row, machine, model } : row;
+        return machine || model ? { ...row, machine, model } : detailed && !found ? { ...row, unread: true } : row;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-    [here, details.size, read1.left, models],
+    [here, details.size, read1.left, detailed, models],
   );
 
   const machineName = useCallback((mid: string) => machines.find((m) => m.id === mid)?.name ?? mid, [machines]);
@@ -191,7 +192,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           ) : shownTab === "activity" ? (
             <ProjectActivity key={place} rows={here} />
           ) : (
-            <ProjectIssues key={place} place={place} rows={rows} reading={read1.left} unread={read1.failed} />
+            <ProjectIssues key={place} place={place} rows={rows} reading={read1.left} failed={read1.failed} skipped={read1.skipped} />
           )}
         </TabPanel>
       </div>

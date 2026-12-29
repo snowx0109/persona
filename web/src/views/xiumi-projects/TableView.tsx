@@ -38,8 +38,8 @@ export function TableView({ rows, group, sort, desc }: { rows: readonly Row[]; g
           </span>
         </td>
         <td>{t(`xiumi-projects.priority_${priorityOf(row.task)}`)}</td>
-        <td>
-          {row.machine ? view.machineName(row.machine) : t("xiumi-projects.none")}
+        <td title={row.machine && view.machineName(row.machine)} className={cx(!row.machine && "xp-muted")}>
+          {row.machine ? view.machineName(row.machine) : t(row.unread ? "xiumi-projects.machine_unread" : "xiumi-projects.no_machine")}
           {row.model && <span className="xp-model">{row.model}</span>}
         </td>
         <td>{span.start}</td>

@@ -108,4 +108,10 @@ describe("rows", () => {
     expect(bucketsOf(rows, "machine").map((b) => b.key)).toEqual(["m1", "m2", "-"]);
     expect(bucketsOf(rows, "parent").map((b) => `${b.key}:${ids(b.rows)}`)).toEqual(["a:c", "-:ab"]);
   });
+  it("keeps an unread computer apart from none", () => {
+    const mixed = [...rows, row("d", {}, { unread: true })];
+    expect(bucketsOf(mixed, "machine").map((b) => `${b.key}:${ids(b.rows)}`)).toEqual(["m1:a", "m2:c", "-:b", "?:d"]);
+    const found = (machine: string) => ids(mixed.filter((r) => matches(r, { ...NO_FILTERS, machine })));
+    expect([found("-"), found("?")]).toEqual(["b", "d"]);
+  });
 });

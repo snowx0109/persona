@@ -12,11 +12,14 @@ import { useView } from "./view";
 
 const SHOWN = ["working", "waiting", "needs_you", "pending_review", "idle"] as const;
 
+/** An edit, or one made from the project as the hub has it by then: a list is changed there, never replaced by an old one. */
+type Save = (edit: ProjectEdit | ((now: Project) => ProjectEdit)) => Promise<boolean>;
+
 export function ProjectOverview({ project, rows }: { project: Project; rows: readonly Row[] }) {
   const { readOnly, tasks, machineName } = useView();
   const progress = progressOf(rows.map((r) => r.task));
   const [editing, setEditing] = useState(false);
-  const save = (edit: ProjectEdit) =>
+  const save: Save = (edit) =>
     editProject(project.id, edit).then(
       () => true,
       (e: unknown) => {
@@ -91,7 +94,7 @@ export function ProjectOverview({ project, rows }: { project: Project; rows: rea
                     {repos.map((r) => (
                       <span key={r.path} className="xp-repo">
                         <code>{r.path}</code>
-                        {!readOnly && <IconButton icon="x" size={24} label={t("xiumi-projects.remove_repo", { path: r.path })} onClick={() => void save({ repos: project.repos.filter((x) => x !== r) })} />}
+                        {!readOnly && <IconButton icon="x" size={24} label={t("xiumi-projects.remove_repo", { path: r.path })} onClick={() => void save((now) => ({ repos: now.repos.filter((x) => x.machine_id !== r.machine_id || x.path !== r.path) }))} />}
                       </span>
                     ))}
                     {!repos.length && <span className="xp-muted">{t("xiumi-projects.seen_running")}</span>}
@@ -102,7 +105,7 @@ export function ProjectOverview({ project, rows }: { project: Project; rows: rea
           ) : (
             <p className="xp-muted">{t("xiumi-projects.no_places")}</p>
           )}
-          {!readOnly && <AddRepo onAdd={(repo) => save({ repos: [...project.repos, repo] })} />}
+          {!readOnly && <AddRepo onAdd={(repo) => save((now) => ({ repos: [...now.repos, repo] }))} />}
         </section>
 
         <section className="xp-block" aria-label={t("xiumi-projects.sources")}>
@@ -182,7 +185,7 @@ function AddRepo({ onAdd }: { onAdd: (repo: { machine_id: string; path: string }
 }
 
 /** What files tasks here by themselves: a direction, and the tasks whose subtasks belong to the project. */
-function Sources({ project, readOnly, save, titleOf }: { project: Project; readOnly: boolean; save: (edit: ProjectEdit) => Promise<boolean>; titleOf: (id: string) => string }) {
+function Sources({ project, readOnly, save, titleOf }: { project: Project; readOnly: boolean; save: Save; titleOf: (id: string) => string }) {
   const { tasks } = useView();
   const directions = useMemo(() => {
     const names = new Map<string, string>();
@@ -218,12 +221,15 @@ function Sources({ project, readOnly, save, titleOf }: { project: Project; readO
                 {project.root_todo_ids.map((root) => (
                   <li key={root} className="xp-repo">
                     <span>{titleOf(root)}</span>
-                    {!readOnly && <IconButton icon="x" size={24} label={t("xiumi-projects.remove_root", { title: titleOf(root) })} onClick={() => void save({ root_todo_ids: project.root_todo_ids.filter((x) => x !== root) })} />}
+                    {!readOnly && <IconButton icon="x" size={24} label={t("xiumi-projects.remove_root", { title: titleOf(root) })} onClick={() => void save((now) => ({ root_todo_ids: now.root_todo_ids.filter((x) => x !== root) }))} />}
                   </li>
                 ))}
               </ul>
             )}
-            <select id={id} className={className} disabled={readOnly || !parents.length} value="" onChange={(e) => e.target.value && void save({ root_todo_ids: [...project.root_todo_ids, e.target.value] })}>
+            <select id={id} className={className} disabled={readOnly || !parents.length} value="" onChange={(e) => {
+                const root = e.target.value;
+                if (root) void save((now) => ({ root_todo_ids: [...now.root_todo_ids.filter((x) => x !== root), root] }));
+              }}>
               <option value="">{t("xiumi-projects.add_root")}</option>
               {parents.map((key) => (
                 <option key={key} value={key}>

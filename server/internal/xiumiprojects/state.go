@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,7 +74,7 @@ type viewPrefs struct {
 	Group        string   `json:"group,omitempty"`
 	Lane         string   `json:"lane,omitempty"`
 	Sort         string   `json:"sort,omitempty"`
-	SortDesc     bool     `json:"sort_desc,omitempty"`
+	SortDesc     *bool    `json:"sort_desc,omitempty"` // nil is no choice, which the page draws as descending
 	Scale        string   `json:"scale,omitempty"`
 	ShowArchived bool     `json:"show_archived,omitempty"`
 	Collapsed    []string `json:"collapsed,omitempty"`
@@ -134,12 +135,24 @@ func normalized(st state) state {
 	return st
 }
 
-// saveState replaces path in one step: a reader or a crash sees the old file or the new one, never a part of it.
+// saveState replaces path, keeping the version before it in path+backupSuffix. The new version must not be lost for
+// want of a backup, so a backup that cannot be written is only logged.
 func saveState(path string, st state) error {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
+	if before, err := os.ReadFile(path); err == nil {
+		if err := replaceFile(path+backupSuffix, before); err != nil {
+			slog.Warn("xiumi projects: the previous state was not backed up", "error", err)
+		}
+	}
+	return replaceFile(path, raw)
+}
+
+// replaceFile writes path, readable by its owner only, in one step: a reader or a crash sees the old file or the new
+// one, never a part of it.
+func replaceFile(path string, raw []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, stateFile+".tmp-*")
 	if err != nil {
