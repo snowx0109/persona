@@ -24,8 +24,10 @@ export interface Drawing {
   head: { x: number; y: number; tilt: number; size: number; eyes: "closed" | "open" | "wide" };
 }
 
-/** Both eyes: how far each is from the middle of the head and below it, and the sizes of what is in it. */
+/** Both eyes: how far each is from the middle of them and below that of the head, and the sizes of what is in it. */
 export interface Eyes {
+  /** Where the middle of them is on a head turned to the side. */
+  mid?: number;
   x: number;
   y: number;
   r: number;

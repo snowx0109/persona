@@ -21,17 +21,18 @@ function Eye({ x, eyes, wide }: { x: number; eyes: Eyes; wide: boolean }) {
   );
 }
 
-function Lids({ x, y }: Eyes) {
-  const lid = (side: 1 | -1) => `M${side * (x + 2)} ${y - 0.1}Q${side * x} ${y + 1.6} ${side * (x - 1.8)} ${y + 0.5}`;
+function Lids({ mid = 0, x, y }: Eyes) {
+  const lid = (side: 1 | -1) => `M${mid + side * (x + 2)} ${y - 0.1}Q${mid + side * x} ${y + 1.6} ${mid + side * (x - 1.8)} ${y + 0.5}`;
   return <path className="xiumi-lid" d={lid(-1) + lid(1)} />;
 }
 
 function Head({ pet, state }: { pet: PetId; state: Drawing["head"]["eyes"] }) {
   const { head, eyes } = LOOKS[pet];
+  const { mid = 0, x } = eyes;
   return (
     <>
       {draw(head)}
-      {state === "closed" ? <Lids {...eyes} /> : [-eyes.x, eyes.x].map((x) => <Eye key={x} x={x} eyes={eyes} wide={state === "wide"} />)}
+      {state === "closed" ? <Lids {...eyes} /> : [mid - x, mid + x].map((at) => <Eye key={at} x={at} eyes={eyes} wide={state === "wide"} />)}
     </>
   );
 }
