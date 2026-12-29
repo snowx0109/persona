@@ -1,30 +1,7 @@
-// The cat's shapes: a three months old long-haired kitten, orange over a white blaze, muzzle, ruff and paws. A drawing is
-// 64 × 48 with the ground at 46; the head is the same one in all of them, around its own middle. Each shape is the class
-// that colors it (xiumi-pet.css, `xiumi-<name>`) and its outline, back to front.
-import type { PetPose } from "../../lib/xiumi-pet";
+// Xiumi: a three months old long-haired kitten, orange over a white blaze, muzzle, ruff and paws.
+import { LEAP, type Drawing, type Limb, type PetLook, type Shape } from "./pet-drawings";
 
-export type Shape = readonly [color: string, d: string];
-
-/** A leg, a picture of its own that turns at `root`; `at` is how the pose holds it. */
-export interface Limb {
-  root: string;
-  shapes: readonly Shape[];
-  at?: string;
-}
-
-export interface Drawing {
-  /** Under the body and moved by itself; `root` is where it turns, as parts of the drawing. */
-  tail: readonly Shape[];
-  root: string;
-  /** Between the tail and the body. */
-  legs?: readonly Limb[];
-  body: readonly Shape[];
-  /** Over everything. */
-  paw?: Limb;
-  head: { x: number; y: number; tilt: number; size: number; eyes: "closed" | "open" | "wide" };
-}
-
-export const HEAD: readonly Shape[] = [
+const HEAD: readonly Shape[] = [
   ["tip", "M-12.1 -13.2L-12.8 -17L-10.2 -14.1ZM12.1 -13.2L12.8 -17L10.2 -14.1Z"],
   ["face", "M-12 -1C-13 -6 -13 -11.5 -11.6 -14.7C-7.6 -13.8 -4.6 -11 -2.8 -7Z"],
   ["face", "M12 -1C13 -6 13 -11.5 11.6 -14.7C7.6 -13.8 4.6 -11 2.8 -7Z"],
@@ -142,16 +119,19 @@ const TUCKED: readonly Shape[] = [
 ];
 
 const { sit, work, stretch } = DRAWN;
-const LEAP = [48, -38, 55, -45];
 
 /** What it does while nothing goes on is the same cat with a paw lifted, its legs apart or its eyes shut. */
-export const DRAWINGS: Record<PetPose, Drawing> = {
-  ...DRAWN,
-  idle: { ...sit, head: { ...sit.head, eyes: "open" } },
-  walk: WALK,
-  pounce: { ...WALK, legs: LEGS.map((leg, i) => ({ ...leg, at: `rotate(${LEAP[i]}deg)` })), head: { ...WALK.head, eyes: "wide" } },
-  crouch: { ...stretch, head: { ...stretch.head, y: 30.4, tilt: -4, eyes: "wide" } },
-  groom: { ...sit, paw: { ...PAW, at: "translate(1%, 0) rotate(160deg) scaleY(.85)" }, head: { x: 30, y: 18, tilt: -12, size: 1, eyes: "closed" } },
-  reach: { ...sit, paw: { ...PAW, at: "translate(-9%, -4%) rotate(125deg) scaleY(1.05)" }, head: { x: 31.5, y: 17, tilt: 10, size: 1, eyes: "wide" } },
-  nap: { ...work, tail: [], body: [...work.body, ...TUCKED], head: { x: 19, y: 24, tilt: -6, size: 0.97, eyes: "closed" } },
+export const XIUMI: PetLook<"cat"> = {
+  head: HEAD,
+  eyes: { x: 4.5, y: 0.4, r: 1.85, pupil: 0.9, glint: 0.5 },
+  poses: {
+    ...DRAWN,
+    idle: { ...sit, head: { ...sit.head, eyes: "open" } },
+    walk: WALK,
+    pounce: { ...WALK, legs: LEGS.map((leg, i) => ({ ...leg, at: LEAP[i] })), head: { ...WALK.head, eyes: "wide" } },
+    crouch: { ...stretch, head: { ...stretch.head, y: 30.4, tilt: -4, eyes: "wide" } },
+    groom: { ...sit, paw: { ...PAW, at: "translate(1%, 0) rotate(160deg) scaleY(.85)" }, head: { x: 30, y: 18, tilt: -12, size: 1, eyes: "closed" } },
+    reach: { ...sit, paw: { ...PAW, at: "translate(-9%, -4%) rotate(125deg) scaleY(1.05)" }, head: { x: 31.5, y: 17, tilt: 10, size: 1, eyes: "wide" } },
+    nap: { ...work, tail: [], body: [...work.body, ...TUCKED], head: { x: 19, y: 24, tilt: -6, size: 0.97, eyes: "closed" } },
+  },
 };

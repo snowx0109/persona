@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
-import { LOOK_MS, SETTLE_MS, setXiumiPetShown, STRETCH_MS } from "../../lib/xiumi-pet";
-import { CAT } from "./pet-play";
+import { chosenPets, LOOK_MS, PETS, SETTLE_MS, setXiumiPetShown, STRETCH_MS, XIUMI_PETS_KEY, type PetId } from "../../lib/xiumi-pet";
+import { BALL, LANE_GAP, PET } from "./pet-play";
 import { dice } from "../../test/seeded-random";
 
 const seen = vi.hoisted(() => ({
@@ -40,8 +40,14 @@ let away = false;
 let observers: { run: () => void; on: Set<Element> }[];
 
 const place = (el: Element, x: number, y: number, width: number, height: number) => boxes.set(el, new DOMRect(x, y, width, height));
-const cat = () => host.querySelector<HTMLElement>(".xiumi-cat");
+const cat = () => host.querySelector<HTMLElement>(".xiumi-figure");
 const pet = () => host.querySelector<HTMLAnchorElement>("a.xiumi-pet");
+const says = (pet: PetId, doing: string) => t(`xiumi-pet.${doing}`, { name: t(`xiumi-pet.name_${pet}`) });
+/** Only these pets are chosen, as another tab would have it. */
+const choose = (...pets: PetId[]) => {
+  localStorage.setItem(XIUMI_PETS_KEY, JSON.stringify(pets));
+  window.dispatchEvent(new StorageEvent("storage", { key: XIUMI_PETS_KEY }));
+};
 const draw = () => act(async () => root.render(<XiumiPet />));
 async function hub(change: Partial<typeof seen>) {
   Object.assign(seen, change);
@@ -60,6 +66,7 @@ beforeEach(() => {
   Object.assign(seen, { main: { session_id: "main", state: "idle" }, waiting: 0, badge: 0, reduced: false, fail: false });
   localStorage.clear();
   setXiumiPetShown(true);
+  choose("xiumi"); // one cat with the whole header to itself; several share it below
   boxes = new Map();
   observers = [];
   vi.stubGlobal("ResizeObserver", class {
@@ -145,14 +152,14 @@ describe("what the pet is about", () => {
     await pass(SETTLE_MS);
     await hub({ waiting: 1 });
     expect(cat()?.dataset.pose).toBe("sit");
-    expect(pet()?.getAttribute("aria-label")).toBe(t("xiumi-pet.sit"));
+    expect(pet()?.getAttribute("aria-label")).toBe(says("xiumi", "sit"));
     expect(dot()).toBeNull();
     await pass(LOOK_MS - 100);
     expect(cat()?.dataset.pose).toBe("sit");
     await pass(100);
     expect(cat()?.dataset.pose).toBe("idle");
     expect(dot()).not.toBeNull();
-    expect(pet()?.getAttribute("aria-label")).toBe(t("xiumi-pet.wait"));
+    expect(pet()?.getAttribute("aria-label")).toBe(says("xiumi", "wait"));
     expect(await watch(120_000)).not.toContain("sit");
     await hub({ badge: 2 });
     expect(cat()?.dataset.pose).toBe("sit");
@@ -245,7 +252,7 @@ describe("the pet at play", () => {
     const poses = await watch(400_000, () => {
       places.add(at());
       expect(at()).toBeGreaterThanOrEqual(LEFT);
-      expect(at() + CAT).toBeLessThanOrEqual(RIGHT);
+      expect(at() + PET).toBeLessThanOrEqual(RIGHT);
       const ball = host.querySelector<HTMLElement>(".xiumi-ball");
       if (ball) {
         toys.ball++;
@@ -301,14 +308,14 @@ describe("the pet at play", () => {
     name.textContent = "A much longer title";
     await settle();
     expect(at()).toBeGreaterThanOrEqual(586);
-    expect(at() + CAT).toBeLessThanOrEqual(RIGHT);
+    expect(at() + PET).toBeLessThanOrEqual(RIGHT);
   });
 
   it("stays in the corner, off the buttons, when the free space is too narrow", async () => {
     const { bar, name } = await shown({ title: 700 });
     expect(bar.getAttribute("data-pet-shelf")).toBe("corner");
-    expect(at()).toBe(1000 - 12 - CAT);
-    const poses = await watch(400_000, () => expect(at()).toBe(1000 - 12 - CAT));
+    expect(at()).toBe(1000 - 12 - PET);
+    const poses = await watch(400_000, () => expect(at()).toBe(1000 - 12 - PET));
     expect(poses).not.toContain("walk");
     expect(poses).toContain("groom");
     place(name, 216, 16, 120, 24);
@@ -347,7 +354,7 @@ describe("the pet at play", () => {
 describe("the pet on the page", () => {
   it("names what it shows and leads to the main chat", async () => {
     await shown();
-    expect(pet()?.getAttribute("aria-label")).toBe(t("xiumi-pet.play"));
+    expect(pet()?.getAttribute("aria-label")).toBe(says("xiumi", "play"));
     expect(pet()?.getAttribute("href")).toBe("/persona");
     history.replaceState(null, "", "/inbox");
     await act(async () => pet()!.click());
@@ -428,17 +435,193 @@ describe("the pet on the page", () => {
   });
 });
 
+describe("several pets on one header", () => {
+  const all = () => [...host.querySelectorAll<HTMLAnchorElement>("a.xiumi-pet")];
+  const pets = () => all().map((a) => a.querySelector<HTMLElement>(".xiumi-figure")!.dataset.pet);
+  const poses = () => all().map((a) => a.querySelector<HTMLElement>(".xiumi-figure")!.dataset.pose);
+  const x = (el: HTMLElement) => Number(/translateX\((.+)px\)/.exec(el.style.transform)![1]);
+  const background = async (value: boolean) => {
+    away = value;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  };
+  beforeEach(() => choose(...PETS));
+
+  it.each([
+    ["all four", 120, ["xiumi", "guaiguai", "xueli", "naixi"]],
+    ["three", 300, ["xiumi", "guaiguai", "xueli"]],
+    ["two", 450, ["xiumi", "guaiguai"]],
+    ["one", 620, ["xiumi"]],
+    ["one in the corner", 700, ["xiumi"]],
+  ])("shows %s beside a title %i px wide", async (_, title, shownPets) => {
+    await shown({ title });
+    expect(pets()).toEqual(shownPets);
+  });
+
+  it("gives way and comes back as the title changes, and starts with the first one chosen", async () => {
+    choose("xueli", "naixi");
+    const { name } = await shown();
+    expect(pets()).toEqual(["xueli", "naixi"]);
+    place(name, 216, 16, 700, 24);
+    name.textContent = "A much longer title";
+    await settle();
+    expect(pets()).toEqual(["xueli"]);
+    place(name, 216, 16, 120, 24);
+    name.textContent = "Persona";
+    await settle();
+    expect(pets()).toEqual(["xueli", "naixi"]);
+  });
+
+  it("keeps every pet and its ball off the others and off what is in the header", async () => {
+    await shown();
+    const seenPoses = PETS.map(() => new Set<string>());
+    let together = 0;
+    let balls = 0;
+    for (let ms = 0; ms < 400_000; ms += 200) {
+      const taken: [number, number][] = [...host.querySelectorAll<HTMLElement>(".xiumi-stage > *")].map((el) => {
+        const ball = el.classList.contains("xiumi-ball");
+        if (ball) balls++;
+        return [x(el), x(el) + (ball ? BALL : PET)];
+      });
+      expect(Math.min(...taken.map(([left]) => left))).toBeGreaterThanOrEqual(146);
+      expect(Math.max(...taken.map(([, right]) => right))).toBeLessThanOrEqual(814);
+      const at = all().map(x);
+      at.slice(1).forEach((left, i) => expect(left - at[i] - PET).toBeGreaterThanOrEqual(LANE_GAP));
+      poses().forEach((pose, i) => seenPoses[i].add(pose!));
+      if (new Set(poses()).size === 1) together++;
+      await pass(200);
+    }
+    expect(balls).toBeGreaterThan(0);
+    expect(together).toBeLessThan(400); // of 2000 looks: they do not play in step
+    seenPoses.forEach((poses, i) => {
+      expect(poses).toContain("walk");
+      expect(poses).toContain("pounce");
+      expect(poses.has("groom") && poses.has("reach")).toBe(i < 2);
+      expect(poses.has("wave") && poses.has("chew")).toBe(i >= 2);
+    });
+  });
+
+  it("gives cats yarn and a feather, and dogs a tennis ball and a bone", async () => {
+    await shown();
+    const toys = { cat: new Set<string>(), dog: new Set<string>() };
+    for (let ms = 0; ms < 400_000; ms += 200) {
+      for (const el of host.querySelectorAll<HTMLElement>(".xiumi-ball")) toys[el.dataset.kind as "cat" | "dog"].add(el.querySelector("circle")!.getAttribute("class")!);
+      for (const toy of ["wand", "chew"]) {
+        const by = host.querySelector(`.xiumi-${toy}`)?.closest<HTMLElement>(".xiumi-figure");
+        if (by) toys[by.dataset.kind as "cat" | "dog"].add(toy);
+      }
+      await pass(200);
+    }
+    expect(toys.cat).toEqual(new Set(["xiumi-yarn", "wand"]));
+    expect(toys.dog).toEqual(new Set(["xiumi-felt", "chew"]));
+  });
+
+  it("follows the main chat one after another, and names each of them", async () => {
+    await shown();
+    await pass(SETTLE_MS);
+    await hub({ main: { session_id: "main", state: "working" } });
+    expect(poses()[0]).toBe("work");
+    expect(poses()[3]).not.toBe("work");
+    await pass(1000);
+    expect(poses()).toEqual(["work", "work", "work", "work"]);
+    expect(all().map((a) => a.getAttribute("aria-label"))).toEqual(PETS.map((pet) => says(pet, "work")));
+    expect(all().map((a) => a.title)).toEqual(PETS.map((pet) => says(pet, "work")));
+    await hub({ main: { session_id: "main", state: "idle" } });
+    expect(poses()).toEqual(["stretch", "work", "work", "work"]);
+    await pass(1000);
+    expect(poses()).toEqual(["stretch", "stretch", "stretch", "stretch"]);
+    for (let ms = 0; ms < STRETCH_MS; ms += 100) await pass(100); // each stretch ends on a render of its own
+    expect(poses()).not.toContain("stretch");
+    await hub({ waiting: 1 });
+    await pass(1000);
+    expect(poses()).toEqual(["sit", "sit", "sit", "sit"]);
+    expect(all().map((a) => a.title)).toEqual(PETS.map((pet) => says(pet, "sit")));
+    await pass(LOOK_MS);
+    expect(host.querySelectorAll(".xiumi-dot")).toHaveLength(1);
+  });
+
+  it.each([0, 1, 2, 3])("leads to the main chat from each of them (%i)", async (i) => {
+    await shown();
+    history.replaceState(null, "", "/inbox");
+    await act(async () => all()[i].click());
+    expect(location.pathname).toBe("/");
+  });
+
+  it("leaves no timer behind in the background, with reduced motion or when they are turned off", async () => {
+    await shown();
+    await pass(30_000);
+    await background(true);
+    expect(vi.getTimerCount()).toBe(0);
+    const before = all().map(x);
+    await pass(60_000);
+    expect(all().map(x)).toEqual(before);
+    await background(false);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await hub({ main: { session_id: "main", state: "working" } });
+    await act(async () => setXiumiPetShown(false));
+    expect(all()).toEqual([]);
+    const set = vi.spyOn(window, "setTimeout");
+    await pass(0); // React's own task that took them down
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(60_000);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("holds all of them where they are with reduced motion", async () => {
+    seen.reduced = true;
+    await shown();
+    const before = all().map(x);
+    const taken = new Set<string>();
+    for (let ms = 0; ms < 200_000; ms += 500) {
+      expect(all().map(x)).toEqual(before);
+      expect(host.querySelectorAll(".xiumi-figure:not([data-still])")).toHaveLength(0);
+      poses().forEach((pose) => taken.add(pose!));
+      await pass(500);
+    }
+    expect(taken).toEqual(new Set(["idle", "groom", "chew", "nap", "sleep"]));
+  });
+});
+
 describe("the setting", () => {
-  it("turns the cat off and on, with a still cat in its row while on", async () => {
+  const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  const choices = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+  const click = (el: HTMLElement) => act(async () => { el.focus(); el.click(); });
+  beforeEach(async () => {
+    choose(...PETS);
     await act(async () => root.render(<XiumiPetRow />));
-    const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  });
+
+  it("turns the pets off and on, with each one's face and name while on", async () => {
     expect(toggle().getAttribute("aria-checked")).toBe("true");
-    expect(cat()?.hasAttribute("data-still")).toBe(true);
-    await act(async () => toggle().click());
+    expect(choices().map((b) => b.textContent)).toEqual(PETS.map((pet) => t(`xiumi-pet.name_${pet}`)));
+    expect(choices().map((b) => b.querySelector<HTMLElement>(".xiumi-face-icon")?.dataset.pet)).toEqual(PETS);
+    await click(toggle());
     expect(toggle().getAttribute("aria-checked")).toBe("false");
     expect(localStorage.getItem("persona.xiumi-pet")).toBe("off");
-    expect(cat()).toBeNull();
-    await act(async () => toggle().click());
-    expect(cat()).not.toBeNull();
+    expect(choices()).toEqual([]);
+    await click(toggle());
+    expect(choices()).toHaveLength(4);
+  });
+
+  it("takes one away and brings it back", async () => {
+    await click(choices()[1]);
+    expect(choices().map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false", "true", "true"]);
+    expect(chosenPets()).toEqual(["xiumi", "xueli", "naixi"]);
+    await click(choices()[1]);
+    expect(chosenPets()).toEqual(PETS);
+  });
+
+  it("turns off with the last one and puts the focus on the switch, which brings that one back", async () => {
+    for (const i of [0, 1, 2]) await click(choices()[i]);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await click(choices()[3]);
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+    await click(toggle());
+    expect(choices().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true"]);
+  });
+
+  it("follows another tab", async () => {
+    await act(async () => choose("naixi"));
+    expect(choices().map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true"]);
   });
 });

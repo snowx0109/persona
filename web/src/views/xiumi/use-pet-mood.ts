@@ -55,6 +55,20 @@ function useLook(waiting: number, held: boolean): boolean {
   return look > 0;
 }
 
+/** `value`, `ms` later. */
+export function useLate<T>(value: T, ms: number): T {
+  const [late, setLate] = useState(value);
+  useLayoutEffect(() => {
+    if (!ms) {
+      setLate(value);
+      return;
+    }
+    const timer = window.setTimeout(() => setLate(value), ms);
+    return () => window.clearTimeout(timer);
+  }, [value, ms]);
+  return ms ? late : value;
+}
+
 /** The main chat as the sidebar's row reads it, and what waits for the user in it and in the Agents list. While the page
  *  is `hidden` nobody is looked at. */
 export function usePetMood(hidden: boolean): { mood: PetMood; waiting: boolean } {

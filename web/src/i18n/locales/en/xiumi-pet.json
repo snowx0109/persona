@@ -1,10 +1,15 @@
 {
-  "setting": "Xiumi the cat",
-  "setting_hint": "A small cat at the top of the page. It walks about and plays, and keeps the assistant company at work. Click it to go back to the main chat. Saved in this browser only.",
-  "sleep": "Xiumi is asleep. Go to the main chat",
-  "work": "Xiumi is awake while the assistant works. Go to the main chat",
-  "stretch": "Xiumi stretches: the reply is done. Go to the main chat",
-  "sit": "Xiumi is looking at you: something needs you. Go to the main chat",
-  "play": "Xiumi is playing. Go to the main chat",
-  "wait": "Something still needs you. Go to the main chat"
+  "setting": "Pets on the header",
+  "setting_hint": "Xiumi, Guaiguai, Xueli and Naixi at the top of the page. They walk about and play, and keep the assistant company at work; a narrower page shows fewer of them. Click one to go back to the main chat. Saved in this browser only.",
+  "which": "Which pets are shown",
+  "name_xiumi": "Xiumi",
+  "name_guaiguai": "Guaiguai",
+  "name_xueli": "Xueli",
+  "name_naixi": "Naixi",
+  "sleep": "{name} is asleep. Go to the main chat",
+  "work": "{name} is awake while the assistant works. Go to the main chat",
+  "stretch": "{name} stretches: the reply is done. Go to the main chat",
+  "sit": "{name} is looking at you: something needs you. Go to the main chat",
+  "play": "{name} is playing. Go to the main chat",
+  "wait": "{name} reminds you: something still needs you. Go to the main chat"
 }

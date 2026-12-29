@@ -1,18 +1,61 @@
-/* The pet cat on the page's header (views/xiumi), standing on its bottom line. It walks about in the free space between the
-   title and the buttons; a header with too little of it keeps its end free for the cat instead. It never covers a button. */
-.xiumi-cat {
-  --xiumi-orange: oklch(.775 .125 64);
-  --xiumi-marks: oklch(.68 .13 55);
-  --xiumi-edge: oklch(.64 .115 55);
-  --xiumi-cream: oklch(.985 .008 85);
-  --xiumi-shade: oklch(.83 .025 70);
+/* The pets on the page's header (views/xiumi), standing on its bottom line. They walk about in the free space between the
+   title and the buttons; a header with too little of it keeps its end free for one of them instead. None covers a button. */
+/* A pet's colors: its coat, the marks on it, its outline, and its white fur with the outline of that. */
+[data-pet="xiumi"] {
+  --pet-fur: oklch(.775 .125 64);
+  --pet-marks: oklch(.68 .13 55);
+  --pet-edge: oklch(.64 .115 55);
+  --pet-cream: oklch(.985 .008 85);
+  --pet-shade: oklch(.83 .025 70);
 }
-.dark .xiumi-cat {
-  --xiumi-orange: oklch(.745 .12 63);
-  --xiumi-marks: oklch(.645 .125 54);
-  --xiumi-edge: oklch(.58 .105 54);
-  --xiumi-cream: oklch(.945 .012 85);
-  --xiumi-shade: oklch(.77 .028 70);
+.dark [data-pet="xiumi"] {
+  --pet-fur: oklch(.745 .12 63);
+  --pet-marks: oklch(.645 .125 54);
+  --pet-edge: oklch(.58 .105 54);
+  --pet-cream: oklch(.945 .012 85);
+  --pet-shade: oklch(.77 .028 70);
+}
+[data-pet="guaiguai"] {
+  --pet-fur: oklch(.785 .112 71);
+  --pet-marks: oklch(.58 .1 56);
+  --pet-edge: oklch(.6 .095 60);
+  --pet-cream: oklch(.985 .014 88);
+  --pet-shade: oklch(.82 .035 76);
+}
+.dark [data-pet="guaiguai"] {
+  --pet-fur: oklch(.755 .106 70);
+  --pet-marks: oklch(.55 .095 55);
+  --pet-edge: oklch(.55 .085 58);
+  --pet-cream: oklch(.95 .016 88);
+  --pet-shade: oklch(.76 .035 74);
+}
+[data-pet="xueli"] {
+  --pet-fur: oklch(.4 .012 265);
+  --pet-marks: oklch(.3 .01 265);
+  --pet-edge: oklch(.27 .01 265);
+  --pet-cream: oklch(.975 .005 85);
+  --pet-shade: oklch(.72 .012 75);
+}
+.dark [data-pet="xueli"] {
+  --pet-fur: oklch(.45 .014 265);
+  --pet-marks: oklch(.36 .012 265);
+  --pet-edge: oklch(.62 .014 265);
+  --pet-cream: oklch(.95 .006 85);
+  --pet-shade: oklch(.7 .012 75);
+}
+[data-pet="naixi"] {
+  --pet-fur: oklch(.965 .016 86);
+  --pet-marks: oklch(.9 .024 80);
+  --pet-edge: oklch(.64 .04 68);
+  --pet-cream: oklch(.985 .01 88);
+  --pet-shade: oklch(.71 .034 70);
+}
+.dark [data-pet="naixi"] {
+  --pet-fur: oklch(.93 .016 86);
+  --pet-marks: oklch(.86 .022 80);
+  --pet-edge: oklch(.66 .03 70);
+  --pet-cream: oklch(.96 .01 88);
+  --pet-shade: oklch(.74 .026 72);
 }
 .xiumi-stage {
   position: absolute;
@@ -25,7 +68,7 @@
   position: absolute;
   bottom: 0;
   left: 0;
-  width: 52px; /* CAT in pet-play.ts, which plans in px */
+  width: 52px; /* PET in pet-play.ts, which plans in px */
   pointer-events: auto;
   border-radius: var(--radius-control);
   animation: xiumi-appear 180ms ease-out;
@@ -36,29 +79,39 @@
 .xiumi-turn[data-face="right"] { transform: scaleX(-1); }
 .xiumi-turn[data-face="right"] .xiumi-dream path { transform: translateX(88px) scaleX(-1); } /* its letters still read */
 .xiumi-dot { position: absolute; top: -3px; right: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--status-needs); }
-header[data-pet-shelf="corner"] { padding-right: 72px; } /* the cat and 12px, and 8px to the last button */
+header[data-pet-shelf="corner"] { padding-right: 72px; } /* the pet and 12px, and 8px to the last button */
 
 .xiumi-ball { position: absolute; bottom: 2px; left: 0; width: 10px; height: 10px; transition: transform 1.1s cubic-bezier(.2, .6, .35, 1); animation: xiumi-appear 200ms ease-out; }
 .xiumi-ball svg { display: block; width: 100%; height: 100%; transition: inherit; }
 .xiumi-yarn { fill: oklch(.7 .115 235); stroke: oklch(.56 .11 240); stroke-width: 1.2; }
 .xiumi-thread { fill: none; stroke: oklch(.86 .06 230); stroke-width: 1.3; stroke-linecap: round; }
+.xiumi-felt { fill: oklch(.87 .17 118); stroke: oklch(.68 .15 122); stroke-width: 1.2; }
+.xiumi-seam { fill: none; stroke: oklch(.985 .01 110); stroke-width: 1.6; stroke-linecap: round; }
+.xiumi-bone { fill: oklch(.95 .03 88); stroke: oklch(.66 .06 70); stroke-width: .7; }
 .xiumi-string { fill: none; stroke: var(--ink-3); stroke-width: .8; }
 .xiumi-feather { fill: oklch(.72 .14 350); stroke: oklch(.58 .14 352); stroke-width: .6; }
 .xiumi-quill { fill: none; stroke: oklch(.93 .04 350); stroke-width: .7; }
 
-.xiumi-cat { position: relative; display: block; width: 52px; aspect-ratio: 4 / 3; transform-origin: 50% 100%; animation: xiumi-settle 160ms ease-out; }
-.xiumi-cat svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.xiumi-cat path { stroke-linejoin: round; stroke-linecap: round; }
-.xiumi-fur, .xiumi-face { fill: var(--xiumi-orange); stroke: var(--xiumi-edge); stroke-width: .55; }
-.xiumi-tip { fill: var(--xiumi-edge); }
+.xiumi-figure { position: relative; display: block; width: 52px; aspect-ratio: 4 / 3; transform-origin: 50% 100%; animation: xiumi-settle 160ms ease-out; }
+.xiumi-figure svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.xiumi-figure path, .xiumi-face-icon path { stroke-linejoin: round; stroke-linecap: round; }
+.xiumi-fur, .xiumi-face { fill: var(--pet-fur); stroke: var(--pet-edge); stroke-width: .55; }
+.xiumi-tip { fill: var(--pet-edge); }
 .xiumi-ear { fill: oklch(.86 .05 35); }
-.xiumi-wisp { fill: var(--xiumi-cream); }
-.xiumi-coat { fill: var(--xiumi-cream); stroke: var(--xiumi-shade); stroke-width: .55; }
-.xiumi-bare { fill: var(--xiumi-cream); }
-.xiumi-stripe, .xiumi-crease, .xiumi-lock, .xiumi-lid, .xiumi-lash, .xiumi-mouth, .xiumi-dream { fill: none; }
-.xiumi-stripe { stroke: var(--xiumi-marks); stroke-width: 1.1; }
-.xiumi-crease { stroke: var(--xiumi-edge); stroke-width: .8; }
-.xiumi-lock { stroke: var(--xiumi-shade); stroke-width: .8; }
+.xiumi-wisp { fill: var(--pet-cream); }
+.xiumi-coat { fill: var(--pet-cream); stroke: var(--pet-shade); stroke-width: .55; }
+.xiumi-bare { fill: var(--pet-cream); }
+.xiumi-cap { fill: var(--pet-marks); opacity: .5; }
+.xiumi-soft { fill: var(--pet-marks); opacity: .75; }
+.xiumi-flap { fill: var(--pet-marks); stroke: var(--pet-edge); stroke-width: .55; }
+.xiumi-toe { fill: oklch(.3 .01 265); stroke: oklch(.24 .01 265); stroke-width: .4; }
+.dark .xiumi-toe { fill: oklch(.36 .012 265); stroke: oklch(.6 .012 265); }
+.xiumi-stripe, .xiumi-crease, .xiumi-lock, .xiumi-tress, .xiumi-glow, .xiumi-lid, .xiumi-lash, .xiumi-mouth, .xiumi-dream { fill: none; }
+.xiumi-stripe { stroke: var(--pet-marks); stroke-width: 1.1; }
+.xiumi-crease { stroke: var(--pet-edge); stroke-width: .8; }
+.xiumi-lock { stroke: var(--pet-shade); stroke-width: .8; }
+.xiumi-tress { stroke: var(--pet-marks); stroke-width: .9; }
+.xiumi-glow { stroke: oklch(.68 .012 265); stroke-width: .8; }
 .xiumi-lid { stroke: oklch(.36 .05 50); stroke-width: .9; }
 .xiumi-lash { stroke: oklch(.36 .05 50); stroke-width: .7; }
 .xiumi-mouth { stroke: oklch(.62 .06 35); stroke-width: .65; }
@@ -67,28 +120,50 @@ header[data-pet-shelf="corner"] { padding-right: 72px; } /* the cat and 12px, an
 .xiumi-pupil { fill: oklch(.2 .02 60); }
 .xiumi-glint { fill: oklch(1 0 0); }
 .xiumi-dream { stroke: var(--ink-3); stroke-width: 1.3; opacity: .8; }
+[data-pet="guaiguai"] .xiumi-iris { fill: oklch(.74 .125 160); stroke: oklch(.33 .05 55); stroke-width: .65; }
+[data-pet="guaiguai"] .xiumi-lash { stroke-width: 1; }
+[data-pet="guaiguai"] .xiumi-nose { stroke: oklch(.42 .07 40); stroke-width: .4; }
+:is([data-pet="xueli"], [data-pet="naixi"]) .xiumi-nose { fill: oklch(.24 .01 265); }
+:is([data-pet="xueli"], [data-pet="naixi"]) .xiumi-lash { display: none; }
+[data-pet="xueli"] .xiumi-iris { fill: oklch(.5 .07 55); stroke: oklch(.18 .01 265); }
+[data-pet="xueli"] .xiumi-lid { stroke: oklch(.86 .01 265); stroke-width: 1; }
+[data-pet="naixi"] .xiumi-iris { fill: oklch(.24 .015 60); stroke: none; }
+
+.xiumi-face-icon { display: block; width: 24px; height: 24px; }
+.xiumi-face-icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.xiumi-choice[aria-pressed="false"] .xiumi-face-icon { opacity: .45; filter: grayscale(1); }
 
 /* Only transforms and opacity of whole pictures move, which the compositor runs without painting. */
-.xiumi-cat:not([data-still]) .xiumi-body { transform-origin: 50% 96%; }
-.xiumi-cat[data-pose="sleep"]:not([data-still]) .xiumi-body { animation: xiumi-breath 3.6s ease-in-out infinite; }
-.xiumi-cat[data-pose="sleep"]:not([data-still]) .xiumi-dream { animation: xiumi-dream 3.6s ease-in-out infinite; }
-.xiumi-cat[data-pose="work"]:not([data-still]) .xiumi-tail { animation: xiumi-wag .9s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="stretch"]:not([data-still]) .xiumi-body { transform-origin: 85% 96%; animation: xiumi-stretch 2.6s ease-in-out; }
-.xiumi-cat[data-pose="stretch"]:not([data-still]) .xiumi-tail { animation: xiumi-wag 1.3s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="sit"]:not([data-still]) .xiumi-tail { animation: xiumi-flick 4s ease-in-out infinite; }
-.xiumi-cat:is([data-pose="idle"], [data-pose="groom"]):not([data-still]) .xiumi-tail { animation: xiumi-flick 4s ease-in-out infinite; }
-.xiumi-cat[data-pose="nap"]:not([data-still]) .xiumi-body { animation: xiumi-breath 3.6s ease-in-out infinite; }
-.xiumi-cat[data-pose="crouch"]:not([data-still]) .xiumi-body { transform-origin: 20% 96%; animation: xiumi-wiggle .26s ease-in-out infinite alternate; }
-.xiumi-cat:is([data-pose="crouch"], [data-pose="reach"]):not([data-still]) .xiumi-tail { animation: xiumi-wag .5s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="walk"]:not([data-still]) .xiumi-tail { animation: xiumi-sway .84s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="walk"]:not([data-still]) .xiumi-body { animation: xiumi-bob .21s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="walk"]:not([data-still]) .xiumi-leg { animation: xiumi-stride .42s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="walk"]:not([data-still]) :is(.xiumi-leg:nth-of-type(3), .xiumi-leg:nth-of-type(4)) { animation-direction: alternate-reverse; }
-.xiumi-cat[data-pose="pounce"]:not([data-still]) { animation: xiumi-leap .42s ease-in-out; }
-.xiumi-cat[data-pose="groom"]:not([data-still]) .xiumi-paw { animation: xiumi-lick .55s ease-in-out infinite alternate; }
-.xiumi-cat[data-pose="reach"]:not([data-still]) .xiumi-paw { animation: xiumi-bat .9s ease-in-out infinite; }
-.xiumi-cat[data-pose="reach"]:not([data-still]) .xiumi-wand { transform-origin: 14% -10%; animation: xiumi-dangle .9s ease-in-out infinite; }
-.xiumi-cat[data-still] { animation: none; }
+.xiumi-figure:not([data-still]) .xiumi-body { transform-origin: 50% 96%; }
+.xiumi-figure[data-pose="sleep"]:not([data-still]) .xiumi-body { animation: xiumi-breath 3.6s ease-in-out infinite; }
+.xiumi-figure[data-pose="sleep"]:not([data-still]) .xiumi-dream { animation: xiumi-dream 3.6s ease-in-out infinite; }
+.xiumi-figure[data-pose="work"]:not([data-still]) .xiumi-tail { animation: xiumi-wag .9s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="stretch"]:not([data-still]) .xiumi-body { transform-origin: 85% 96%; animation: xiumi-stretch 2.6s ease-in-out; }
+.xiumi-figure[data-pose="stretch"]:not([data-still]) .xiumi-tail { animation: xiumi-wag 1.3s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="sit"]:not([data-still]) .xiumi-tail { animation: xiumi-flick 4s ease-in-out infinite; }
+.xiumi-figure:is([data-pose="idle"], [data-pose="groom"]):not([data-still]) .xiumi-tail { animation: xiumi-flick 4s ease-in-out infinite; }
+.xiumi-figure[data-pose="nap"]:not([data-still]) .xiumi-body { animation: xiumi-breath 3.6s ease-in-out infinite; }
+.xiumi-figure[data-pose="crouch"]:not([data-still]) .xiumi-body { transform-origin: 20% 96%; animation: xiumi-wiggle .26s ease-in-out infinite alternate; }
+.xiumi-figure:is([data-pose="crouch"], [data-pose="reach"]):not([data-still]) .xiumi-tail { animation: xiumi-wag .5s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="walk"]:not([data-still]) .xiumi-tail { animation: xiumi-sway .84s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="walk"]:not([data-still]) .xiumi-body { animation: xiumi-bob .21s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="walk"]:not([data-still]) .xiumi-leg { animation: xiumi-stride .42s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="walk"]:not([data-still]) :is(.xiumi-leg:nth-of-type(3), .xiumi-leg:nth-of-type(4)) { animation-direction: alternate-reverse; }
+.xiumi-figure[data-pose="pounce"]:not([data-still]) { animation: xiumi-leap .42s ease-in-out; }
+.xiumi-figure[data-pose="groom"]:not([data-still]) .xiumi-paw { animation: xiumi-lick .55s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="reach"]:not([data-still]) .xiumi-paw { animation: xiumi-bat .9s ease-in-out infinite; }
+.xiumi-figure[data-pose="reach"]:not([data-still]) .xiumi-wand { transform-origin: 14% -10%; animation: xiumi-dangle .9s ease-in-out infinite; }
+/* a dog says it with its tail */
+.xiumi-figure[data-kind="dog"]:is([data-pose="sit"], [data-pose="idle"], [data-pose="chew"], [data-pose="wave"]):not([data-still]) .xiumi-tail { animation: xiumi-wag .32s ease-in-out infinite alternate; }
+.xiumi-figure[data-kind="dog"]:is([data-pose="idle"], [data-pose="chew"]):not([data-still]) .xiumi-tail { animation-duration: .5s; }
+.xiumi-figure[data-kind="dog"]:is([data-pose="walk"], [data-pose="pounce"], [data-pose="crouch"]):not([data-still]) .xiumi-tail { animation: xiumi-wag .24s ease-in-out infinite alternate; }
+.xiumi-figure[data-kind="dog"][data-pose="work"]:not([data-still]) .xiumi-tail { animation-duration: .7s; }
+.xiumi-figure[data-pose="wave"]:not([data-still]) .xiumi-paw { animation: xiumi-bat .8s ease-in-out infinite; }
+.xiumi-figure[data-pose="chew"]:not([data-still]) .xiumi-chew { transform-origin: 24% 84%; animation: xiumi-gnaw .5s ease-in-out infinite alternate; }
+.xiumi-figure[data-pose="chew"]:not([data-still]) .xiumi-body { transform-origin: 60% 96%; animation: xiumi-nod .5s ease-in-out infinite alternate; }
+/* what goes on and on is not in step from one pet to the next */
+.xiumi-stage .xiumi-figure:not([data-still]):not([data-pose="stretch"]) :is(.xiumi-tail, .xiumi-body, .xiumi-leg, .xiumi-paw, .xiumi-dream) { animation-delay: var(--pet-phase); }
+.xiumi-figure[data-still] { animation: none; }
 /* nobody sees a page in the background */
 .xiumi-stage[data-paused] * { animation-play-state: paused !important; }
 
@@ -106,4 +181,6 @@ header[data-pet-shelf="corner"] { padding-right: 72px; } /* the cat and 12px, an
 @keyframes xiumi-leap { 45% { transform: translateY(-16%) rotate(5deg); } }
 @keyframes xiumi-lick { to { transform: translate(-1%, 3%) var(--at) rotate(10deg); } }
 @keyframes xiumi-bat { 0%, 55%, to { transform: var(--at); } 30% { transform: var(--at) rotate(22deg); } }
+@keyframes xiumi-gnaw { from { transform: rotate(-3deg); } to { transform: rotate(4deg); } }
+@keyframes xiumi-nod { from { transform: rotate(0); } to { transform: rotate(-.9deg); } }
 @keyframes xiumi-dangle { 0%, to { transform: rotate(-3deg); } 45% { transform: rotate(7deg); } }

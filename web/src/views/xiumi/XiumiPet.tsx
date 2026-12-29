@@ -1,18 +1,21 @@
-// The pet cat: what the main chat is doing, as a cat on the page's header, and the way back to it. It has the free space
-// between the title and the buttons to itself, or a place in the corner where that is too narrow; a page with no room, or
-// with no header there, shows none (use-pet-shelf.ts).
-import { Component, useSyncExternalStore, type ReactNode } from "react";
+// The pets: what the main chat is doing, as cats and dogs on the page's header, and the way back to it. Each has a part of
+// the free space between the title and the buttons to itself; where that is too narrow for all of them the last ones stay
+// away, down to one in the corner, and a page with no room, or with no header there, shows none (use-pet-shelf.ts).
+import { Component, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { mainChatHref, onLinkClick } from "../../lib/router";
 import { useMedia } from "../../lib/viewport";
-import { useXiumiPetShown } from "../../lib/xiumi-pet";
+import { PET_KIND, useChosenPets, useXiumiPetShown, type PetId, type PetMood } from "../../lib/xiumi-pet";
 import { REDUCE } from "../../ui/stream/motion";
-import { YarnBall } from "./PetToys";
-import { usePetMood } from "./use-pet-mood";
+import { lanes, type PetRange } from "./pet-play";
+import { PetFigure } from "./PetFigure";
+import { PetBall } from "./PetToys";
+import { useLate, usePetMood } from "./use-pet-mood";
 import { usePetPlay } from "./use-pet-play";
 import { usePetShelf, type PetShelf } from "./use-pet-shelf";
-import { XiumiCat } from "./XiumiCat";
 import "./xiumi-pet.css";
+
+const LATE_MS = 240; // each pet notices what the main chat does that much after the one before it
 
 const onVisibility = (listener: () => void) => {
   document.addEventListener("visibilitychange", listener);
@@ -20,25 +23,51 @@ const onVisibility = (listener: () => void) => {
 };
 const usePageHidden = () => useSyncExternalStore(onVisibility, () => document.hidden, () => false);
 
-function Pet({ height, range }: PetShelf) {
+interface PetProps {
+  pet: PetId;
+  /** Its place among the pets shown. */
+  nth: number;
+  range: PetRange;
+  mood: PetMood;
+  waiting: boolean;
+  still: boolean;
+  hidden: boolean;
+}
+
+function Pet({ pet, nth, range, mood: main, waiting, still, hidden }: PetProps) {
+  const kind = PET_KIND[pet];
+  const mood = useLate(main, hidden ? 0 : nth * LATE_MS);
+  const { pose, face, x, move, ball } = usePetPlay({ kind, nth, mood, range, still, hidden });
+  const doing = mood !== "play" ? mood : waiting ? "wait" : pose === "sleep" ? "sleep" : "play";
+  const label = t(`xiumi-pet.${doing}`, { name: t(`xiumi-pet.name_${pet}`) });
+  return (
+    <>
+      <a href={mainChatHref()} onClick={(e) => onLinkClick(e, { name: "persona" })} className="xiumi-pet" aria-label={label} title={label}
+        style={{ transform: `translateX(${x}px)`, transition: move ? `transform ${move}ms ${pose === "walk" ? "linear" : "ease-out"}` : "none", "--pet-phase": `${nth * -370}ms` } as CSSProperties}>
+        <span className="xiumi-turn" data-face={face}><PetFigure pet={pet} pose={pose} still={still} /></span>
+        {/* one dot says it for all of them */}
+        {nth === 0 && waiting && mood !== "sit" && <span aria-hidden className="xiumi-dot" />}
+      </a>
+      {ball && <PetBall ball={ball} kind={kind} />}
+    </>
+  );
+}
+
+function Pets({ height, range }: PetShelf) {
   const hidden = usePageHidden();
   const { mood, waiting } = usePetMood(hidden);
   const still = useMedia(REDUCE);
-  const { pose, face, x, move, ball } = usePetPlay({ mood, range, still, hidden });
-  const label = t(`xiumi-pet.${mood !== "play" ? mood : waiting ? "wait" : pose === "sleep" ? "sleep" : "play"}`);
+  const chosen = useChosenPets();
   return (
     <div className="xiumi-stage" style={{ height }} data-paused={hidden || undefined}>
-      <a href={mainChatHref()} onClick={(e) => onLinkClick(e, { name: "persona" })} className="xiumi-pet" aria-label={label} title={label}
-        style={{ transform: `translateX(${x}px)`, transition: move ? `transform ${move}ms ${pose === "walk" ? "linear" : "ease-out"}` : "none" }}>
-        <span className="xiumi-turn" data-face={face}><XiumiCat pose={pose} still={still} /></span>
-        {waiting && mood !== "sit" && <span aria-hidden className="xiumi-dot" />}
-      </a>
-      {ball && <YarnBall ball={ball} />}
+      {lanes(range, chosen.length).map((lane, nth) => (
+        <Pet key={chosen[nth]} pet={chosen[nth]} nth={nth} range={lane} mood={mood} waiting={waiting} still={still} hidden={hidden} />
+      ))}
     </div>
   );
 }
 
-/** A cat that fails is gone; the page it is on stays. */
+/** Pets that fail are gone; the page they are on stays. */
 class PetBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
@@ -57,7 +86,7 @@ function ShownPet() {
   return (
     <>
       <span ref={probe} hidden />
-      {shelf && <Pet {...shelf} />}
+      {shelf && <Pets {...shelf} />}
     </>
   );
 }
