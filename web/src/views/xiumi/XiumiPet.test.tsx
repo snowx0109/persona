@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 import { chosenPets, LOOK_MS, PETS, SETTLE_MS, setXiumiPetShown, STRETCH_MS, XIUMI_PETS_KEY, type PetId } from "../../lib/xiumi-pet";
-import { BALL, LANE_GAP, PET } from "./pet-play";
+import { BALL, LANE_GAP, lanes, PET } from "./pet-play";
+import { FIRST_MS } from "./use-pet-director";
 import { dice } from "../../test/seeded-random";
 
 const seen = vi.hoisted(() => ({
@@ -476,6 +477,7 @@ describe("several pets on one header", () => {
     const seenPoses = PETS.map(() => new Set<string>());
     let together = 0;
     let balls = 0;
+    let close = 0;
     for (let ms = 0; ms < 400_000; ms += 200) {
       const taken: [number, number][] = [...host.querySelectorAll<HTMLElement>(".xiumi-stage > *")].map((el) => {
         const ball = el.classList.contains("xiumi-ball");
@@ -485,12 +487,21 @@ describe("several pets on one header", () => {
       expect(Math.min(...taken.map(([left]) => left))).toBeGreaterThanOrEqual(146);
       expect(Math.max(...taken.map(([, right]) => right))).toBeLessThanOrEqual(814);
       const at = all().map(x);
-      at.slice(1).forEach((left, i) => expect(left - at[i] - PET).toBeGreaterThanOrEqual(LANE_GAP));
+      const gaps = at.slice(1).map((left, i) => left - at[i] - PET);
+      // two that play together come close to each other, a cat that is sniffed at the closest, and nobody else does
+      const near = gaps.filter((gap) => gap < LANE_GAP);
+      expect(near.length).toBeLessThanOrEqual(1);
+      if (near.length) {
+        close++;
+        expect(near[0]).toBeGreaterThanOrEqual(-8);
+      }
       poses().forEach((pose, i) => seenPoses[i].add(pose!));
       if (new Set(poses()).size === 1) together++;
       await pass(200);
     }
     expect(balls).toBeGreaterThan(0);
+    expect(close).toBeGreaterThan(0);
+    expect(close).toBeLessThan(600); // of 2000 looks: they mostly keep to themselves
     expect(together).toBeLessThan(400); // of 2000 looks: they do not play in step
     seenPoses.forEach((poses, i) => {
       expect(poses).toContain("walk");
@@ -578,6 +589,156 @@ describe("several pets on one header", () => {
       await pass(500);
     }
     expect(taken).toEqual(new Set(["idle", "groom", "chew", "nap", "sleep"]));
+  });
+});
+
+describe("pets that play together", () => {
+  const all = () => [...host.querySelectorAll<HTMLAnchorElement>("a.xiumi-pet")];
+  const figures = () => all().map((a) => a.querySelector<HTMLElement>(".xiumi-figure")!.dataset);
+  const poses = () => figures().map(({ pose }) => pose);
+  const x = (el: HTMLElement) => Number(/translateX\((.+)px\)/.exec(el.style.transform)![1]);
+  const move = (el: HTMLElement) => el.style.transition;
+  const gaps = () => all().slice(1).map((el, i) => x(el) - x(all()[i]) - PET);
+  /** Looks every 100 ms until `seen` holds. */
+  const until = async (seen: () => boolean, ms = 900_000) => {
+    for (let t = 0; t < ms; t += 100) {
+      if (seen()) return t;
+      await pass(100);
+    }
+    throw new Error("never seen");
+  };
+  const nose = () => host.querySelector(".xiumi-bubble") !== null;
+
+  it.each([
+    [["xiumi", "guaiguai"], ["heart", "yarn", "cuddle"]],
+    [["xueli", "naixi"], ["heart", "pass"]],
+    [["xiumi", "naixi"], ["heart", "pass", "tap"]],
+    [["xiumi", "guaiguai", "xueli"], ["heart", "yarn", "tap"]],
+  ] as [PetId[], string[]][])("%s: do what suits them, now and then", async (pets, wanted) => {
+    choose(...pets);
+    await shown();
+    const found = new Set<string>();
+    const lines = lanes({ left: 146, right: 814, roams: true }, pets.length).slice(1).map(({ left }) => left - LANE_GAP / 2);
+    const side = (ball: HTMLElement) => lines.filter((line) => x(ball) > line).length;
+    const sides = new Map<HTMLElement, number>();
+    for (let t = 0; t < 3_600_000 && !wanted.every((kind) => found.has(kind)); t += 250) {
+      const [now, near] = [poses(), Math.min(...gaps())];
+      if (nose()) found.add("heart");
+      if (now.includes("tap")) found.add("tap");
+      if (near < 0 && now.filter((pose) => pose === "sleep").length === 2) found.add("cuddle");
+      for (const ball of host.querySelectorAll<HTMLElement>(".xiumi-ball")) {
+        // a ball of its own never leaves a pet's part
+        if (side(ball) !== (sides.get(ball) ?? side(ball))) found.add(ball.dataset.kind === "cat" ? "yarn" : "pass");
+        sides.set(ball, side(ball));
+      }
+      await pass(250);
+    }
+    for (const kind of wanted) expect(found).toContain(kind);
+  }, 30_000);
+
+  it("keeps to itself at first and for a while after", async () => {
+    choose("xiumi", "guaiguai");
+    await shown();
+    const starts: number[] = [];
+    let was = false;
+    for (let t = 0; t < 1_800_000; t += 500) {
+      const near = gaps()[0] < LANE_GAP;
+      if (near && !was) starts.push(t);
+      was = near;
+      await pass(500);
+    }
+    expect(starts[0]).toBeGreaterThan(FIRST_MS[0]);
+    expect(starts.length).toBeGreaterThan(5);
+    // a duet of two cats lasts, and one can come near twice in it
+    expect(starts.length).toBeLessThan(30);
+  }, 30_000);
+
+  it("has the dogs lie down near two cats that sleep", async () => {
+    choose(...PETS);
+    await shown();
+    await until(() => gaps()[0] < 0 && poses()[0] === "sleep" && poses()[1] === "sleep" && poses().includes("lie"), 6_000_000);
+    const lying = figures().flatMap(({ pose, kind }) => (pose === "lie" ? [kind] : []));
+    expect(new Set(lying)).toEqual(new Set(["dog"]));
+    expect(host.querySelectorAll('.xiumi-turn[data-face="right"] [data-pose="lie"]')).toHaveLength(0);
+  }, 60_000);
+
+  it("breaks off for the main chat, walks home and is at work there", async () => {
+    choose("xiumi", "guaiguai");
+    await shown();
+    await until(nose);
+    expect(gaps()).toEqual([0]);
+    await hub({ main: { session_id: "main", state: "working" } });
+    expect(nose()).toBe(false);
+    expect(poses()[0]).toBe("walk");
+    expect(move(all()[0])).toMatch(/linear/);
+    expect(all()[0].title).toBe(says("xiumi", "work"));
+    await pass(1000);
+    expect(poses()).toEqual(["work", "work"]);
+    expect(gaps()[0]).toBeGreaterThanOrEqual(LANE_GAP);
+  });
+
+  it.each([
+    ["the title grows a little", 200, 2],
+    ["there is room for one", 620, 1],
+    ["there is only the corner", 700, 1],
+  ])("breaks off when %s, and nobody is left out of its part", async (_, title, left) => {
+    choose("xiumi", "guaiguai");
+    const { name } = await shown();
+    await until(nose);
+    place(name, 216, 16, title, 24);
+    name.textContent = "Another title";
+    await settle();
+    expect(nose()).toBe(false);
+    expect(all()).toHaveLength(left);
+    for (const el of all()) expect(x(el)).toBeGreaterThanOrEqual(title === 700 ? 0 : 16 + title);
+    await pass(1000);
+    if (left === 2) expect(gaps()[0]).toBeGreaterThanOrEqual(LANE_GAP);
+    expect(poses()).not.toContain("greet");
+  });
+
+  it("breaks off when one of them is taken away", async () => {
+    choose("xiumi", "guaiguai");
+    await shown();
+    await until(nose);
+    await act(async () => choose("guaiguai"));
+    expect(all()).toHaveLength(1);
+    expect(nose()).toBe(false);
+    await pass(1000);
+    expect(poses()).toEqual(["idle"]);
+  });
+
+  it("leaves no timer behind in the background or when it is turned off, and starts afresh", async () => {
+    choose("xiumi", "guaiguai");
+    await shown();
+    await until(nose);
+    away = true;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(nose()).toBe(false);
+    expect(gaps()[0]).toBeGreaterThanOrEqual(LANE_GAP);
+    away = false;
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    await pass(20_000);
+    expect(nose()).toBe(false);
+    await until(nose);
+    await act(async () => setXiumiPetShown(false));
+    await pass(0);
+    expect(vi.getTimerCount()).toBe(0);
+  }, 30_000);
+
+  it("never starts with reduced motion, and ends at once when that is asked for", async () => {
+    choose("xiumi", "guaiguai");
+    await shown();
+    await until(nose);
+    await hub({ reduced: true });
+    expect(nose()).toBe(false);
+    expect(all().map(move)).toEqual(["none", "none"]);
+    const before = all().map(x);
+    expect(gaps()[0]).toBeGreaterThanOrEqual(LANE_GAP);
+    for (let t = 0; t < 400_000; t += 1000) {
+      expect(all().map(x)).toEqual(before);
+      await pass(1000);
+    }
   });
 });
 

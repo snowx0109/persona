@@ -104,12 +104,13 @@ export const useChosenPets = () => useSyncExternalStore(subscribe, chosenPets, (
 
 /** What a pet is about: `sit` looks at the user, and `play` is everything it does while nothing goes on. */
 export type PetMood = "work" | "stretch" | "sit" | "play";
-/** The poses every pet has. */
-export type SharedPose = Exclude<PetMood, "play"> | "sleep" | "idle" | "walk" | "crouch" | "pounce" | "nap";
-/** Those of each kind: a cat washes and bats at a feather, a dog gives its paw and chews a bone. */
+/** The poses every pet has; `greet` is nose to nose with another. */
+export type SharedPose = Exclude<PetMood, "play"> | "sleep" | "idle" | "walk" | "crouch" | "pounce" | "nap" | "greet";
+/** Those of each kind: a cat washes, bats at a feather and taps a nose that comes too close, a dog gives its paw, chews a
+ *  bone and lies watching over others. */
 export interface PosesOf {
-  cat: SharedPose | "groom" | "reach";
-  dog: SharedPose | "wave" | "chew";
+  cat: SharedPose | "groom" | "reach" | "tap";
+  dog: SharedPose | "wave" | "chew" | "lie";
 }
 /** How it is drawn. */
 export type PetPose = PosesOf[PetKind];

@@ -1,6 +1,6 @@
 // What the pets play with. A toy lies in its pet's part of the header, never over a button.
 import type { PetKind } from "../../lib/xiumi-pet";
-import type { Ball } from "./pet-play";
+import type { Ball, Bubble } from "./pet-play";
 
 const Yarn = () => (
   <>
@@ -21,6 +21,19 @@ export function PetBall({ ball, kind }: { ball: Ball; kind: PetKind }) {
   return (
     <span aria-hidden className="xiumi-ball" data-kind={kind} style={{ transform: `translateX(${ball.x}px)` }}>
       <svg viewBox="0 0 20 20" style={{ transform: `rotate(${ball.spin}deg)` }}>{kind === "cat" ? <Yarn /> : <Tennis />}</svg>
+    </span>
+  );
+}
+
+/** The heart or the note over two pets that greet each other. */
+export function PetBubble({ bubble }: { bubble: Bubble }) {
+  return (
+    <span aria-hidden className="xiumi-bubble" data-kind={bubble.kind} style={{ transform: `translateX(${bubble.x}px)` }}>
+      <svg viewBox="0 0 20 20">
+        {bubble.kind === "heart"
+          ? <path className="xiumi-heart" d="M10 17.4C4.6 13.6 1.8 10.6 1.8 7.2C1.8 4.6 3.8 2.8 6 2.8C7.8 2.8 9.2 3.8 10 5.4C10.8 3.8 12.2 2.8 14 2.8C16.2 2.8 18.2 4.6 18.2 7.2C18.2 10.6 15.4 13.6 10 17.4Z" />
+          : <path className="xiumi-note" d="M7.4 15.4V4.4L16.4 2.6V13.4M7.4 15.4A2.5 2.1 0 1 1 2.4 15.4A2.5 2.1 0 1 1 7.4 15.4M16.4 13.4A2.5 2.1 0 1 1 11.4 13.4A2.5 2.1 0 1 1 16.4 13.4" />}
+      </svg>
     </span>
   );
 }

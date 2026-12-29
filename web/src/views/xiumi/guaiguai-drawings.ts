@@ -157,6 +157,8 @@ export const GUAIGUAI: PetLook<"cat"> = {
     work: WORK,
     sleep: SLEEP,
     nap: { ...WORK, tail: [], body: [...WORK.body, ...TUCKED], head: { x: 19, y: 24.4, tilt: -6, size: 0.96, eyes: "closed" } },
+    greet: { ...WALK, head: { ...WALK.head, y: 19.0, tilt: -7, eyes: "closed" } },
+    tap: { ...SIT, paw: { ...PAW, at: "translate(-9%, -2%) rotate(100deg)" }, head: { x: 31.5, y: 17.4, tilt: 6, size: 0.98, eyes: "open" } },
     groom: { ...SIT, paw: { ...PAW, at: "translate(1%, 0) rotate(160deg) scaleY(.85)" }, head: { x: 30, y: 18, tilt: -12, size: 0.98, eyes: "closed" } },
     reach: { ...SIT, paw: { ...PAW, at: "translate(-9%, -4%) rotate(125deg) scaleY(1.05)" }, head: { x: 31.5, y: 17, tilt: 10, size: 0.98, eyes: "wide" } },
   },

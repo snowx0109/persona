@@ -1,6 +1,7 @@
 // The pets: what the main chat is doing, as cats and dogs on the page's header, and the way back to it. Each has a part of
 // the free space between the title and the buttons to itself; where that is too narrow for all of them the last ones stay
-// away, down to one in the corner, and a page with no room, or with no header there, shows none (use-pet-shelf.ts).
+// away, down to one in the corner, and a page with no room, or with no header there, shows none (use-pet-shelf.ts). Now
+// and then two neighbours meet at the line between them (use-pet-director.ts).
 import { Component, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { mainChatHref, onLinkClick } from "../../lib/router";
@@ -9,8 +10,10 @@ import { PET_KIND, useChosenPets, useXiumiPetShown, type PetId, type PetMood } f
 import { REDUCE } from "../../ui/stream/motion";
 import { lanes, type PetRange } from "./pet-play";
 import { PetFigure } from "./PetFigure";
-import { PetBall } from "./PetToys";
+import type { Rest } from "./pet-duets";
+import { PetBall, PetBubble } from "./PetToys";
 import { useLate, usePetMood } from "./use-pet-mood";
+import { usePetDirector, type Part } from "./use-pet-director";
 import { usePetPlay } from "./use-pet-play";
 import { usePetShelf, type PetShelf } from "./use-pet-shelf";
 import "./xiumi-pet.css";
@@ -28,16 +31,19 @@ interface PetProps {
   /** Its place among the pets shown. */
   nth: number;
   range: PetRange;
+  whole: PetRange;
+  part: Part | undefined;
+  onRest: (nth: number, at: Rest | undefined) => void;
   mood: PetMood;
   waiting: boolean;
   still: boolean;
   hidden: boolean;
 }
 
-function Pet({ pet, nth, range, mood: main, waiting, still, hidden }: PetProps) {
+function Pet({ pet, nth, range, whole, part, onRest, mood: main, waiting, still, hidden }: PetProps) {
   const kind = PET_KIND[pet];
   const mood = useLate(main, hidden ? 0 : nth * LATE_MS);
-  const { pose, face, x, move, ball } = usePetPlay({ kind, nth, mood, range, still, hidden });
+  const { pose, face, x, move, ball, bubble } = usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden });
   const doing = mood !== "play" ? mood : waiting ? "wait" : pose === "sleep" ? "sleep" : "play";
   const label = t(`xiumi-pet.${doing}`, { name: t(`xiumi-pet.name_${pet}`) });
   return (
@@ -49,6 +55,7 @@ function Pet({ pet, nth, range, mood: main, waiting, still, hidden }: PetProps) 
         {nth === 0 && waiting && mood !== "sit" && <span aria-hidden className="xiumi-dot" />}
       </a>
       {ball && <PetBall ball={ball} kind={kind} />}
+      {bubble && <PetBubble bubble={bubble} />}
     </>
   );
 }
@@ -58,10 +65,12 @@ function Pets({ height, range }: PetShelf) {
   const { mood, waiting } = usePetMood(hidden);
   const still = useMedia(REDUCE);
   const chosen = useChosenPets();
+  const ranges = lanes(range, chosen.length);
+  const { parts, rest } = usePetDirector({ pets: chosen, ranges, open: mood === "play" && !still && !hidden });
   return (
     <div className="xiumi-stage" style={{ height }} data-paused={hidden || undefined}>
-      {lanes(range, chosen.length).map((lane, nth) => (
-        <Pet key={chosen[nth]} pet={chosen[nth]} nth={nth} range={lane} mood={mood} waiting={waiting} still={still} hidden={hidden} />
+      {ranges.map((lane, nth) => (
+        <Pet key={chosen[nth]} pet={chosen[nth]} nth={nth} range={lane} whole={range} part={parts?.[nth]} onRest={rest} mood={mood} waiting={waiting} still={still} hidden={hidden} />
       ))}
     </div>
   );

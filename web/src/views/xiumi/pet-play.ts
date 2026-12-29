@@ -22,6 +22,12 @@ export interface Ball {
   spin: number;
 }
 
+/** What two pets that greet each other have over their heads; `x` is its middle. */
+export interface Bubble {
+  x: number;
+  kind: "heart" | "note";
+}
+
 export interface Step {
   pose: PetPose;
   face: Face;
@@ -31,6 +37,7 @@ export interface Step {
   move: number;
   ms: number;
   ball?: Ball;
+  bubble?: Bubble;
 }
 
 export interface Place {
@@ -55,17 +62,17 @@ type Acts = Partial<Record<Act, { weight: number; roams?: true; plan: Plan }>>;
 export const LANE_MIN = 132;
 export const LANE_GAP = 12;
 
-const WALK = 34; // px a second
-const TROT = 60;
-const DASH = 90;
+export const WALK = 34; // px a second
+export const TROT = 60;
+export const DASH = 90;
 const NEAR = 40; // px; a shorter walk is not worth getting up for
 const HOP = 16;
-const SHORT = 6; // px it stops short of the ball, so the ball does not lie on its face
+export const SHORT = 6; // px it stops short of the ball, so the ball does not lie on its face
 const AHEAD = 20; // px in front of its paws the ball lies before the first leap
 
-const between = (random: Random, from: number, to: number) => from + random() * (to - from);
+export const between = (random: Random, from: number, to: number) => from + random() * (to - from);
 const sign = (face: Face) => (face === "left" ? -1 : 1);
-const other = (face: Face): Face => (face === "left" ? "right" : "left");
+export const other = (face: Face): Face => (face === "left" ? "right" : "left");
 /** How far a pet can go from `x` toward `face`. */
 const room = (range: PetRange, x: number, face: Face) => Math.max(0, face === "left" ? x - range.left : range.right - PET - x);
 const roomier = (range: PetRange, x: number): Face => (room(range, x, "left") >= room(range, x, "right") ? "left" : "right");
@@ -73,7 +80,7 @@ const roomier = (range: PetRange, x: number): Face => (room(range, x, "left") >=
 const atPaws = (x: number, face: Face) => (face === "left" ? x : x + PET - BALL);
 
 /** How far a ball that rolls `px` turns, in degrees. */
-const turns = (px: number) => Math.round((px / (BALL / 2)) * (180 / Math.PI));
+export const turns = (px: number) => Math.round((px / (BALL / 2)) * (180 / Math.PI));
 
 export const clampPet = (range: PetRange, x: number) => Math.max(range.left, Math.min(range.right - PET, x));
 /** Whether a step planned for another range still stays inside this one. */

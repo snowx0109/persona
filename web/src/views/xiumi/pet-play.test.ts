@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PET_KIND, PETS, type PetKind, type PetPose } from "../../lib/xiumi-pet";
 import { awakeFor, BALL, clampPet, fits, LANE_GAP, LANE_MIN, lanes, nextAct, PET, stillSteps, type Act, type Mind, type PetRange, type Place } from "./pet-play";
+import { planDuet, type DuetKind } from "./pet-duets";
 import { LOOKS } from "./pet-looks";
 import { dice } from "../../test/seeded-random";
 
@@ -77,7 +78,13 @@ describe.each(["cat", "dog"] as const)("a %s", (kind) => {
   });
 
   it("only takes poses it is drawn in, and all of them", () => {
-    const taken = new Set<PetPose>(["work", "sit", ...live(kind, { left: 0, right: 600, roams: true }, 5).flatMap(({ steps }) => steps.map((step) => step.pose))]);
+    const [left, right] = [{ left: 0, right: 200, roams: true }, { left: 212, right: 412, roams: true }].map((lane) => ({ lane, at: start(lane) }));
+    const other = kind === "cat" ? "xueli" : "xiumi";
+    const own = kind === "cat" ? "xiumi" : "xueli";
+    const shared = (["greet", "tease", "cuddle"] as DuetKind[]).filter((duet) => duet !== "cuddle" || kind === "cat")
+      .flatMap((duet) => planDuet(duet, { ...left, pet: own }, { ...right, pet: duet === "cuddle" ? "guaiguai" : other }, dice(5)).parts[0]);
+    // a dog lies down beside two that sleep (use-pet-director.ts)
+    const taken = new Set<PetPose>(["work", "sit", ...(kind === "dog" ? ["lie" as const] : []), ...shared.map((step) => step.pose), ...live(kind, { left: 0, right: 600, roams: true }, 5).flatMap(({ steps }) => steps.map((step) => step.pose))]);
     for (const pet of PETS.filter((pet) => PET_KIND[pet] === kind)) expect(Object.keys(LOOKS[pet].poses).sort()).toEqual([...taken].sort());
     for (const { pose } of stillSteps(kind, { x: 0, face: "left" })) expect(taken).toContain(pose);
   });

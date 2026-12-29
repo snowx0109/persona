@@ -132,6 +132,8 @@ export const NAIXI: PetLook<"dog"> = {
     sleep: SLEEP,
     nap: { ...WORK, head: { x: 19.4, y: 26.5, tilt: -6, size: 0.89, eyes: "closed" } },
     wave: { ...SIT, paw: { ...PAW, at: "translate(-7%, -3%) rotate(112deg)" }, head: { x: 32.4, y: 17.1, tilt: 9, size: 0.92, eyes: "wide" } },
+    greet: { ...WALK, head: { ...WALK.head, y: 18.9, tilt: -6 } },
     chew: { ...WORK, head: { x: 20, y: 26.1, tilt: -8, size: 0.89, eyes: "open" } },
+    lie: { ...WORK, head: { ...WORK.head, y: 24.6, tilt: -4 } },
   },
 };

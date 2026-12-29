@@ -132,6 +132,8 @@ export const XUELI: PetLook<"dog"> = {
     sleep: SLEEP,
     nap: { ...WORK, head: { x: 19.4, y: 25.4, tilt: -6, size: 0.96, eyes: "closed" } },
     wave: { ...SIT, paw: { ...PAW, at: "translate(-7%, -3%) rotate(112deg)" }, head: { x: 32.4, y: 15.4, tilt: 9, size: 0.98, eyes: "wide" } },
+    greet: { ...WALK, head: { ...WALK.head, y: 17.2, tilt: -6 } },
     chew: { ...WORK, head: { x: 20, y: 25, tilt: -8, size: 0.96, eyes: "open" } },
+    lie: { ...WORK, head: { ...WORK.head, y: 23.5, tilt: -4 } },
   },
 };
