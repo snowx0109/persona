@@ -37,9 +37,9 @@
   --pet-shade: oklch(.7 .012 75);
 }
 .dark [data-pet="xueli"] {
-  --pet-fur: oklch(.38 .014 265);
-  --pet-marks: oklch(.31 .012 265);
-  --pet-edge: oklch(.57 .014 265);
+  --pet-fur: oklch(.31 .012 265);
+  --pet-marks: oklch(.25 .01 265);
+  --pet-edge: oklch(.55 .014 265);
   --pet-cream: oklch(.94 .006 85);
   --pet-shade: oklch(.68 .012 75);
 }
@@ -101,7 +101,9 @@ header[data-pet-shelf="corner"] { padding-right: 72px; } /* the pet and 12px, an
 .xiumi-wisp { fill: var(--pet-cream); }
 .xiumi-coat { fill: var(--pet-cream); stroke: var(--pet-shade); stroke-width: .55; }
 .xiumi-bare { fill: var(--pet-cream); }
-.xiumi-crown { fill: var(--pet-marks); opacity: .42; }
+.xiumi-crown { fill: var(--pet-marks); opacity: .15; } /* one over the other, so it fades out */
+.xiumi-cap { fill: var(--pet-marks); opacity: .42; }
+.xiumi-streak { fill: var(--pet-cream); opacity: .82; }
 .xiumi-soft { fill: var(--pet-marks); opacity: .6; }
 .xiumi-silver, .xiumi-grizzle { fill: oklch(.62 .012 265); }
 .xiumi-flap { fill: var(--pet-marks); stroke: var(--pet-edge); stroke-width: .55; }
