@@ -479,5 +479,6 @@
   "worktree-actions.checking_access",
   "worktree-actions.worktree",
   "worktree.dialog_title",
-  "worktree.reading"
+  "worktree.reading",
+  "xiumi-projects.nav"
 ]

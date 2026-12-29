@@ -188,7 +188,7 @@ export function buildSidebarPages({
   };
   // the enabled feature modules' pages (core/module-host.ts), each right after the page it names (one this version does
   // not have: with the last of the built-in pages, before the extensions' and Settings)
-  const modulePages = modules
+  const modulePages = ([...modules, { key: "xiumi-projects", path: "/xiumi-projects", after: "tasks", icon: "folder", label: () => t("xiumi-projects.nav") }] as typeof modules)
     .filter((m) => split || m.key !== PERSONAL_TODOS_PAGE)
     .map((m) => ((NAV_PAGES as readonly string[]).includes(m.after) && m.after !== "settings" ? m : { ...m, after: "terminal" }));
   return NAV_PAGES.flatMap((k): NavPage[] => [

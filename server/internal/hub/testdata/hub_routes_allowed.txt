@@ -7,6 +7,8 @@
 /api/v1/admin/cli/
 /api/v1/admin/plugins # legacy admin relay to the manager (before #1844)
 /api/v1/admin/plugins/ # legacy admin relay to the manager (before #1844)
+/api/v1/xiumi/projects # xiumi fork: personal project view metadata in the hub's own state file
+/api/v1/xiumi/projects/
 DELETE /api/v1/admin/devices/{id}
 DELETE /api/v1/admin/machines/{id}
 DELETE /api/v1/admin/peers/{hub_id}

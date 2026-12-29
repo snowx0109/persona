@@ -65,6 +65,7 @@ import (
 	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"github.com/nwverse/persona/server/internal/xiumiprojects"
 )
 
 // nodeOutdated recognizes the historical unknown-method prefix independently of its RPC code.
@@ -177,6 +178,9 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	previeworigin.RegisterRoutes(api, h.previewDeps())
 	register(h.managerRoutes, h.linkRoutes, h.publicRoutes, h.androidAppRoutes, h.peerRoutes, h.runtimeCLIRoutes)
 	register(h.componentRoutes)
+	xiumiProjects := xiumiprojects.NewHandler(h.cfg.dir)
+	api.Handle("/api/v1/xiumi/projects", xiumiProjects)
+	api.Handle("/api/v1/xiumi/projects/", xiumiProjects)
 }
 
 func (h *Hub) outerLayers(routes http.Handler) http.Handler {

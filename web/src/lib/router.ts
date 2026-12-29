@@ -22,6 +22,7 @@ export type Route =
   | { name: "home" }
   | { name: "request"; id: string }
   | { name: "workspace-board" }
+  | { name: "xiumi-projects"; id?: string }
   | { name: "persona-new" }
   // `view` is the page's `?view=chat|term`; without it the page shows what it showed last (lib/session-view.ts)
   // `at`: the message to land on (?at=<item id>, the hub's links to one message, docs/protocol/deep-links.md)
@@ -279,6 +280,7 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "agents") return p[1] === "new" && !p[2] ? { name: "agent-new" } : p[1] === "archived" ? { name: "agent-archives" } : { name: "agent-list" };
   if (p[0] === "compare" && p[1] && !p[2]) return { name: "compare", id: p[1] };
   if (p[0] === "split" && !p[1]) return { name: "split" };
+  if (p[0] === "xiumi-projects") return { name: "xiumi-projects", id: p[1] };
   if (p[0] === "settings") return { name: "settings" };
   if (p[0] === "subscriptions") return { name: "subscriptions" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
@@ -422,6 +424,8 @@ export function routePath(r: Route): string {
       return ["/shell", r.mid, r.mid && r.id].filter(Boolean).map((x, i) => (i ? encodeURIComponent(x as string) : x)).join("/");
     case "workspace-board":
       return "/workspace-board";
+    case "xiumi-projects":
+      return r.id ? `/xiumi-projects/${encodeURIComponent(r.id)}` : "/xiumi-projects";
     case "settings":
       return "/settings";
     case "agents":

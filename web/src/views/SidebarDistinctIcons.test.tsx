@@ -144,7 +144,7 @@ beforeEach(() => {
   showFullSidebar();
   localStorage.clear();
   resetLocalEnabledNavPages();
-  restoreLocalEnabledNavPages(["home", "inbox", "messages", "starred", "workspace-board", "todos", "review-center", "tasks", "routines", "kb", "machines", "published", "settings", ...MODULE_PAGES]);
+  restoreLocalEnabledNavPages(["home", "inbox", "messages", "starred", "workspace-board", "todos", "review-center", "tasks", "routines", "kb", "machines", "published", "xiumi-projects", "settings", ...MODULE_PAGES]);
   localStorage.setItem("messages.home", "1"); // Messages shows in the sidebar once this browser turned it on
   localStorage.setItem("fold:pages:more", "0"); // More open, so the pages waiting under it are drawn, in the list and on the rail
   reset();
