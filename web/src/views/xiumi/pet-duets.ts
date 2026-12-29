@@ -3,6 +3,7 @@
 // pet's place is told from its own side of that line, in px from the line to the edge of its box that is nearer to it, less
 // than 0 where it stands over the line. So one plan serves either side.
 import { PET_KIND, STRETCH_MS, type PetId, type PetPose } from "../../lib/xiumi-pet";
+import { DAY, type Hours } from "./pet-hours";
 import {
   BALL, between, clampPet, DASH, LANE_GAP, other, PET, SHORT, TROT, turns, WALK,
   type Ball, type Bubble, type Face, type PetRange, type Place, type Step,
@@ -14,6 +15,8 @@ export type DuetKind = "greet" | "pass" | "yarn" | "tease" | "cuddle";
 export interface Rest extends Place {
   /** Its next nap is near. */
   sleepy: boolean;
+  /** It sleeps through the night, and only another cat that lies down with it may wake it. */
+  asleep?: true;
 }
 
 export interface Actor {
@@ -184,19 +187,21 @@ function tease(play: Script, random: Random) {
   play.beat(hold("idle", 0, true), home(random));
 }
 
-/** Two cats sleep head to head, and stretch once each is back in its own part. */
-function cuddle(play: Script, random: Random) {
+/** Two cats sleep head to head, and stretch once each is back in its own part. At night they sleep on for minutes, and
+ *  one that was asleep looks up before it comes. */
+function cuddle(play: Script, random: Random, night: boolean) {
+  if (night) play.beat(hold("idle", 1500), hold("idle", 1500));
   play.beat(walk(CLOSE), walk(CLOSE));
   const nap = between(random, 6000, 9000);
   play.beat(hold("nap", nap), hold("nap", nap));
-  const sleep = between(random, 35_000, 55_000);
+  const sleep = night ? between(random, 240_000, 480_000) : between(random, 35_000, 55_000);
   play.beat(hold("sleep", sleep), hold("sleep", sleep));
   play.beat(hold("idle", 1000), hold("idle", 1000));
   play.beat(home(random), home(random));
   play.beat(hold("stretch", STRETCH_MS), hold("stretch", STRETCH_MS));
 }
 
-export function planDuet(kind: DuetKind, left: Actor, right: Actor, random: Random): Duet {
+export function planDuet(kind: DuetKind, left: Actor, right: Actor, random: Random, { part }: Hours = DAY): Duet {
   const [a, b] = [left, right].map(({ pet }) => PET_KIND[pet]);
   // a ball's look is its owner's: with a dog there it is the dog's, and it is the cat that is sniffed at
   const swap = a === b ? random() < 0.5 : (kind === "tease" ? b : a) === "cat";
@@ -205,13 +210,16 @@ export function planDuet(kind: DuetKind, left: Actor, right: Actor, random: Rand
   else if (kind === "pass") pass(play, a === b ? "wave" : "idle");
   else if (kind === "yarn") yarn(play, random);
   else if (kind === "tease") tease(play, random);
-  else cuddle(play, random);
+  else cuddle(play, random, part === "night");
   return play.end();
 }
 
-/** What these two could do together, the heavier the likelier. */
-function duetsOf(left: PetId, right: PetId, sleepy: boolean): Partial<Record<DuetKind, number>> {
+/** What these two could do together, the heavier the likelier: only what is gentle outside the day, and at night only
+ *  two cats that sleep side by side. */
+function duetsOf(left: PetId, right: PetId, sleepy: boolean, { part }: Hours): Partial<Record<DuetKind, number>> {
   const cats = [left, right].filter((pet) => PET_KIND[pet] === "cat").length;
+  if (part === "night") return cats === 2 ? { cuddle: 1 } : {};
+  if (part !== "day") return { greet: 2, ...(cats === 2 && sleepy && { cuddle: 12 }) };
   if (cats === 1) return { greet: 2, tease: 4, pass: 2 };
   if (cats === 0) return { greet: 2, pass: 3 };
   return { greet: 2, yarn: 3, ...(sleepy && { cuddle: 12 }) };
@@ -219,13 +227,14 @@ function duetsOf(left: PetId, right: PetId, sleepy: boolean): Partial<Record<Due
 
 /** What the pet that came to rest at `nth` does with a neighbour that rests too, and which of the two is on the left. The
  *  last thing is not done again while there is another. */
-export function pickDuet(pets: readonly PetId[], rests: readonly (Rest | undefined)[], nth: number, last: DuetKind | undefined, random: Random): { kind: DuetKind; left: number } | undefined {
+export function pickDuet(pets: readonly PetId[], rests: readonly (Rest | undefined)[], nth: number, last: DuetKind | undefined, random: Random, hours: Hours = DAY): { kind: DuetKind; left: number } | undefined {
   const open = [nth - 1, nth].flatMap((left) => {
     const [a, b] = [rests[left], rests[left + 1]];
-    if (!a || !b) return [];
-    return (Object.entries(duetsOf(pets[left], pets[left + 1], a.sleepy || b.sleepy)) as [DuetKind, number][]).map(([kind, weight]) => ({ kind, left, weight }));
+    if (!a || !b || (hours.part !== "night" && (a.asleep || b.asleep))) return [];
+    return (Object.entries(duetsOf(pets[left], pets[left + 1], a.sleepy || b.sleepy, hours)) as [DuetKind, number][]).map(([kind, weight]) => ({ kind, left, weight }));
   });
-  const fresh = open.filter(({ kind }) => kind !== last);
+  const others = open.filter(({ kind }) => kind !== last);
+  const fresh = others.length ? others : open;
   let at = random() * fresh.reduce((sum, { weight }) => sum + weight, 0);
   const found = fresh.find(({ weight }) => (at -= weight) < 0);
   return found && { kind: found.kind, left: found.left };

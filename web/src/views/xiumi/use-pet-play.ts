@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { PetKind, PetMood } from "../../lib/xiumi-pet";
+import { hoursOf, type Clock } from "./pet-hours";
 import { wayHome, type Rest } from "./pet-duets";
 import { awakeFor, PET, clampPet, fits, nextAct, stillSteps, type Mind, type PetRange, type Step } from "./pet-play";
 import type { Part } from "./use-pet-director";
@@ -23,6 +24,7 @@ interface Options {
   still: boolean;
   /** Nobody sees it: nothing goes on until they do. */
   hidden: boolean;
+  now: Clock;
 }
 
 const START_MS = 1200; // it sits a moment before it starts to play
@@ -30,10 +32,10 @@ const NEXT_MS = 900; // and the next one that much longer
 const SLEEPY = 2; // acts before its nap from which on it would rather sleep beside another
 
 /** Carries a pet's acts out while it plays, and holds it where it is for everything else. */
-export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden }: Options): Scene {
+export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden, now: clock }: Options): Scene {
   const [scene, setScene] = useState<Scene>(() => ({ pose: mood === "play" ? "idle" : mood, face: "left", x: range.right - PET, move: 0 }));
   const now = useRef({ scene, from: scene.x, at: 0 });
-  const mind = useRef<Mind>({ awake: awakeFor(Math.random) });
+  const mind = useRef<Mind>({ awake: awakeFor(Math.random) }); // nextAct keeps it to what the hour allows
   const space = useRef(range);
   const away = useRef(false); // it is out for a duet, or on its way back
 
@@ -74,7 +76,7 @@ export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still,
     };
     if (part && mood === "play" && !hidden) {
       away.current = true;
-      if (part.some((step) => step.pose === "sleep")) mind.current = { awake: awakeFor(Math.random) };
+      if (part.some((step) => step.pose === "sleep")) mind.current = { awake: awakeFor(Math.random, hoursOf(clock())) };
       run([...part], () => {});
       return stop;
     }
@@ -101,20 +103,26 @@ export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still,
     let steps: Step[] = [];
     const play = () => {
       if (!steps.length || !fits(space.current, steps[0])) {
-        if (still) steps = stillSteps(kind, at());
-        else ({ steps, mind: mind.current } = nextAct(kind, mind.current, at(), space.current, Math.random));
+        const hours = hoursOf(clock());
+        if (still) steps = stillSteps(kind, at(), hours);
+        else ({ steps, mind: mind.current } = nextAct(kind, mind.current, at(), space.current, Math.random, hours));
       }
       const [{ ms, ...next }, ...rest] = steps;
       steps = rest;
       show(next);
       timer = window.setTimeout(play, ms);
-      // the idle moment that ends each act
-      onRest(nth, !still && !rest.length && next.pose === "idle" ? { x: next.x, face: next.face, sleepy: mind.current.awake <= SLEEPY } : undefined);
+      // the idle moment that ends each act, or the night's sleep
+      const asleep = next.pose === "sleep" && mind.current.asleep !== undefined;
+      onRest(nth, !still && !rest.length && (asleep || next.pose === "idle") ? { x: next.x, face: next.face, sleepy: mind.current.awake <= SLEEPY, ...(asleep && { asleep }) } : undefined);
     };
     run(back, () => {
       home();
       if (!first) return play();
-      show({ pose: "idle", ...at(), move: 0 });
+      // a page looked at again, or a header that changed, does not wake it at night
+      const { pose } = now.current.scene;
+      const sleeps = pose === "sleep" && mind.current.asleep !== undefined && hoursOf(clock()).part === "night";
+      if (!sleeps) mind.current = { ...mind.current, asleep: undefined };
+      show({ pose: sleeps ? pose : "idle", ...at(), move: 0 });
       timer = window.setTimeout(play, first);
     });
     return stop;

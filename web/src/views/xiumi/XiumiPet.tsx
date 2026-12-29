@@ -8,6 +8,7 @@ import { mainChatHref, onLinkClick } from "../../lib/router";
 import { useMedia } from "../../lib/viewport";
 import { PET_KIND, useChosenPets, useXiumiPetShown, type PetId, type PetMood } from "../../lib/xiumi-pet";
 import { REDUCE } from "../../ui/stream/motion";
+import { clock, type Clock } from "./pet-hours";
 import { lanes, type PetRange } from "./pet-play";
 import { PetFigure } from "./PetFigure";
 import type { Rest } from "./pet-duets";
@@ -38,12 +39,13 @@ interface PetProps {
   waiting: boolean;
   still: boolean;
   hidden: boolean;
+  now: Clock;
 }
 
-function Pet({ pet, nth, range, whole, part, onRest, mood: main, waiting, still, hidden }: PetProps) {
+function Pet({ pet, nth, range, whole, part, onRest, mood: main, waiting, still, hidden, now }: PetProps) {
   const kind = PET_KIND[pet];
   const mood = useLate(main, hidden ? 0 : nth * LATE_MS);
-  const { pose, face, x, move, ball, bubble } = usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden });
+  const { pose, face, x, move, ball, bubble } = usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden, now });
   const doing = mood !== "play" ? mood : waiting ? "wait" : pose === "sleep" ? "sleep" : "play";
   const label = t(`xiumi-pet.${doing}`, { name: t(`xiumi-pet.name_${pet}`) });
   return (
@@ -60,17 +62,17 @@ function Pet({ pet, nth, range, whole, part, onRest, mood: main, waiting, still,
   );
 }
 
-function Pets({ height, range }: PetShelf) {
+function Pets({ height, range, now }: PetShelf & { now: Clock }) {
   const hidden = usePageHidden();
   const { mood, waiting } = usePetMood(hidden);
   const still = useMedia(REDUCE);
   const chosen = useChosenPets();
   const ranges = lanes(range, chosen.length);
-  const { parts, rest } = usePetDirector({ pets: chosen, ranges, open: mood === "play" && !still && !hidden });
+  const { parts, rest } = usePetDirector({ pets: chosen, ranges, open: mood === "play" && !still && !hidden, now });
   return (
     <div className="xiumi-stage" style={{ height }} data-paused={hidden || undefined}>
       {ranges.map((lane, nth) => (
-        <Pet key={chosen[nth]} pet={chosen[nth]} nth={nth} range={lane} whole={range} part={parts?.[nth]} onRest={rest} mood={mood} waiting={waiting} still={still} hidden={hidden} />
+        <Pet key={chosen[nth]} pet={chosen[nth]} nth={nth} range={lane} whole={range} part={parts?.[nth]} onRest={rest} mood={mood} waiting={waiting} still={still} hidden={hidden} now={now} />
       ))}
     </div>
   );
@@ -90,17 +92,18 @@ class PetBoundary extends Component<{ children: ReactNode }, { failed: boolean }
   }
 }
 
-function ShownPet() {
+function ShownPet({ now }: { now: Clock }) {
   const { probe, shelf } = usePetShelf();
   return (
     <>
       <span ref={probe} hidden />
-      {shelf && <Pets {...shelf} />}
+      {shelf && <Pets {...shelf} now={now} />}
     </>
   );
 }
 
-export function XiumiPet() {
+/** `now` tells the hour they live by (pet-hours.ts). */
+export function XiumiPet({ now = clock }: { now?: Clock }) {
   const shown = useXiumiPetShown();
-  return shown ? <PetBoundary><ShownPet /></PetBoundary> : null;
+  return shown ? <PetBoundary><ShownPet now={now} /></PetBoundary> : null;
 }

@@ -49,7 +49,10 @@ const choose = (...pets: PetId[]) => {
   localStorage.setItem(XIUMI_PETS_KEY, JSON.stringify(pets));
   window.dispatchEvent(new StorageEvent("storage", { key: XIUMI_PETS_KEY }));
 };
-const draw = () => act(async () => root.render(<XiumiPet />));
+/** The hour they live by; their nights are told of in pet-hours.test.tsx. */
+let hour = 10;
+const now = () => new Date(new Date(2031, 4, 14, hour).getTime() + performance.now());
+const draw = () => act(async () => root.render(<XiumiPet now={now} />));
 async function hub(change: Partial<typeof seen>) {
   Object.assign(seen, change);
   await draw();
@@ -79,6 +82,7 @@ beforeEach(() => {
   });
   vi.spyOn(document, "hidden", "get").mockImplementation(() => away);
   away = false;
+  hour = 10;
   vi.spyOn(Math, "random").mockImplementation(dice(7)); // the same acts in every run
   // jsdom lays nothing out: a text is where its element was placed
   Range.prototype.getClientRects = function (this: Range) {
@@ -349,6 +353,38 @@ describe("the pet at play", () => {
       expect(cat()?.hasAttribute("data-still")).toBe(true);
     });
     expect(poses).toEqual(new Set(["idle", "groom", "nap", "sleep"]));
+  });
+});
+
+describe("the pet at night", () => {
+  beforeEach(() => { hour = 1; });
+
+  it("sleeps, says so and still leads to the main chat", async () => {
+    await shown();
+    await pass(20_000);
+    expect(cat()?.dataset.pose).toBe("sleep");
+    expect(pet()?.getAttribute("aria-label")).toBe(says("xiumi", "sleep"));
+    history.replaceState(null, "", "/inbox");
+    await act(async () => pet()!.click());
+    expect(location.pathname).toBe("/");
+  });
+
+  it("works through a turn, looks up for something new and sleeps again with a dot beside it", async () => {
+    await shown();
+    await pass(20_000);
+    await hub({ main: { session_id: "main", state: "working" } });
+    expect(cat()?.dataset.pose).toBe("work");
+    await hub({ main: { session_id: "main", state: "idle" } });
+    expect(cat()?.dataset.pose).toBe("stretch");
+    await pass(STRETCH_MS);
+    await hub({ waiting: 1 });
+    expect(cat()?.dataset.pose).toBe("sit");
+    await pass(LOOK_MS);
+    expect(dot()).not.toBeNull();
+    await pass(20_000);
+    expect(cat()?.dataset.pose).toBe("sleep");
+    expect(dot()).not.toBeNull();
+    expect(pet()?.getAttribute("aria-label")).toBe(says("xiumi", "wait"));
   });
 });
 
