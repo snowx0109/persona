@@ -72,7 +72,7 @@ afterEach(() => {
 
 describe("Pinned's tag groups", () => {
   it("leaves the list as it was while no pinned chat has a tag", async () => {
-    await draw({ directions: [pin("a"), pin("b", []), { id: "agent" }], onReorder: () => {} });
+    await draw({ directions: [pin("a"), pin("b", ["", "  "]), { id: "agent" }], onReorder: () => {} });
     expect(groups()).toEqual([]);
     expect(host.querySelectorAll("[data-conv-heading]")).toHaveLength(1);
     expect([...host.querySelector("[data-conv-rows]")!.children].map((el) => (el as HTMLElement).dataset.directionDragItem)).toEqual(["a", "b", "agent"]);
@@ -130,5 +130,33 @@ describe("Pinned's tag groups", () => {
     expect(host.querySelectorAll("[data-direction-drop-line]")).toHaveLength(1);
     drag("drop", item("launch"), 5);
     expect(onReorder).toHaveBeenCalledWith(["trip", "notes", "review", "launch", "report"]);
+  });
+
+  it("clears the drop line over another group and over a heading, and does not bring it back", async () => {
+    await draw({ onReorder: () => {} });
+    const lines = () => host.querySelectorAll("[data-direction-drop-line]").length;
+    drag("dragstart", item("report").querySelector("[data-direction-drag-handle]")!);
+    drag("dragover", item("launch"), 5);
+    expect(lines()).toBe(1);
+    drag("dragover", item("trip"), 5);
+    expect(lines()).toBe(0);
+    drag("dragover", toggle("work"), 5);
+    expect(lines()).toBe(0);
+    drag("dragover", item("launch"), 5);
+    expect(lines()).toBe(1);
+    drag("dragover", toggle("work"), 5);
+    expect(lines()).toBe(0);
+  });
+
+  it("ends the drag dropped in another group, with no dragend to follow", async () => {
+    const onReorder = vi.fn();
+    await draw({ onReorder });
+    drag("dragstart", item("report").querySelector("[data-direction-drag-handle]")!);
+    expect(host.querySelectorAll("[data-direction-dragging]")).toHaveLength(1);
+    drag("dragover", item("launch"), 5);
+    drag("drop", item("trip"), 5);
+    expect(host.querySelectorAll("[data-direction-dragging], [data-direction-drop-line]")).toHaveLength(0);
+    drag("drop", item("launch"), 5);
+    expect(onReorder).not.toHaveBeenCalled();
   });
 });

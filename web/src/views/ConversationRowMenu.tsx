@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { placementMenuItem } from "../lib/ui-placement-menu";
 import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
 import { canPinConversation, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
-import { isConversationPinned } from "../lib/assistant-conversation-pins";
+import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
 import { groupHoldText } from "../lib/conversation-group-hold";
 import { groupWriteCurrent } from "../lib/conversation-groups-scope";
@@ -576,8 +576,9 @@ function ConversationRowMenuBody({
     scope: effectiveEpoch,
     onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
   });
-  // The tags that head a pinned chat's group; elsewhere Move to group sets the one that counts.
-  const canTag = useStore((st) => Boolean((leader || pinned) && !main && !builtIn && !hasCustomItems && s.assistant && !st.readOnlySession));
+  // The tags that head a pinned chat's group; elsewhere Move to group sets the one that counts. On a hub where a chat in
+  // a sidebar group is a leader as well, only a pin puts it under Pinned.
+  const canTag = useStore((st) => Boolean((pinned || (leader && !conversationPinsOrthogonal(st.assistant))) && !main && !builtIn && !hasCustomItems && s.assistant && !st.readOnlySession));
   const [taggingEpoch, setTaggingEpoch] = useState(0);
   const tagging = canTag && taggingEpoch === effectiveEpoch;
   const hostingDialog = deleting || startingNewMain || assistantMenu.dialogOpen || tagging;
@@ -612,11 +613,6 @@ function ConversationRowMenuBody({
         menuDeps,
       );
 
-  if (canTag) {
-    const at = baseItems.findIndex((it) => it.key === "rename") + 1;
-    // host-owned: the pinned section's own grouping
-    baseItems.splice(at || baseItems.length, 0, { key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag", keepOpen: true, onSelect: () => setTaggingEpoch(effectiveEpoch) });
-  }
   if (sideChat) {
     const context = assistantContextItems(s, { canCompact: mainCaps.canCompact }, true, menuDeps);
     const { newSegment } = assistantMenu;
@@ -657,6 +653,12 @@ function ConversationRowMenuBody({
     [priorMainSessions, s.manager],
   );
   const projectedItems = applySidebarConversationMenuPlacements(baseItems, menuPlacements);
+  if (canTag) {
+    // host-owned: the pinned section's own grouping, no entry of the menu's layout. After Rename wherever that is drawn,
+    // else after the last row that ends nothing
+    const at = projectedItems.findIndex((it) => it.key === "rename") + 1 || projectedItems.findLastIndex((it) => !it.danger) + 1;
+    projectedItems.splice(at, 0, { key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag", keepOpen: true, onSelect: () => setTaggingEpoch(effectiveEpoch) });
+  }
   const pinnedKeys = new Set(
     projectedItems
       .filter((item) => {
@@ -716,7 +718,7 @@ function ConversationRowMenuBody({
     renderNewMainDialog: deps?.renderNewMainDialog,
   };
   if (assistantMenu.dialogOpen) return <>{assistantMenu.dialogs}</>;
-  if (tagging) return <EditTagsDialog s={s} onClose={viewProps.onClose} />;
+  if (tagging) return <EditTagsDialog s={s} anchor={anchor} onClose={viewProps.onClose} />;
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <ConversationRowMenuView {...viewProps} />;
 }

@@ -176,7 +176,7 @@ export function placementIDForConversationMenuKey(key: string): SidebarConversat
 
 // Only these shipped host controls keep their fixed positions. New rows need a placement.
 const HOST_KEYS = new Set([
-  "open-tab", "direction-detail", "conversation-project", CONVERSATION_NEW_SEGMENT, "pin", "convert-to-pin", "leader", "tags", "end",
+  "open-tab", "direction-detail", "conversation-project", CONVERSATION_NEW_SEGMENT, "pin", "convert-to-pin", "leader", "end",
   "move-up", "move-down", "order-reset", "leader-move-up", "leader-move-down",
 ]);
 

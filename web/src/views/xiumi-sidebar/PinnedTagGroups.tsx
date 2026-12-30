@@ -1,6 +1,6 @@
 // Pinned's rows under a heading per tag (../SidebarDirections.tsx loads it once a pinned chat has one). The section draws
 // the rows and owns their order; this only decides which heading each one goes under.
-import { useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useMemo, type ComponentType, type ReactNode } from "react";
 import { t } from "../../i18n";
 import type { SidebarDirectionEntry } from "../../lib/direction-conversations";
 import type { LeaderCounts } from "../../lib/direction-names";
@@ -21,42 +21,36 @@ export interface PinnedTagGroupsProps {
   /** The open chat's id: its group opens to show it. */
   activeId?: string;
   counts: ReadonlyMap<string, LeaderCounts>;
+  /** The row being dragged. */
+  dragged?: string;
+  /** The drag is over no row that could take it, or `ended` there. */
+  leaveRows: (ended: boolean) => void;
   /** The section's own kind of heading. */
   Heading: ComponentType<{ label: string; folded: boolean; onToggle: () => void; tally?: ReactNode; trailing?: ReactNode }>;
 }
 
-export default function PinnedTagGroups({ directions, rows, activeId, counts, Heading }: PinnedTagGroupsProps) {
+export default function PinnedTagGroups({ directions, rows, activeId, counts, dragged, leaveRows, Heading }: PinnedTagGroupsProps) {
   const chosen = useStore((s) => s.assistant?.conversation_tag_filters);
   const groups = useMemo(() => pinnedTagGroups(directions, chosen), [directions, chosen]);
   const rowOf = useMemo(() => new Map(directions.map((entry, at) => [entry.id, rows[at]])), [directions, rows]);
   // A row's group follows its tags, so a drop in another group could not keep it there: the section never hears of one.
-  const draggedFrom = useRef<string | null>(null);
-  const [outside, setOutside] = useState(false);
-  const foreign = (tag: string) => draggedFrom.current !== null && draggedFrom.current !== tag;
-  const dragEnd = () => {
-    draggedFrom.current = null;
-    setOutside(false);
-  };
+  const foreign = (group: PinnedTagGroup) => dragged !== undefined && group.entries.every((entry) => entry.id !== dragged);
   return (
     // data-pin-order: a held row dropped in its group still moves in the whole order (../assistant/hold-arrange.ts)
-    <div
-      data-pin-order={JSON.stringify(directions.map((entry) => entry.id))}
-      className={outside ? "[&_[data-direction-drop-line]]:hidden" : undefined}
-      onDragEndCapture={dragEnd}
-    >
+    <div data-pin-order={JSON.stringify(directions.map((entry) => entry.id))}>
       {groups.map((group) => (
         <div
           key={group.tag}
           data-pinned-tag-group={group.tag}
-          onDragStartCapture={() => { draggedFrom.current = group.tag; }}
           onDragOverCapture={(e) => {
-            const out = foreign(group.tag);
-            setOutside(out);
+            const out = foreign(group);
             if (out) e.stopPropagation();
+            if (out || !(e.target as Element).closest("[data-direction-drag-item]")) leaveRows(false);
           }}
           onDropCapture={(e) => {
-            if (foreign(group.tag)) e.stopPropagation();
-            dragEnd();
+            if (!foreign(group)) return;
+            e.stopPropagation();
+            leaveRows(true);
           }}
         >
           <TagGroup group={group} counts={counts} Heading={Heading} holds={group.entries.some((entry) => entry.id === activeId) && activeId}>

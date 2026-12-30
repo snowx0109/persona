@@ -292,10 +292,13 @@ export function SidebarDirectionsSection({
       </div>
     </div>
   ) : null;
-  const byTag = (rows: React.ReactNode[]) => directions.some((d) => d.conversation?.tags?.length)
-    ? <Suspense fallback={rows}><PinnedTagGroups directions={directions} rows={rows} activeId={activeId} counts={effectiveCounts} Heading={SubHeading} /></Suspense>
-    : rows;
   const activeDrop = canReorder ? drop : null;
+  const leaveRows = (ended: boolean) => {
+    if (dropRef.current && (ended || dropRef.current.over)) updateDrop(ended ? null : { ...dropRef.current, over: null });
+  };
+  const byTag = (rows: React.ReactNode[]) => directions.some((d) => d.conversation?.tags?.some((tag) => tag.trim()))
+    ? <Suspense fallback={rows}><PinnedTagGroups directions={directions} rows={rows} activeId={activeId} counts={effectiveCounts} dragged={activeDrop?.from} leaveRows={leaveRows} Heading={SubHeading} /></Suspense>
+    : rows;
   const sectionTally = sectionCounts && hasFoldedCounts(sectionCounts)
     ? <StateTally chats counts={sectionCounts} />
     : undefined;
@@ -310,9 +313,7 @@ export function SidebarDirectionsSection({
           data-conv-rows=""
           inert={sectionFolded || undefined}
           onDragLeave={canReorder ? (e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dropRef.current) {
-              updateDrop({ ...dropRef.current, over: null });
-            }
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) leaveRows(false);
           } : undefined}
           onMouseOver={canReorder ? (e) => {
             if (dropRef.current) {

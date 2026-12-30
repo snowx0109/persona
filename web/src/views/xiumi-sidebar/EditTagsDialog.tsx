@@ -1,6 +1,7 @@
 // "Edit tags…" of a pinned chat's menu (../ConversationRowMenu.tsx loads it on the click): the tags in use as rows to
-// tick, and a field for a new one. Every change is saved as it is made, so the groups behind the dialog follow it.
-import { useState } from "react";
+// tick, and a field for a new one. Every change is saved as it is made, so the groups behind the dialog follow it. A
+// sidebar group's name is no choice here: the hub would unpin the chat and move it there (./groups.ts savableTags).
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { normalizeTags, TAG_MAX_LENGTH, TAGS_MAX } from "../../lib/conversation-list";
 import { conversationTitle } from "../../lib/conversations";
@@ -10,37 +11,46 @@ import type { Session } from "../../lib/types";
 import { Button, cx, Dialog } from "../../ui/atoms";
 import { CheckMark } from "../../ui/CheckMark";
 import { inputClass } from "../assistant/parts";
-import { orderTags } from "./groups";
-import { useTagEdits } from "./use-tag-edits";
+import { orderTags, savableTags, sidebarGroupNames } from "./groups";
+import { keepRowFocus } from "./row-focus";
+import { changeTags, tagEdit, tagEditKey, tagEditsVersion, watchTagEdits } from "./tag-edits";
 
-export function EditTagsDialog({ s, onClose }: { s: Session; onClose: () => void }) {
+export function EditTagsDialog({ s, anchor, onClose }: { s: Session; anchor?: HTMLElement; onClose: () => void }) {
   const assistant = useStore((st) => st.assistant);
-  const { tags, error: refused, change } = useTagEdits(s);
+  const id = s.session_id;
+  const [key] = useState(() => tagEditKey(id));
+  useSyncExternalStore(useCallback((changed) => watchTagEdits(key, changed), [key]), tagEditsVersion);
+  // a saved tag can move the row to another group, and with it goes the element the focus would return to
+  useEffect(() => () => { if (anchor) keepRowFocus(id, key, anchor); }, [id, key, anchor]);
+  const groups = sidebarGroupNames(assistant);
+  const edit = tagEdit(key);
+  const tags = (edit.tags ?? normalizeTags(s.tags ?? [])).filter((tag) => !groups.has(tag));
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState("");
   // A tag this chat was the last to carry keeps its row while the dialog is open, to tick again.
-  const [had, setHad] = useState<string[]>(tags);
+  const [had, setHad] = useState(tags);
   const chosen = assistant?.conversation_tag_filters;
   const known = orderTags([
     ...(chosen ?? []),
-    ...(assistant?.conversation_groups ?? []).map((group) => group.tag),
     ...(assistant?.conversations ?? []).flatMap((c) => c.tags ?? []),
     ...had,
     ...tags,
-  ], chosen);
-  const full = tags.length >= TAGS_MAX;
-  const error = invalid || refused;
+  ], chosen).filter((tag) => !groups.has(tag));
+  const full = savableTags(tags, assistant, id).length >= TAGS_MAX;
+  const error = invalid || edit.error;
 
   const save = (next: string[]) => {
     setInvalid("");
     setHad(normalizeTags([...had, ...next]));
-    change(next);
+    changeTags(key, id, next);
   };
   const add = () => {
     const tag = draft.trim();
     if (!tag) return;
     if (Array.from(tag).length > TAG_MAX_LENGTH) return setInvalid(t("assistant-history.tag_too_long", { max: TAG_MAX_LENGTH }));
-    if (!tags.includes(tag) && full) return setInvalid(t("assistant-history.tag_count_limit", { max: TAGS_MAX }));
+    if (groups.has(tag)) return setInvalid(t("xiumi-sidebar.tag_is_group", { tag }));
+    if (tags.includes(tag)) return setDraft("");
+    if (full) return setInvalid(t("assistant-history.tag_count_limit", { max: TAGS_MAX }));
     setDraft("");
     save(normalizeTags([...tags, tag]));
   };
