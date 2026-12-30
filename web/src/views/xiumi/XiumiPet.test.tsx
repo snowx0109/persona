@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
-import { chosenPets, LOOK_MS, PETS, SETTLE_MS, setXiumiPetShown, STRETCH_MS, XIUMI_PETS_KEY, type PetId } from "../../lib/xiumi-pet";
+import { chosenPets, LOOK_MS, PETS, SETTLE_MS, setXiumiPetInHeader, setXiumiPetShown, STRETCH_MS, XIUMI_PETS_KEY, type PetId } from "../../lib/xiumi-pet";
 import { BALL, LANE_GAP, lanes, PET } from "./pet-play";
 import { FIRST_MS } from "./use-pet-director";
 import { dice } from "../../test/seeded-random";
@@ -70,6 +70,7 @@ beforeEach(() => {
   Object.assign(seen, { main: { session_id: "main", state: "idle" }, waiting: 0, badge: 0, reduced: false, fail: false });
   localStorage.clear();
   setXiumiPetShown(true);
+  setXiumiPetInHeader(true);
   choose("xiumi"); // one cat with the whole header to itself; several share it below
   boxes = new Map();
   observers = [];
@@ -778,6 +779,16 @@ describe("pets that play together", () => {
   });
 });
 
+it("is on the header only when that is asked for, and leaves when it no longer is", async () => {
+  setXiumiPetInHeader(false);
+  await shown();
+  expect(pet()).toBeNull();
+  await act(async () => setXiumiPetInHeader(true));
+  expect(pet()).not.toBeNull();
+  await act(async () => setXiumiPetInHeader(false));
+  expect(pet()).toBeNull();
+});
+
 describe("the setting", () => {
   const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
   const choices = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
@@ -797,6 +808,19 @@ describe("the setting", () => {
     expect(choices()).toEqual([]);
     await click(toggle());
     expect(choices()).toHaveLength(4);
+  });
+
+  it("keeps them off the page's header until that is asked for", async () => {
+    const inHeader = () => host.querySelectorAll<HTMLButtonElement>('[role="switch"]')[1];
+    await act(async () => setXiumiPetInHeader(false));
+    expect([inHeader().getAttribute("aria-label"), inHeader().getAttribute("aria-checked")]).toEqual([t("xiumi-pet.header"), "false"]);
+    await click(inHeader());
+    expect([inHeader().getAttribute("aria-checked"), localStorage.getItem("persona.xiumi-pet-header")]).toEqual(["true", "on"]);
+    await click(inHeader());
+    expect(localStorage.getItem("persona.xiumi-pet-header")).toBeNull();
+    await click(toggle());
+    expect(inHeader()).toBeUndefined();
+    await click(toggle());
   });
 
   it("takes one away and brings it back", async () => {

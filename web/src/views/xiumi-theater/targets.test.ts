@@ -38,11 +38,11 @@ const ask = (id: string, sid: string, more: Partial<Interaction> = {}) => {
   interactions.push(ix);
   return ix;
 };
-/** A chat's column as ChatView draws it: the theater's box and, beside it, the workspace with the chat and its composer. */
+/** A chat as ChatView draws it: the conversation with its composer and, beside it, the theater's box. */
 function chat(...cards: string[]) {
   const column = document.createElement("div");
-  column.innerHTML = `<section></section><div class="session-workspace"><div data-chat-pane><div><div data-chat-dock>${
-    cards.map((id) => `<div data-card="${id}"></div>`).join("")}</div></div></div></div>`;
+  column.dataset.chatCall = "";
+  column.innerHTML = `<div><div data-chat-dock>${cards.map((id) => `<div data-card="${id}"></div>`).join("")}</div></div><section></section>`;
   document.body.append(column);
   return column;
 }
@@ -60,7 +60,7 @@ beforeEach(async () => {
     assistant: { manager: "assistant", machine_id: "m1", main: MAIN, conversations: rows } as never,
   }));
   chat("elsewhere"); // another chat's composer, first in the page
-  here = { mid: "m1", sid: HERE, asks: [], box: chat("mine").querySelector("section"), makeRoom: vi.fn(async () => {}), current: () => true };
+  here = { mid: "m1", sid: HERE, asks: [], box: chat("mine").querySelector("section"), current: () => true };
 });
 afterEach(() => {
   document.body.replaceChildren();
@@ -87,23 +87,6 @@ describe("a card", () => {
     const card = ask("mine", "background");
     await openTarget({ kind: "ask", ask: card }, { ...here, asks: [card] });
     expect(revealPendingCard).toHaveBeenCalledTimes(1);
-  });
-
-  it("has the theater make room when the card's own box is squeezed to a sliver, and only then", async () => {
-    const card = ask("mine", "worker", { folded_under: HERE });
-    const slot = [...document.querySelectorAll<HTMLElement>('[data-card="mine"]')][0];
-    const scroll = document.createElement("div");
-    scroll.dataset.scrollBox = "";
-    slot.replaceWith(scroll);
-    scroll.append(slot);
-    vi.spyOn(scroll, "scrollHeight", "get").mockReturnValue(270);
-    const height = vi.spyOn(scroll, "clientHeight", "get").mockReturnValue(240);
-    await openTarget({ kind: "ask", ask: card }, here);
-    expect(here.makeRoom).not.toHaveBeenCalled();
-    height.mockReturnValue(8);
-    await openTarget({ kind: "ask", ask: card }, here);
-    expect(here.makeRoom).toHaveBeenCalledTimes(1);
-    expect(revealPendingCard).toHaveBeenCalledTimes(3);
   });
 
   it("does not take one that a fold keeps out of sight for shown", async () => {
@@ -162,14 +145,7 @@ describe("a card", () => {
 
 describe("a card still being brought up", () => {
   const dock = () => here.box!.parentElement!.querySelector<HTMLElement>("[data-chat-dock]")!;
-  const quiet = () => expect([openAgent, showSide, toast, here.makeRoom].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([0, 0, 0, 0]);
-  const squeeze = () => {
-    const box = document.createElement("div");
-    box.dataset.scrollBox = "";
-    box.append(...dock().children);
-    dock().append(box);
-    vi.spyOn(box, "scrollHeight", "get").mockReturnValue(270);
-  };
+  const quiet = () => expect([openAgent, showSide, toast].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([0, 0, 0]);
 
   it("is left for the one clicked after it", async () => {
     let latest = 1;
@@ -263,14 +239,6 @@ describe("a card still being brought up", () => {
     history.replaceState(older, "");
     await again;
     expect(openAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("is not scrolled to when it goes while the theater folds", async () => {
-    squeeze();
-    const card = ask("mine", "worker", { folded_under: HERE });
-    await openTarget({ kind: "ask", ask: card }, { ...here, makeRoom: async () => { interactions = []; } });
-    expect(revealPendingCard).toHaveBeenCalledTimes(1);
-    quiet();
   });
 });
 

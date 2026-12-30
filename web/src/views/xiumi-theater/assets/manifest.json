@@ -1,77 +1,110 @@
 {
-  "width": 1344,
-  "height": 594,
-  "base": "loft-empty.webp",
-  "stations": {
-    "core": {
-      "x": 80,
-      "y": 268,
-      "w": 185,
-      "h": 247,
-      "leftPct": 5.9524,
-      "topPct": 45.1178,
-      "widthPct": 13.7649,
-      "heightPct": 41.5825,
-      "sprites": {
-        "working": "sprite-core-working.webp",
-        "waiting": "sprite-core-waiting.webp"
-      }
-    },
-    "dev": {
-      "x": 410,
-      "y": 288,
-      "w": 158,
-      "h": 237,
-      "leftPct": 30.506,
-      "topPct": 48.4848,
-      "widthPct": 11.756,
-      "heightPct": 39.899,
-      "sprites": {
-        "working": "sprite-dev-working.webp",
-        "waiting": "sprite-dev-waiting.webp"
-      }
-    },
+  "version": 2,
+  "canvas": {
+    "width": 845,
+    "height": 877
+  },
+  "cropOffset": {
+    "x": 90,
+    "y": 79
+  },
+  "base": "room-empty.webp",
+  "slots": {
     "lead": {
-      "x": 705,
-      "y": 160,
-      "w": 170,
-      "h": 198,
-      "leftPct": 52.4554,
-      "topPct": 26.936,
-      "widthPct": 12.6488,
-      "heightPct": 33.3333,
-      "sprites": {
-        "dispatch": "sprite-lead-dispatch.webp",
-        "calm": "sprite-lead-calm.webp"
+      "x": 266,
+      "y": 162,
+      "width": 128,
+      "height": 216,
+      "leftPct": 31.4793,
+      "topPct": 18.4721,
+      "widthPct": 15.1479,
+      "heightPct": 24.6294,
+      "states": {
+        "working": "lead-working.webp",
+        "idle": "lead-idle.webp"
       }
     },
-    "astra": {
-      "x": 932,
-      "y": 280,
-      "w": 168,
-      "h": 245,
-      "leftPct": 69.3452,
-      "topPct": 47.138,
-      "widthPct": 12.5,
-      "heightPct": 41.2458,
-      "sprites": {
-        "waiting": "sprite-astra-waiting.webp",
-        "working": "sprite-astra-working.webp"
+    "desk1": {
+      "x": 87,
+      "y": 513,
+      "width": 115,
+      "height": 193,
+      "leftPct": 10.2959,
+      "topPct": 58.4949,
+      "widthPct": 13.6095,
+      "heightPct": 22.0068,
+      "states": {
+        "working": "desk1-working.webp",
+        "need": "desk1-need.webp"
       }
     },
-    "ark": {
-      "x": 1145,
-      "y": 310,
-      "w": 170,
-      "h": 265,
-      "leftPct": 85.1935,
-      "topPct": 52.1886,
-      "widthPct": 12.6488,
-      "heightPct": 44.6128,
-      "sprites": {
-        "rest": "sprite-ark-rest.webp",
-        "ready": "sprite-ark-ready.webp"
+    "desk2": {
+      "x": 246,
+      "y": 448,
+      "width": 113,
+      "height": 134,
+      "leftPct": 29.1124,
+      "topPct": 51.0832,
+      "widthPct": 13.3728,
+      "heightPct": 15.2794,
+      "states": {
+        "working": "desk2-working.webp",
+        "need": "desk2-need.webp"
       }
+    },
+    "desk3": {
+      "x": 400,
+      "y": 426,
+      "width": 97,
+      "height": 180,
+      "leftPct": 47.3373,
+      "topPct": 48.5747,
+      "widthPct": 11.4793,
+      "heightPct": 20.5245,
+      "states": {
+        "working": "desk3-working.webp",
+        "need": "desk3-need.webp"
+      }
+    },
+    "sofa": {
+      "x": 500,
+      "y": 539,
+      "width": 123,
+      "height": 177,
+      "leftPct": 59.1716,
+      "topPct": 61.4595,
+      "widthPct": 14.5562,
+      "heightPct": 20.1824,
+      "states": {
+        "idle": "sofa-idle.webp",
+        "working": "sofa-working.webp"
+      }
+    }
+  },
+  "petZones": {
+    "upperRug": {
+      "xMin": 30,
+      "xMax": 52,
+      "yMin": 26,
+      "yMax": 39
+    },
+    "lowerFrontFloor": {
+      "xMin": 30,
+      "xMax": 57,
+      "yMin": 74,
+      "yMax": 88
+    },
+    "sofaRug": {
+      "xMin": 55,
+      "xMax": 81,
+      "yMin": 68,
+      "yMax": 85
+    },
+    "lowerAisle": {
+      "xMin": 22,
+      "xMax": 52,
+      "yMin": 63,
+      "yMax": 76
     }
   }
 }

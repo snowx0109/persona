@@ -1,7 +1,7 @@
 import type { Interaction, Session } from "../../lib/types";
 
 /** A desk an Agent works at, by its name in the drawing. */
-export type DeskId = "core" | "dev" | "astra";
+export type DeskId = "desk1" | "desk2" | "desk3";
 /** What an Agent was sent to do, as far as its task and engine tell. */
 export type AgentRole = "review" | "build" | "test" | "other";
 export type AgentState = "waiting" | "working" | "standby";

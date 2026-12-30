@@ -25,6 +25,9 @@ interface Options {
   /** Nobody sees it: nothing goes on until they do. */
   hidden: boolean;
   now: Clock;
+  /** Its walk to its own part from wherever else it is, for pets that also walk there when that part moves. Without it
+   *  they are put there at once, and only run home from a duet. */
+  stroll?: (range: PetRange, x: number) => Step[];
 }
 
 const START_MS = 1200; // it sits a moment before it starts to play
@@ -32,7 +35,7 @@ const NEXT_MS = 900; // and the next one that much longer
 const SLEEPY = 2; // acts before its nap from which on it would rather sleep beside another
 
 /** Carries a pet's acts out while it plays, and holds it where it is for everything else. */
-export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden, now: clock }: Options): Scene {
+export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still, hidden, now: clock, stroll }: Options): Scene {
   const [scene, setScene] = useState<Scene>(() => ({ pose: mood === "play" ? "idle" : mood, face: "left", x: range.right - PET, move: 0 }));
   const now = useRef({ scene, from: scene.x, at: 0 });
   const mind = useRef<Mind>({ awake: awakeFor(Math.random) }); // nextAct keeps it to what the hour allows
@@ -48,8 +51,8 @@ export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still,
     setScene(next);
   };
 
-  // A header that changed under it: it is put back inside, and what it was about to do elsewhere is dropped. One that
-  // is out for a duet finds its way back below.
+  // A part that changed under it: it is put back inside, and what it was about to do elsewhere is dropped. One that is out
+  // for a duet, or that walks to its part, finds its way back below.
   const [cut, setCut] = useState(0);
   const { left, right, roams } = range;
   useLayoutEffect(() => {
@@ -57,6 +60,7 @@ export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still,
     const x = here();
     if (fits(space.current, now.current.scene) && fits(space.current, { x })) return;
     const { pose, face } = now.current.scene;
+    if (stroll && !still && !hidden) away.current = true;
     if (!away.current) show({ pose, face, x: clampPet(space.current, x), move: 0 });
     setCut((n) => n + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- here and show only read refs
@@ -82,7 +86,7 @@ export function usePetPlay({ kind, nth, mood, range, whole, part, onRest, still,
     }
     // called away in the middle of a duet, it runs home first; from where a button may be now, it is home at once
     const x = here();
-    const back = away.current && !still && !hidden && x === clampPet(whole, x) ? wayHome(space.current, x) : [];
+    const back = away.current && !still && !hidden && x === clampPet(whole, x) ? (stroll ?? wayHome)(space.current, x) : [];
     const at = () => ({ x: clampPet(space.current, here()), face: now.current.scene.face });
     const home = () => {
       away.current = false;

@@ -1,7 +1,8 @@
 {
-  "setting": "Pets on the header",
-  "setting_hint": "Xiumi, Guaiguai, Xueli and Naixi at the top of the page. They walk about and play, and keep the assistant company at work; a narrower page shows fewer of them. Click one to go back to the main chat. Saved in this browser only.",
-  "which": "Which pets are shown",
+  "setting": "Pets",
+  "setting_hint": "Xiumi, Guaiguai, Xueli and Naixi live in the dispatch theater beside the chat. They stroll, play, visit each other and sleep at night. Choose who is in below. Saved in this browser only.",
+  "which": "Pets in the theater",
+  "header": "Show on the page header too",
   "name_xiumi": "Xiumi",
   "name_guaiguai": "Guaiguai",
   "name_xueli": "Xueli",

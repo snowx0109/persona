@@ -19,15 +19,13 @@ import type { Interaction, Session } from "../../lib/types";
 import { toast } from "../../ui/atoms";
 import type { Target } from "./types";
 
-/** The chat a click came from: its address, the cards it stacks over its composer, the theater's own box, which stands in the
- *  same page as that composer, how to fold that box when a card has no room under it (settles once folded), and whether the
- *  click is still the latest thing asked of the theater. */
+/** The chat a click came from: its address, the cards it stacks over its composer, the theater's own box, which stands beside
+ *  that chat, and whether the click is still the latest thing asked of the theater. */
 export interface Here {
   mid: string;
   sid: string;
   asks: readonly Interaction[];
   box: HTMLElement | null;
-  makeRoom: (ask: Interaction) => Promise<void>;
   current: () => boolean;
 }
 
@@ -38,12 +36,11 @@ type Shown = "shown" | "missing" | "dropped";
 const LOOKS = 12;
 const UNFOLD_AT = 4;
 const LOOK_MS = 50;
-const READABLE = 200;
 const HIDDEN = "[hidden],[inert],[aria-hidden=true],[data-chat-cards].hidden";
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
-/** This chat's own composer, in the workspace that stands beside the box: another chat open next to it has one too. */
-const dockOf = ({ box }: Here) => box?.parentElement?.querySelector<HTMLElement>(":scope > * > [data-chat-pane] [data-chat-dock]") ?? undefined;
+/** This chat's own composer, beside the box: another chat open next to it has one too. */
+const dockOf = ({ box }: Here) => box?.closest("[data-chat-call]")?.querySelector<HTMLElement>("[data-chat-dock]") ?? undefined;
 /** Whether it can be seen: a fold (ui/atoms.tsx Collapse) keeps what it hides, with its row at 0fr before it turns inert. */
 function drawn(el: HTMLElement | null | undefined): boolean {
   if (!el || el.closest(HIDDEN)) return false;
@@ -55,14 +52,6 @@ export const sameCard = (a: Interaction, b: Interaction) => a.id === b.id && sam
 /** Whether the card is the chat's own or a folded child's. */
 export const atHome = (ask: Interaction, { mid, sid }: Pick<Here, "mid" | "sid">) => requestHomeMachine(ask) === mid && requestHome(ask) === sid;
 const waits = (ask: Interaction) => getState().interactions.some((ix) => sameCard(ix, ask));
-
-/** Whether the boxes the card scrolls in leave too little of it to read: with two cards up, they shrink to a sliver. */
-function squeezed(card: HTMLElement, dock: HTMLElement): boolean {
-  for (let el = card.parentElement; el && el !== dock; el = el.parentElement) {
-    if (el.matches("[data-scroll-box]") && el.clientHeight < Math.min(el.scrollHeight, READABLE)) return true;
-  }
-  return false;
-}
 
 /** The place of a focused card among all the page was sent to. */
 const focusSeq = (state?: unknown) => Number(focusedCardKey(state)?.split("\0")[1] ?? 0);
@@ -102,13 +91,7 @@ async function showHere(ask: Interaction, here: Here): Promise<Shown> {
       const up = [...dock.querySelectorAll<HTMLElement>("[data-card]")].find((card) => card.dataset.card === ask.id && drawn(card));
       // the pager turns to it a render later: scrolling before that finds nothing, and a folded stack opens only when asked
       if (up || look === UNFOLD_AT) revealPendingCard(dock, ask.id, false);
-      if (up) {
-        if (!squeezed(up, dock)) return "shown";
-        await here.makeRoom(ask);
-        if (!wanted()) return "dropped";
-        revealPendingCard(dock, ask.id, false);
-        return "shown";
-      }
+      if (up) return "shown";
       await wait(LOOK_MS);
     }
     return wanted() ? "missing" : "dropped";

@@ -6,7 +6,7 @@ const agent = (key: string, role: AgentRole = "other", state: AgentState = "work
   ({ key, mid: "m", sid: key, name: key, role, job: "", state, at });
 const seats = (workers: TheaterAgent[], before?: Map<string, DeskId>) => {
   const { desks, overflow } = assignDesks(workers, before);
-  return { core: desks.core?.key, dev: desks.dev?.key, astra: desks.astra?.key, overflow: overflow.map((a) => a.key) };
+  return { desk2: desks.desk2?.key, desk1: desks.desk1?.key, desk3: desks.desk3?.key, overflow: overflow.map((a) => a.key) };
 };
 
 describe("roleOf", () => {
@@ -34,36 +34,36 @@ describe("roleOf", () => {
 
 describe("assignDesks", () => {
   it("leaves every desk empty with nobody at work", () => {
-    expect(seats([])).toEqual({ core: undefined, dev: undefined, astra: undefined, overflow: [] });
+    expect(seats([])).toEqual({ desk2: undefined, desk1: undefined, desk3: undefined, overflow: [] });
   });
 
   it("seats each at the desk of its role", () => {
-    expect(seats([agent("t", "test"), agent("r", "review"), agent("b", "build")])).toEqual({ core: "r", dev: "b", astra: "t", overflow: [] });
+    expect(seats([agent("t", "test"), agent("r", "review"), agent("b", "build")])).toEqual({ desk2: "r", desk1: "b", desk3: "t", overflow: [] });
   });
 
   it("leaves the other desks empty for a single worker", () => {
-    expect(seats([agent("b", "build")])).toEqual({ core: undefined, dev: "b", astra: undefined, overflow: [] });
+    expect(seats([agent("b", "build")])).toEqual({ desk2: undefined, desk1: "b", desk3: undefined, overflow: [] });
   });
 
   it("seats one that waits and says no more by the user, and keeps a reviewer that waits at its own desk", () => {
-    expect(seats([agent("w", "other", "waiting")]).astra).toBe("w");
-    expect(seats([agent("r", "review", "waiting")]).core).toBe("r");
+    expect(seats([agent("w", "other", "waiting")]).desk3).toBe("w");
+    expect(seats([agent("r", "review", "waiting")]).desk2).toBe("r");
   });
 
   it("fills the gaps with those whose desk is taken", () => {
     expect(seats([agent("b1", "build", "working", 3), agent("b2", "build", "working", 2), agent("b3", "build", "working", 1)]))
-      .toEqual({ dev: "b1", core: "b2", astra: "b3", overflow: [] });
+      .toEqual({ desk1: "b1", desk2: "b2", desk3: "b3", overflow: [] });
   });
 
   it("takes those that wait first, then the latest at work, and keeps the rest in that order", () => {
     const crowd = [agent("old", "build", "working", 1), agent("new", "build", "working", 9), agent("mid", "test", "working", 5), agent("low", "review", "working", 0), agent("ask", "review", "waiting", 0)];
-    expect(seats(crowd)).toEqual({ core: "ask", dev: "new", astra: "mid", overflow: ["old", "low"] });
+    expect(seats(crowd)).toEqual({ desk2: "ask", desk1: "new", desk3: "mid", overflow: ["old", "low"] });
   });
 
   it("keeps one that stays at its desk when another comes or goes", () => {
-    const before = new Map<string, DeskId>([["b1", "dev"], ["b2", "core"]]);
-    expect(seats([agent("b2", "build", "working", 9), agent("b1", "build", "working", 1)], before)).toMatchObject({ dev: "b1", core: "b2" });
-    expect(seats([agent("b2", "build"), agent("r", "review")], before)).toMatchObject({ core: "b2", dev: "r" });
+    const before = new Map<string, DeskId>([["b1", "desk1"], ["b2", "desk2"]]);
+    expect(seats([agent("b2", "build", "working", 9), agent("b1", "build", "working", 1)], before)).toMatchObject({ desk1: "b1", desk2: "b2" });
+    expect(seats([agent("b2", "build"), agent("r", "review")], before)).toMatchObject({ desk2: "b2", desk1: "r" });
   });
 
   it("does not depend on the order it is given", () => {

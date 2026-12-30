@@ -18,18 +18,23 @@ const PAUSE_KEY: Record<PauseReason, string> = {
   retry: "xiumi-theater.wait_retry",
   background: "xiumi-theater.wait_background",
 };
-/** How long after it stopped an Agent looks up from its coffee, ready for the next task. */
+/** How long after it stopped an Agent has its eyes open, ready for the next task. */
 const READY_MS = 10 * 60_000;
 
 export const roleWord = (role: AgentRole) => (role === "other" ? "" : t(ROLE_KEY[role]));
 
 export const justStopped = (agent: TheaterAgent, now: number) => now - agent.at < READY_MS;
 
-export function statusLine(agent: TheaterAgent, now: number): string {
+/** Its model or engine, and what it was sent to do. */
+export const whoLine = (agent: TheaterAgent) => [agent.name, roleWord(agent.role)].filter(Boolean).join(" · ");
+
+/** What it does now; with `named` also on which task. */
+export function statusLine(agent: TheaterAgent, now: number, named = true): string {
+  const job = named && agent.job;
   if (agent.state === "waiting") return t("xiumi-theater.hand_up");
   if (agent.state === "standby") return t(justStopped(agent, now) ? "xiumi-theater.ready" : "xiumi-theater.rest");
-  if (agent.pause) return [t(PAUSE_KEY[agent.pause.reason]), agent.pause.line || agent.job].filter(Boolean).join(" · ");
-  return agent.job ? `${t(DOING_KEY[agent.role])} · ${agent.job}` : t(DOING_KEY[agent.role]);
+  if (agent.pause) return [t(PAUSE_KEY[agent.pause.reason]), agent.pause.line || job].filter(Boolean).join(" · ");
+  return job ? `${t(DOING_KEY[agent.role])} · ${job}` : t(DOING_KEY[agent.role]);
 }
 
 export function reasonWord(work: QueuedWork): string {

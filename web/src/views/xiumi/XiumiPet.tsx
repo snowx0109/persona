@@ -6,7 +6,7 @@ import { Component, useSyncExternalStore, type CSSProperties, type ReactNode } f
 import { t } from "../../i18n";
 import { mainChatHref, onLinkClick } from "../../lib/router";
 import { useMedia } from "../../lib/viewport";
-import { PET_KIND, useChosenPets, useXiumiPetShown, type PetId, type PetMood } from "../../lib/xiumi-pet";
+import { PET_KIND, useChosenPets, useXiumiPetInHeader, useXiumiPetShown, type PetId, type PetMood } from "../../lib/xiumi-pet";
 import { REDUCE } from "../../ui/stream/motion";
 import { clock, type Clock } from "./pet-hours";
 import { lanes, type PetRange } from "./pet-play";
@@ -25,7 +25,9 @@ const onVisibility = (listener: () => void) => {
   document.addEventListener("visibilitychange", listener);
   return () => document.removeEventListener("visibilitychange", listener);
 };
-const usePageHidden = () => useSyncExternalStore(onVisibility, () => document.hidden, () => false);
+/** Whether the page is in the background, where nothing of it is seen. The theater's pets take it from here, so that both
+ *  share this chunk and the first screen names no other. */
+export const usePageHidden = () => useSyncExternalStore(onVisibility, () => document.hidden, () => false);
 
 interface PetProps {
   pet: PetId;
@@ -102,8 +104,10 @@ function ShownPet({ now }: { now: Clock }) {
   );
 }
 
-/** `now` tells the hour they live by (pet-hours.ts). */
+/** `now` tells the hour they live by (pet-hours.ts). They live in the dispatch theater (views/xiumi-theater) and come to
+ *  the header only when asked to. */
 export function XiumiPet({ now = clock }: { now?: Clock }) {
   const shown = useXiumiPetShown();
-  return shown ? <PetBoundary><ShownPet now={now} /></PetBoundary> : null;
+  const here = useXiumiPetInHeader();
+  return shown && here ? <PetBoundary><ShownPet now={now} /></PetBoundary> : null;
 }

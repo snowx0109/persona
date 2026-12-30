@@ -1,9 +1,10 @@
 // Who sits where. Pure, so that the rules can be read and tested without a page.
 import type { AgentRole, DeskId, TheaterAgent } from "./types";
 
-export const DESKS: readonly DeskId[] = ["core", "dev", "astra"];
+/** In the order they fill. */
+export const DESKS: readonly DeskId[] = ["desk2", "desk1", "desk3"];
 
-const ROLE_DESK: Record<Exclude<AgentRole, "other">, DeskId> = { review: "core", build: "dev", test: "astra" };
+const ROLE_DESK: Record<Exclude<AgentRole, "other">, DeskId> = { review: "desk2", build: "desk1", test: "desk3" };
 const ROLE_WORDS: readonly [Exclude<AgentRole, "other">, RegExp][] = [
   ["review", /\b(?:code[- ]?review|review(?:er|ing|s)?|audit(?:ing)?|read[- ]?only|research|investigat\w*|analy[sz]\w*)\b|冷审|盲审|评审|审查|审阅|审核|复核|只读|调研|排查|梳理|分析|レビュー|監査|調査/i], // i18n-ignore: words in task titles
   ["build", /\b(?:implement\w*|develop\w*|build(?:ing)?|cod(?:e|ing)|fix(?:es|ing)?|refactor\w*|feat(?:ure)?|migrat\w*|rewrit\w*)\b|开发|实现|编码|修复|重构|接入|迁移|改造|搭建|実装|開発|修正/i], // i18n-ignore: words in task titles
@@ -30,7 +31,7 @@ export function roleOf(titles: readonly (string | undefined)[], engine: string):
 /** The desk an Agent goes to when it is free; one that waits for the user and says no more sits by the user's side. */
 function wantedDesk(agent: TheaterAgent): DeskId | undefined {
   if (agent.role !== "other") return ROLE_DESK[agent.role];
-  return agent.state === "waiting" ? "astra" : undefined;
+  return agent.state === "waiting" ? "desk3" : undefined;
 }
 
 /** The most pressing first: waiting for the user, at work, then the latest to start. */

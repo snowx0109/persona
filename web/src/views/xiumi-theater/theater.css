@@ -1,243 +1,131 @@
-/* The dispatch theater (views/xiumi-theater): a loft at night in a card of its own, the same in light and dark. Places in
-   it are percentages of the stage, and its text follows the stage's width (cqw) down to a size that can still be read. */
-.xth-room {
-  --xth-core: oklch(.815 .125 180);
-  --xth-dev: oklch(.7 .155 287);
-  --xth-astra: oklch(.76 .115 240);
-  --xth-ark: oklch(.81 .095 300);
-  --xth-lead: oklch(.82 .14 75);
-  --xth-amber: oklch(.785 .15 63);
-  --xth-live: oklch(.785 .165 155);
-  --xth-ink: oklch(1 0 0);
-  --xth-ink-2: oklch(1 0 0 / .8);
-  --xth-ink-3: oklch(1 0 0 / .62);
-  --xth-line: oklch(.88 .05 265 / .2);
-  --xth-glass: oklch(.19 .018 265 / .76);
-  --xth-night: oklch(.155 .014 262);
-  flex: none;
-  min-width: 0;
-  padding: .625rem .75rem .25rem;
-}
-.xth-room [data-station="lead"] { --c: var(--xth-lead); }
-.xth-room [data-station="core"] { --c: var(--xth-core); }
-.xth-room [data-station="dev"] { --c: var(--xth-dev); }
-.xth-room [data-station="astra"] { --c: var(--xth-astra); }
-.xth-room [data-station="ark"] { --c: var(--xth-ark); }
-.xth-room [data-state="waiting"] { --c: var(--xth-amber); }
-
+/* The dispatch theater (views/xiumi-theater): a small house that stands on the page's own ground, with no frame, card or bar
+   of its own. Places in it are percentages of its picture. */
 .xth {
-  position: relative;
-  container: xth / inline-size;
-  width: min(100%, var(--xth-width));
-  height: 2.75rem;
-  margin-inline: auto;
-  overflow: hidden;
-  border-radius: .875rem;
-  color: var(--xth-ink);
-  background: radial-gradient(90% 90% at 55% 0%, oklch(.26 .04 262) 0%, oklch(.2 .028 262) 48%, var(--xth-night) 100%);
-  box-shadow: 0 0 0 1px oklch(.3 .03 262 / .5), 0 1px 2px oklch(.3 .04 262 / .16), 0 16px 34px -18px oklch(.3 .05 262 / .5);
-  transition: height .38s cubic-bezier(.3, .8, .3, 1);
+  --xth-gold: oklch(.56 .1 70);
+  --xth-live: oklch(.62 .13 155);
+  --xth-lit: oklch(.87 .11 82); /* light inside the house, which is the same evening in both themes */
 }
-.dark .xth { box-shadow: 0 0 0 1px oklch(.86 .05 265 / .14), 0 18px 40px -22px oklch(0 0 0); }
-.xth[data-open] { height: calc(var(--xth-width) * 500 / 1190); }
+.dark .xth { --xth-gold: oklch(.81 .108 77.4); --xth-live: oklch(.77 .14 155); }
 .xth button { cursor: pointer; }
-.xth button:focus-visible { outline: 2px solid var(--xth-lead); outline-offset: 2px; }
+.xth button:focus-visible { outline: 2px solid var(--xth-gold); outline-offset: 2px; border-radius: var(--radius-chip); }
 
-/* how wide a name plate may grow before it meets the next one */
-.xth-seat[data-station="lead"] { --plate: 20cqw; }
-.xth-seat[data-station="core"], .xth-seat[data-station="dev"] { --plate: 19cqw; }
+/* A column of its own beside the conversation, or none at all: whatever the chat holds ends where it begins. */
+.xth-side { flex: none; width: 0; }
+.xth-side[data-open] { width: 19rem; }
+[data-chat-call][data-chat-covered] > .xth-side { visibility: hidden; }
+.xth-column { position: sticky; top: .75rem; width: 18rem; margin-top: .75rem; animation: xth-in .3s ease-out; }
+.xth-stage { position: relative; isolation: isolate; width: 100%; }
+.xth-house { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; user-select: none; }
 
-/* the stage keeps its full size while the card around it folds */
-.xth-stage {
-  position: absolute;
-  inset: 0 0 auto;
-  height: calc(var(--xth-width) * 500 / 1190);
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity .25s, visibility .25s;
-}
-.xth[data-open] .xth-stage { opacity: 1; visibility: visible; }
-.xth-loft { position: absolute; left: 0; width: 100%; max-width: none; user-select: none; }
-.xth-shade {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  pointer-events: none;
-  background:
-    linear-gradient(180deg, oklch(.155 .014 262 / .78) 0, oklch(.155 .014 262 / .3) 2.875rem, transparent 5.375rem),
-    linear-gradient(0deg, oklch(.155 .014 262 / .92) 0, oklch(.155 .014 262 / .62) 2.875rem, transparent 5.75rem),
-    radial-gradient(130% 120% at 50% 46%, transparent 62%, oklch(.155 .014 262 / .55) 100%);
-}
-
-/* A seat covers the stage and lets clicks through; its person and its plate take them. It must stay without a stacking
-   context of its own, so that every plate lies over every person and beam. */
-.xth-seat { position: absolute; inset: 0; width: 100%; pointer-events: none; text-align: left; }
-.xth-seat > * { pointer-events: auto; }
-div.xth-seat > * { cursor: default; }
-.xth button.xth-seat:focus-visible { outline: none; }
-.xth-figure { position: absolute; z-index: 1; animation: xth-arrive .35s ease-out; }
+.xth-seat { position: absolute; z-index: 1; text-align: left; }
+.xth-seat:is(:hover, :focus-visible) { z-index: 9; }
+.xth-figure { position: absolute; inset: 0; animation: xth-in .35s ease-out; }
 .xth-figure img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; opacity: 0; transition: opacity .35s; user-select: none; }
 .xth-figure img[data-on] { opacity: 1; }
-.xth-fx { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-linecap: round; }
-.xth-beam { color: var(--c); }
-.xth-beam-start { stop-color: var(--xth-lead); stop-opacity: .55; }
-.xth-beam-end { stop-color: var(--c); }
-.xth-spark { fill: oklch(.98 .02 85); }
-.xth-ambience { font-weight: 700; }
-.xth-ambience text { fill: oklch(.84 .06 265); animation: xth-breathe 4.8s ease-in-out infinite; }
-.xth-ambience path { stroke: oklch(1 0 0 / .5); animation: xth-breathe 2.8s ease-in-out infinite; }
+/* a small light over whoever has a hand up, clear of the face */
+.xth-hand { position: absolute; top: -.5rem; left: 50%; width: .4375rem; height: .4375rem; margin-left: -.21875rem; border-radius: 50%; background: var(--xth-lit); box-shadow: 0 0 .5rem .125rem oklch(.8 .13 77 / .75); animation: xth-glow 2.4s ease-in-out infinite; }
 
-.xth-plate {
+.xth-tip {
   position: absolute;
-  z-index: 4;
-  display: block;
-  max-width: var(--plate, 14.6cqw);
-  padding: .25rem .5625rem .3125rem;
-  transform: translate(-50%, -100%);
-  border: 1px solid var(--xth-line);
-  border-radius: .5625rem;
-  background: var(--xth-glass);
-  box-shadow: 0 6px 18px -6px oklch(0 0 0 / .7), inset 0 1px 0 oklch(1 0 0 / .09);
-  backdrop-filter: blur(10px) saturate(1.3);
-  line-height: 1.32;
-  white-space: nowrap;
-  transition: border-color .2s, background-color .2s;
-}
-.xth-plate::after {
-  content: "";
-  position: absolute;
-  bottom: -.28rem;
+  bottom: calc(100% + .375rem);
   left: 50%;
-  width: .4375rem;
-  height: .4375rem;
-  margin-left: -.25rem;
-  transform: rotate(45deg);
-  border: solid var(--xth-line);
-  border-width: 0 1px 1px 0;
-  background: oklch(.2 .02 265);
+  display: grid;
+  gap: .0625rem;
+  width: max-content;
+  max-width: 13rem;
+  padding: .3125rem .5625rem;
+  translate: -50% .1875rem;
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-overlay);
+  color: var(--ink-2);
+  font-size: var(--text-submeta);
+  line-height: 1.4;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .15s, translate .15s, visibility .15s;
 }
-button.xth-seat:hover .xth-plate { border-color: color-mix(in oklch, var(--c) 60%, transparent); background: oklch(.24 .025 265 / .86); }
-button.xth-seat:focus-visible .xth-plate { outline: 2px solid var(--c); outline-offset: 2px; }
-.xth-plate-name { display: flex; align-items: center; gap: .3125rem; font-size: clamp(.625rem, .97cqw, .71875rem); }
-.xth-plate-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 650; }
-.xth-plate-name span { flex: none; color: var(--xth-ink-3); font-weight: 500; }
-.xth-dot { flex: none; width: .375rem; height: .375rem; border-radius: 50%; background: var(--c); box-shadow: 0 0 7px var(--c); }
-.xth-plate-line { display: block; overflow: hidden; text-overflow: ellipsis; color: color-mix(in oklch, var(--c) 72%, white); font-size: clamp(.59375rem, .885cqw, .65625rem); font-weight: 500; }
-[data-state="waiting"] > .xth-plate {
-  border-color: oklch(.785 .15 63 / .65);
-  background: oklch(.28 .05 55 / .86);
-  animation: xth-hand 2.2s ease-in-out infinite;
-}
-[data-state="waiting"] > .xth-plate::after { border-color: oklch(.785 .15 63 / .65); background: oklch(.28 .05 55); }
-[data-state="waiting"] > .xth-plate .xth-plate-line { color: oklch(.89 .085 70); font-weight: 600; }
+.xth-tip > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xth-tip b { color: var(--ink); font-weight: 600; }
+.xth-seat[data-state="waiting"] .xth-tip > :last-child { color: var(--xth-gold); }
+.xth-seat:is(:hover, :focus-visible) .xth-tip { opacity: 1; visibility: visible; translate: -50% 0; transition-delay: .12s; }
+/* over these two it would lie on somebody else's face */
+.xth-seat:is([data-slot="desk1"], [data-slot="sofa"]) .xth-tip { top: calc(100% + .25rem); bottom: auto; translate: 0 -.1875rem; }
+.xth-seat[data-slot="desk1"] .xth-tip { left: -1.5rem; }
+.xth-seat[data-slot="sofa"] .xth-tip { left: auto; right: -3.5rem; }
+.xth-seat:is([data-slot="desk1"], [data-slot="sofa"]):is(:hover, :focus-visible) .xth-tip { translate: 0 0; }
 
-.xth-bar { position: absolute; inset: 0 0 auto; z-index: 5; display: flex; align-items: center; gap: .625rem; height: 2.75rem; padding: 0 .625rem 0 1rem; white-space: nowrap; }
-.xth-bar h3 { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: .8125rem; font-weight: 650; letter-spacing: .2px; }
-.xth-live { flex: none; width: .4375rem; height: .4375rem; border-radius: 50%; background: oklch(.6 .02 262); }
-.xth[data-busy] .xth-live { background: var(--xth-live); box-shadow: 0 0 0 3px oklch(.785 .165 155 / .2); }
-.xth-sum {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: .8125rem;
-  height: 1.625rem;
-  margin-left: .25rem;
-  padding: 0 .6875rem;
-  border: 1px solid oklch(1 0 0 / .1);
-  border-radius: 1rem;
-  background: var(--xth-glass);
-  backdrop-filter: blur(10px);
-  color: var(--xth-ink-2);
-  font-size: .71875rem;
-}
-.xth-sum > * { display: flex; align-items: center; gap: .3125rem; }
-.xth-sum b { color: var(--xth-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
-.xth-sum i { width: .375rem; height: .375rem; border-radius: 50%; background: var(--c); }
-.xth-sum [data-sum="working"] { --c: var(--xth-dev); }
-.xth-sum [data-sum="waiting"] { --c: var(--xth-amber); }
-.xth-sum [data-sum="standby"] { --c: var(--xth-ark); }
-.xth-sum [data-sum="queue"] { --c: var(--xth-astra); }
-.xth-sum button:hover { color: var(--xth-ink); }
-.xth-pill {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: .3125rem;
-  height: 1.6875rem;
-  padding: 0 .625rem;
-  border: 1px solid oklch(1 0 0 / .13);
-  border-radius: .5rem;
-  background: oklch(.2 .01 285 / .6);
-  color: oklch(.94 .005 285);
-  font-size: .71875rem;
-  font-weight: 500;
-}
-.xth-pill:hover { background: oklch(.32 .015 285 / .75); }
-.xth-fold { margin-left: auto; }
-.xth-fold svg { transition: transform .3s; }
-.xth-fold[aria-expanded="true"] svg { transform: rotate(180deg); }
+.xth-fx { position: absolute; inset: 0; z-index: 3; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; stroke-linecap: round; }
+.xth-beam { color: var(--xth-lit); stroke: currentColor; }
+.xth-beam[data-state="waiting"] { color: oklch(.8 .13 70); }
+.xth-spark { fill: oklch(.97 .05 88); stroke: none; }
 
-.xth-queue { position: absolute; inset: auto 0 0; z-index: 5; display: flex; align-items: center; gap: .5rem; height: 2.875rem; padding: 0 .75rem .125rem 1rem; font-size: .71875rem; white-space: nowrap; }
-.xth-queue-title { display: flex; flex: none; align-items: center; gap: .375rem; margin-right: .1875rem; color: var(--xth-ink-2); font-weight: 600; }
-.xth-queue-title b { padding: 0 .375rem; border-radius: .5rem; background: oklch(1 0 0 / .14); color: var(--xth-ink); font-size: .65625rem; line-height: 1rem; }
-.xth-quiet { color: var(--xth-ink-3); }
-.xth-chip {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: .4375rem;
-  min-width: 0;
-  max-width: 17rem;
-  height: 1.75rem;
-  padding: 0 .6875rem 0 .5625rem;
-  border: 1px solid oklch(1 0 0 / .12);
-  border-radius: .875rem;
-  background: oklch(.235 .014 285 / .8);
-  color: oklch(.96 .005 285);
-  font-weight: 500;
-  backdrop-filter: blur(8px);
-}
-.xth-chip:hover { border-color: oklch(1 0 0 / .26); background: oklch(.3 .016 285 / .85); }
-.xth-chip i { flex: none; width: .1875rem; height: .75rem; border-radius: 2px; background: var(--xth-dev); }
-.xth-chip:nth-of-type(2) i { background: var(--xth-astra); }
-.xth-chip:nth-of-type(3) i { background: var(--xth-lead); }
-.xth-chip span { min-width: 3.5rem; overflow: hidden; text-overflow: ellipsis; }
-.xth-chip em { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: oklch(1 0 0 / .6); font-size: .65625rem; font-style: normal; }
-.xth-more { flex: none; padding: 0 .625rem; }
-.xth-cta {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: .375rem;
-  height: 1.8125rem;
-  margin-left: .375rem;
-  padding: 0 .75rem;
-  border-radius: .5625rem;
-  background: linear-gradient(180deg, oklch(.835 .135 72), oklch(.765 .155 62));
-  color: oklch(.23 .055 55);
-  font-weight: 650;
-  box-shadow: 0 4px 14px -4px oklch(.77 .16 62 / .55), inset 0 1px 0 oklch(1 0 0 / .4);
-}
-.xth-cta:only-child { margin-left: auto; }
-.xth-cta:hover { filter: brightness(1.06); }
+/* The pets, on floors of their own px (floor.ts), scaled to the house. */
+.xth-pets.xiumi-stage { z-index: 4; transform-origin: 0 0; }
+.xth-prop { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; user-select: none; }
+.xth-pet, .xth-toy { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 0; }
+.xth-pet { animation: xiumi-appear .3s ease-out; }
+.xth-pet > button { position: absolute; bottom: -2px; left: -26px; width: 52px; pointer-events: auto; }
+.xth-pet > button::before { content: ""; position: absolute; inset: auto 14% 0; height: 7px; border-radius: 50%; background: oklch(.25 .04 50 / .28); filter: blur(2px); }
+.xth-toy { transition: transform 1.1s cubic-bezier(.2, .6, .35, 1); }
+.xth-toy .xiumi-ball { bottom: -1px; }
+.xth-over { z-index: 999; transition: none; }
+.xth-pets .xiumi-dream { stroke: oklch(.97 .02 85); }
+.xth-pets .xiumi-string { stroke: oklch(.93 .02 85); }
 
-@container xth (max-width: 58rem) {
-  .xth-chip em { display: none; }
-}
-@container xth (max-width: 35rem) {
-  .xth-sum > * > span { display: none; }
-}
-@container xth (max-width: 22rem) {
-  .xth-fold > span { display: none; }
-  .xth-bar { gap: .5rem; padding-left: .75rem; }
+/* The two small tools, in the corner the roof leaves free, there only for a hand or a key that comes near. */
+.xth-tools { position: absolute; top: 0; right: 0; z-index: 10; display: flex; gap: .125rem; opacity: 0; transition: opacity .2s; }
+.xth-column:hover .xth-tools, .xth-tools:focus-within { opacity: 1; }
+@media (hover: none) { .xth-tools { opacity: .7; } }
+.xth-tools button, .xth-reopen { display: grid; place-items: center; width: 1.375rem; height: 1.375rem; color: var(--ink-3); }
+.xth-tools button:hover, .xth-reopen:hover { color: var(--ink); }
+/* Folded, it leaves the conversation all its width: this stands in the margin beside the text. */
+.xth-reopen { position: absolute; top: .5rem; right: .625rem; z-index: 5; opacity: .55; transition: opacity .2s; }
+.xth-reopen:is(:hover, :focus-visible) { opacity: 1; }
+.xth-reopen[data-waiting] { opacity: .9; color: var(--xth-gold); }
+
+.xth-line { display: flex; align-items: center; justify-content: center; margin-top: .25rem; color: var(--ink-3); font-size: var(--text-label); line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.xth-line > i { flex: none; width: .375rem; height: .375rem; margin-right: .375rem; border-radius: 50%; background: var(--line-strong); }
+.xth-line[data-busy] > i { background: var(--xth-live); }
+.xth-line > button { display: inline-flex; align-items: center; transition: color .15s; }
+.xth-line > button + button::before { content: "·"; margin-inline: .375rem; color: var(--ink-3); }
+.xth-line > button:hover { color: var(--ink); }
+.xth-line > [data-sum="waiting"] { color: var(--xth-gold); font-weight: 550; }
+.xth-line > [data-sum="waiting"]:hover { color: var(--xth-gold); text-decoration: underline; text-underline-offset: 3px; }
+.xth-strip .xth-line { margin: 0; padding-inline: 1rem; }
+.xth-strip .xth-line > button { padding-block: .375rem; }
+
+/* The details: the house at its full size and everybody in it by name. */
+.xth-details { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: .75rem 1.5rem; padding-top: .5rem; }
+.xth-who { display: flex; flex-direction: column; gap: .125rem; min-width: 0; }
+.xth-plate { --c: var(--xth-live); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .625rem; padding: .4375rem .5rem; border-radius: var(--radius-control); color: var(--ink-3); font-size: var(--text-label); text-align: left; }
+.xth-plate[data-slot="lead"] { --c: var(--ink-3); }
+.xth-plate[data-state="standby"] { --c: var(--line-strong); }
+.xth-plate[data-state="waiting"] { --c: var(--xth-gold); }
+.xth-plate > i { width: .4375rem; height: .4375rem; margin-top: .4375rem; border-radius: 50%; background: var(--c); }
+.xth-plate > span { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xth-plate > span:first-of-type { display: flex; align-items: baseline; gap: .5rem; }
+.xth-plate b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-size: var(--text-meta); font-weight: 600; }
+.xth-plate small { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-submeta); }
+.xth-plate[data-state="waiting"] > span:last-child { color: var(--xth-gold); }
+button.xth-plate:hover, .xth-row:hover { background: var(--hover); }
+.xth-rest { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: .75rem 1.5rem; }
+.xth-part { min-width: 0; }
+.xth-part h3 { padding: 0 .5rem .25rem; color: var(--ink-2); font-size: var(--text-label); font-weight: 600; }
+.xth-part[data-part="decisions"] h3 { color: var(--xth-gold); }
+.xth-part p { padding: .25rem .5rem; color: var(--ink-3); font-size: var(--text-label); }
+.xth-row { display: flex; align-items: center; gap: .75rem; width: 100%; padding: .375rem .5rem; border-radius: var(--radius-control); color: var(--ink); font-size: var(--text-meta); text-align: left; }
+.xth-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xth-row > small { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: var(--text-submeta); white-space: nowrap; }
+.xth-row > svg { flex: none; color: var(--xth-gold); }
+@media (max-width: 48rem) {
+  .xth-details { grid-template-columns: minmax(0, 1fr); }
+  .xth-details > .xth-stage { justify-self: center; max-width: 22rem; }
 }
 
-@keyframes xth-arrive { from { opacity: 0; } }
-@keyframes xth-breathe { 50% { opacity: .25; } }
-@keyframes xth-hand {
-  0%, 100% { box-shadow: 0 0 0 3px oklch(.785 .15 63 / .1), 0 6px 20px -6px oklch(0 0 0 / .7); }
-  50% { box-shadow: 0 0 0 5px oklch(.785 .15 63 / .26), 0 6px 20px -6px oklch(0 0 0 / .7); }
-}
+@keyframes xth-in { from { opacity: 0; } }
+@keyframes xth-glow { 50% { opacity: .55; transform: scale(.82); } }
 @media (prefers-reduced-motion: reduce) {
-  .xth, .xth *, .xth *::after { animation: none; transition: none; }
+  .xth, .xth *, .xth *::before { animation: none; transition: none; }
 }

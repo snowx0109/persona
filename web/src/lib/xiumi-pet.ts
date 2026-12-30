@@ -1,5 +1,5 @@
-// The pets on the page's header: whether they are shown and which ones (this browser's own choice, all of them by default),
-// and which pose they take for what the main chat is doing.
+// The pets: whether they are shown, which ones (this browser's own choice, all of them by default) and whether they come to
+// the page's header too, and which pose they take for what the main chat is doing.
 import { useSyncExternalStore } from "react";
 
 export type PetId = "xiumi" | "guaiguai" | "xueli" | "naixi";
@@ -13,9 +13,13 @@ export const PET_KIND: Record<PetId, PetKind> = { xiumi: "cat", guaiguai: "cat",
 export const XIUMI_PET_KEY = "persona.xiumi-pet";
 /** Which ones, as a JSON list; nothing is stored while it is all of them. */
 export const XIUMI_PETS_KEY = "persona.xiumi-pets";
+/** Whether they are on the page's header as well as at home in the dispatch theater; only "on" is stored. */
+export const XIUMI_PET_HEADER_KEY = "persona.xiumi-pet-header";
 const OFF = "off";
+const ON = "on";
 
 let fallback = true;
+let fallbackHeader = false;
 let unsaved: string | null | undefined; // the list of a browser that stores nothing
 let read: { text: string | null; pets: readonly PetId[] } = { text: null, pets: PETS };
 const listeners = new Set<() => void>();
@@ -42,6 +46,25 @@ export function setXiumiPetShown(shown: boolean) {
     else localStorage.setItem(XIUMI_PET_KEY, OFF);
   } catch {
     // Not kept: the choice holds until the page is reloaded.
+  }
+  notify();
+}
+
+export function xiumiPetInHeader(): boolean {
+  try {
+    return localStorage.getItem(XIUMI_PET_HEADER_KEY) === ON || fallbackHeader;
+  } catch {
+    return fallbackHeader;
+  }
+}
+
+export function setXiumiPetInHeader(shown: boolean) {
+  fallbackHeader = false;
+  try {
+    if (shown) localStorage.setItem(XIUMI_PET_HEADER_KEY, ON);
+    else localStorage.removeItem(XIUMI_PET_HEADER_KEY);
+  } catch {
+    fallbackHeader = shown; // until the page is reloaded
   }
   notify();
 }
@@ -91,15 +114,17 @@ export function togglePet(pet: PetId) {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
-    if (e.key !== null && e.key !== XIUMI_PET_KEY && e.key !== XIUMI_PETS_KEY) return;
+    if (e.key !== null && e.key !== XIUMI_PET_KEY && e.key !== XIUMI_PETS_KEY && e.key !== XIUMI_PET_HEADER_KEY) return;
     // another tab's choice is in the storage
-    if (e.key !== XIUMI_PETS_KEY) fallback = true;
-    if (e.key !== XIUMI_PET_KEY) unsaved = undefined;
+    if (e.key === null || e.key === XIUMI_PET_KEY) fallback = true;
+    if (e.key === null || e.key === XIUMI_PETS_KEY) unsaved = undefined;
+    if (e.key === null || e.key === XIUMI_PET_HEADER_KEY) fallbackHeader = false;
     notify();
   });
 }
 
 export const useXiumiPetShown = () => useSyncExternalStore(subscribe, xiumiPetShown, () => true);
+export const useXiumiPetInHeader = () => useSyncExternalStore(subscribe, xiumiPetInHeader, () => false);
 export const useChosenPets = () => useSyncExternalStore(subscribe, chosenPets, () => PETS);
 
 /** What a pet is about: `sit` looks at the user, and `play` is everything it does while nothing goes on. */

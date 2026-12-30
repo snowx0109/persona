@@ -10,6 +10,7 @@ import { loadPages } from "../../lib/lazy-page";
 import { refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
+import { PETS, setXiumiPetShown, togglePet } from "../../lib/xiumi-pet";
 import { AssistantActionBar } from "../assistant/Tasks";
 import { COLLAPSED_KEY, setTheaterCollapsed } from "./collapsed";
 import { XiumiTheater } from "./XiumiTheater";
@@ -37,6 +38,7 @@ let sessions: Session[];
 let interactions: Interaction[];
 let room: number;
 let asks: Interaction[];
+let page: HTMLDivElement;
 let host: HTMLDivElement;
 let root: Root;
 
@@ -68,7 +70,7 @@ beforeEach(async () => {
   vi.setSystemTime(NOW);
   [todos, sessions, interactions, asks, room] = [[], [], [], [], 1280];
   resetClearedFinishedCache();
-  vi.stubGlobal("innerHeight", 1000);
+  vi.stubGlobal("innerWidth", 1440);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => room);
   const conversations = [
     { machine_id: "m1", session_id: MAIN, title: "Persona", cwd: "/", state: "idle", status: "idle", assistant: true },
@@ -86,15 +88,18 @@ beforeEach(async () => {
       : {};
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   }));
-  host = document.createElement("div");
-  document.body.append(host);
+  // as in ChatView: what is over the chat, and the chat with its columns
+  page = document.createElement("div");
+  page.innerHTML = '<div data-chat-call><div data-chat-pane></div><div data-host></div></div>';
+  document.body.append(page);
+  host = page.querySelector<HTMLDivElement>("[data-host]")!;
   root = createRoot(host);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   act(() => root.unmount());
-  host.remove();
+  page.remove();
   reset();
   for (const sid of [MAIN, DIRECTION]) {
     delete getFeedState().feeds[sid];
@@ -106,79 +111,98 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function draw(sid = DIRECTION, tray = false) {
+async function draw(sid = DIRECTION, more: { tray?: boolean; directionName?: string } = {}) {
   await act(async () => {
     await refresh();
     await refreshTodos();
     await loadFeed(sid);
-    root.render(<><XiumiTheater mid="m1" sid={sid} asks={asks} />{tray && <AssistantActionBar conversation={sid} ownAsks={asks} />}</>);
+    root.render(<><XiumiTheater mid="m1" sid={sid} asks={asks} directionName={more.directionName} />{more.tray && <AssistantActionBar conversation={sid} ownAsks={asks} />}</>);
   });
   await act(() => vi.dynamicImportSettled());
 }
-const seat = (station: string) => host.querySelector<HTMLElement>(`.xth-seat[data-station="${station}"]`);
-const pose = (station: string) => seat(station)?.querySelector("img[data-on]")?.getAttribute("data-pose");
-const plate = (station: string) => seat(station)?.querySelector(".xth-plate")?.textContent;
+const seat = (slot: string) => host.querySelector<HTMLElement>(`.xth-seat[data-slot="${slot}"]`);
+const pose = (slot: string) => seat(slot)?.querySelector("img[data-on]")?.getAttribute("data-pose");
+const tip = (slot: string) => [...seat(slot)?.querySelector(".xth-tip")?.children ?? []].map((line) => line.textContent);
 const beams = () => [...host.querySelectorAll("[data-beam]")].map((beam) => `${beam.getAttribute("data-beam")}:${beam.getAttribute("data-state")}`);
-const sum = (what: string) => host.querySelector(`[data-sum="${what}"] b`)?.textContent;
-const chips = () => [...host.querySelectorAll(".xth-chip:not(.xth-more)")].map((chip) => chip.textContent);
+const sum = (what: string) => page.querySelector<HTMLButtonElement>(`[data-sum="${what}"]`);
+const count = (what: string) => sum(what)?.textContent.match(/\d+/)?.[0];
 const menu = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
-const fold = () => host.querySelector<HTMLButtonElement>(".xth-fold")!;
+const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
 const stage = () => host.querySelector('[data-testid="xiumi-theater-stage"]');
+const strip = () => page.querySelector('[data-testid="xiumi-theater-strip"]');
+const details = () => document.querySelector<HTMLElement>('[data-testid="xiumi-theater-details"]');
+const plates = () => [...details()!.querySelectorAll<HTMLElement>(".xth-plate")];
+const rows = (part: string) => [...details()!.querySelectorAll<HTMLElement>(`[data-part="${part}"] .xth-row`)];
 
-describe("the scene", () => {
-  it("seats the direction's Agents by what they do, with one hand up and one at its coffee", async () => {
+describe("the loft", () => {
+  it("seats the direction's Agents by what they do, with one hand up and one on the sofa", async () => {
     agent("reviewer"); task("t1", "Review the export diff", "reviewer");
     agent("builder", "working", { model: "claude-opus-5-6" }); task("t2", "Implement the export", "builder");
     agent("tester", "needs_you"); task("t3", "Test the login", "tester"); question("tester");
     agent("done", "idle", { state_since: before(50) }); task("t4", "Tidy the notes", "done");
     await draw();
-    expect([pose("lead"), pose("core"), pose("dev"), pose("astra"), pose("ark")]).toEqual(["dispatch", "working", "working", "waiting", "rest"]);
-    expect(plate("lead")).toBe("Trip planningControl deskDispatching · watching 3");
-    expect(plate("dev")).toBe("Opus 5.6BuildCoding · Implement the export");
-    expect(plate("astra")).toContain("Hand up · waiting for you");
-    expect(beams()).toEqual(["core:working", "dev:working", "astra:waiting"]);
-    expect([sum("working"), sum("waiting"), sum("standby")]).toEqual(["2", "1", "1"]);
+    expect([pose("lead"), pose("desk1"), pose("desk2"), pose("desk3"), pose("sofa")]).toEqual(["working", "working", "working", "need", "idle"]);
+    expect(tip("desk1")).toEqual(["Opus 5.6 · Build", "Coding · Implement the export"]);
+    expect(tip("desk3")).toEqual([expect.stringContaining("Test"), "Test the login", "Hand up · waiting for you"]);
+    expect([...host.querySelectorAll(".xth-hand")].map((hand) => hand.closest<HTMLElement>(".xth-seat")?.dataset.slot)).toEqual(["desk3"]);
+    expect(beams()).toEqual(["desk3:waiting", "desk2:working", "desk1:working"]);
+    expect([sum("working")?.textContent, sum("waiting")?.textContent, sum("queue"), sum("quiet")]).toEqual(["2 working", "1 for you", null, null]);
   });
 
-  it("keeps the desks without an Agent empty: no figure, no plate, no beam", async () => {
+  it("draws who is further back first, and has nothing around the picture", async () => {
+    for (const [nth, what] of ["Review", "Implement", "Test"].entries()) { agent(`a${nth}`); task(`t${nth}`, `${what} the export`, `a${nth}`); }
+    agent("done", "idle"); task("t4", "Tidy the notes", "done");
+    await draw();
+    expect([...host.querySelectorAll<HTMLElement>(".xth-seat")].map((el) => el.dataset.slot)).toEqual(["lead", "desk3", "desk2", "desk1", "sofa"]);
+    expect(host.querySelector(".xth-side h1, .xth-side h2, .xth-side h3, .xth-side header")).toBeNull();
+  });
+
+  it("keeps the desks without an Agent empty: no figure and no beam", async () => {
     agent("builder"); task("t1", "Implement the export", "builder");
     await draw();
-    expect(seat("dev")).not.toBeNull();
-    expect([seat("core"), seat("astra"), seat("ark")]).toEqual([null, null, null]);
-    expect(host.querySelectorAll(".xth-plate")).toHaveLength(2);
-    expect(beams()).toEqual(["dev:working"]);
+    expect(seat("desk1")).not.toBeNull();
+    expect([seat("desk2"), seat("desk3"), seat("sofa")]).toEqual([null, null, null]);
+    expect(beams()).toEqual(["desk1:working"]);
   });
 
-  it("shows only the lead, calm, when nothing runs or waits", async () => {
+  it("shows only the lead, at rest, and says so in one word when nothing runs or waits", async () => {
     await draw();
-    expect(pose("lead")).toBe("calm");
+    expect(pose("lead")).toBe("idle");
     expect(host.querySelectorAll(".xth-seat")).toHaveLength(1);
     expect(beams()).toEqual([]);
-    expect(host.querySelector(".xth-queue")?.textContent).toBe("Nothing is running right now");
-    expect(host.querySelector(".xth-cta")).toBeNull();
+    expect([sum("quiet")?.textContent, sum("working"), sum("waiting"), sum("queue")]).toEqual(["All quiet", null, null, null]);
+  });
+
+  it("goes by the direction's own name, and the main chat by its own", async () => {
+    await draw(DIRECTION, { directionName: "Trip to Kyoto" });
+    expect(tip("lead")[0]).toBe("Trip to Kyoto · Control desk");
+    await draw();
+    expect(tip("lead")[0]).toBe("Trip planning · Control desk");
+    await draw(MAIN, { directionName: "Trip to Kyoto" });
+    expect(tip("lead")[0]).toBe("Main chat · Control desk");
   });
 
   it("changes an Agent's pose at the same desk as its state changes, and empties the desk when it is let go", async () => {
     agent("builder"); task("t1", "Implement the export", "builder");
     await draw();
-    expect(pose("dev")).toBe("working");
+    expect(pose("desk1")).toBe("working");
     question("builder");
     await draw();
-    expect([pose("dev"), beams()]).toEqual(["waiting", ["dev:waiting"]]);
+    expect([pose("desk1"), beams()]).toEqual(["need", ["desk1:waiting"]]);
     interactions.length = 0;
     await draw();
     // the hub pushes a session that changed
     await act(async () => upsertSession({ ...sessions[0], state: "idle", status: "idle", state_since: before(0), updated_at: before(0) }));
-    expect([seat("dev"), pose("ark"), pose("lead")]).toEqual([null, "ready", "calm"]);
+    expect([seat("desk1"), pose("sofa"), pose("lead")]).toEqual([null, "working", "idle"]);
   });
 
   it("raises the hand of the Agent whose task its supervisor passed up to the user", async () => {
     agent("builder", "idle");
     task("t1", "Implement the export", "builder", { supervision: { supervisor: DIRECTION, state: "needs_user", updated_at: before(1) }, ask: { verdict: "Ship it?", outcome: "decide", asked_at: before(1) } } as Partial<Todo>);
     await draw();
-    expect(pose("dev")).toBe("waiting");
-    await click(host.querySelector(".xth-cta"));
+    expect(pose("desk1")).toBe("need");
+    await click(sum("waiting"));
     expect(openTask).toHaveBeenCalledWith("t1", undefined);
   });
 
@@ -186,11 +210,10 @@ describe("the scene", () => {
     agent("mine"); task("t1", "Implement the export", "mine");
     agent("theirs"); task("t2", "Implement the import", "theirs", {}, OTHER);
     await draw();
-    expect(sum("working")).toBe("1");
-    expect(plate("dev")).toContain("Implement the export");
+    expect(count("working")).toBe("1");
+    expect(tip("desk1")[1]).toContain("Implement the export");
     await draw(MAIN);
-    expect(sum("working")).toBe("2");
-    expect(plate("lead")).toContain("Main chat");
+    expect(count("working")).toBe("2");
   });
 
   it("counts what waits and what runs as the conversation's own tray does", async () => {
@@ -199,9 +222,9 @@ describe("the scene", () => {
     agent("c", "needs_you"); task("t3", "Review the diff", "c"); question("c");
     task("t4", "Write the notes");
     for (const sid of [DIRECTION, MAIN]) {
-      await draw(sid, true);
-      expect(sum("waiting")).toBe(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent);
-      expect(sum("waiting")).toBe("2");
+      await draw(sid, { tray: true });
+      expect(count("waiting")).toBe(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent);
+      expect(count("waiting")).toBe("2");
     }
   });
 });
@@ -213,10 +236,10 @@ describe("what an Agent is there for", () => {
     agent("tester", "idle", { work: { phase: "blocked", on: "agent" } });
     task("t2", "Test the login", "tester");
     await draw();
-    expect([pose("dev"), pose("astra")]).toEqual(["working", "working"]);
-    expect(plate("dev")).toContain("Waiting on something outside · the staging deploy");
-    expect(plate("astra")).toContain("Waiting for another Agent · Test the login");
-    expect([sum("working"), sum("waiting")]).toEqual(["2", undefined]);
+    expect([pose("desk1"), pose("desk3")]).toEqual(["working", "working"]);
+    expect(tip("desk1")[1]).toBe("Waiting on something outside · the staging deploy");
+    expect(tip("desk3")[1]).toBe("Waiting for another Agent · Test the login");
+    expect([count("working"), sum("waiting")]).toEqual(["2", null]);
   });
 
   it("leaves out sessions that are archived or deleted, whatever their task says", async () => {
@@ -226,14 +249,14 @@ describe("what an Agent is there for", () => {
     expect(host.querySelectorAll(".xth-seat")).toHaveLength(1);
   });
 
-  it("keeps the coffee corner for the day's finished work the user has not cleared, and not for work gone quiet", async () => {
+  it("keeps the sofa for the day's finished work the user has not cleared, and not for work gone quiet", async () => {
     agent("done", "idle"); task("t1", "Tidy the notes", "done", { done_at: before(30), updated_at: before(30) });
     agent("stale", "idle", { state_since: before(5000), updated_at: before(5000) });
     task("t2", "Sort the photos", "stale", { created_at: before(6000), updated_at: before(5000), agents: [{ machine_id: "m1", session_id: "stale", linked_at: before(5000) }] } as Partial<Todo>);
     await draw();
-    expect([sum("standby"), seat("ark")?.getAttribute("aria-label")]).toEqual(["1", expect.stringContaining("Tidy the notes")]);
+    expect(seat("sofa")?.getAttribute("aria-label")).toContain("Tidy the notes");
     await act(async () => clearFinished("t1", NOW.getTime()));
-    expect(seat("ark")).toBeNull();
+    expect(seat("sofa")).toBeNull();
   });
 });
 
@@ -243,7 +266,7 @@ describe("the chat around it", () => {
   function Chat({ Room }: { Room: typeof XiumiTheater | typeof XiumiTheaterSlot }) {
     const [text, setText] = useState("");
     stream = setText;
-    return <><p>{text}</p><Room mid="m1" sid={DIRECTION} asks={[...asks]} /></>;
+    return <><p>{text}</p><Room mid="m1" sid={DIRECTION} asks={[...asks]} directionName="Trip to Kyoto" /></>;
   }
 
   it.each([["theater", XiumiTheater], ["slot", XiumiTheaterSlot]] as const)("does not draw the %s again while a reply streams", async (_, Room) => {
@@ -262,209 +285,198 @@ describe("the chat around it", () => {
     expect(scenes.read).toBeGreaterThan(0);
   });
 
-  it("reads only the numbers while it is folded, until a list is opened", async () => {
-    for (const sid of ["a", "b", "c", "d"]) { agent(sid); task(`t-${sid}`, `Implement part ${sid}`, sid); }
-    setTheaterCollapsed(true);
+  it("is one line over the chat where that is narrow, which opens everything in a dialog", async () => {
+    room = 390;
+    agent("a"); task("t0", "Implement the export", "a"); task("t1", "Translate");
     await draw();
-    await act(() => new Promise((done) => setTimeout(done, 450)));
-    expect([scenes.brief, sum("working")]).toEqual([true, "4"]);
-    const more = host.querySelector('[data-testid="xiumi-theater-overflow"]');
-    expect(more?.textContent).toBe("+1");
-    await click(more);
+    expect(stage()).toBeNull();
+    expect(strip()?.parentElement?.nextElementSibling).toBe(page.querySelector("[data-chat-call]"));
+    expect(scenes.brief).toBe(true);
+    await click(sum("working"));
+    expect(details()?.querySelector('[data-testid="xiumi-theater-stage"]')).not.toBeNull();
     expect(scenes.brief).toBe(false);
-    expect(menu().map((row) => row.textContent)).toEqual([expect.stringContaining("Implement part")]);
+    act(() => root.render(null));
+    expect([strip(), page.children.length]).toEqual([null, 1]);
   });
 
-  it("keeps an open list to what is there now, and closes it with its last row", async () => {
-    for (const sid of ["a", "b"]) { agent(sid, "needs_you"); task(`t-${sid}`, `Test part ${sid}`, sid); question(sid); }
-    for (const id of ["q1", "q2", "q3", "q4", "q5"]) task(id, `Task ${id}`);
+  it("gives the line over the chat back when the window grows, and leaves the choice alone", async () => {
+    room = 390;
     await draw();
-    await click(host.querySelector(".xth-more"));
-    expect(menu()).toHaveLength(2);
-    todos = todos.filter((todo) => todo.id !== "q1");
-    await act(async () => refreshTodos());
-    expect(menu()).toHaveLength(1);
-    todos = todos.filter((todo) => todo.id !== "q2");
-    await act(async () => refreshTodos());
-    expect(menu()).toHaveLength(0);
-    expect(host.querySelector(".xth-more")).toBeNull();
+    expect(strip()).not.toBeNull();
+    room = 1280;
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect([strip(), stage() !== null, localStorage.getItem(COLLAPSED_KEY)]).toEqual([null, true, null]);
   });
 });
 
-describe("more than fits", () => {
-  it("seats three and lists the rest behind +N, each a way to its chat", async () => {
+describe("what waits for the user", () => {
+  it("goes straight to the one thing that waits, and lists several", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
+    await draw();
+    await click(sum("waiting"));
+    expect(openAgent).toHaveBeenLastCalledWith("m1", "b");
+    agent("c", "needs_you"); task("t2", "Review the diff", "c"); question("c");
+    await draw();
+    expect(sum("waiting")?.getAttribute("aria-expanded")).toBe("false");
+    await click(sum("waiting"));
+    expect([menu().length, sum("waiting")?.getAttribute("aria-expanded")]).toEqual([2, "true"]);
+    expect(openAgent).toHaveBeenCalledTimes(1);
+    await click(menu()[1]);
+    expect(openAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an open list to what waits now, and closes it with its last row", async () => {
+    for (const sid of ["a", "b", "c"]) { agent(sid, "needs_you"); task(`t-${sid}`, `Test part ${sid}`, sid); question(sid); }
+    await draw();
+    await click(sum("waiting"));
+    expect(menu()).toHaveLength(3);
+    const answered = async (sid: string) => {
+      interactions = interactions.filter((ask) => ask.session_id !== sid);
+      await draw();
+      await act(async () => upsertSession({ ...sessions.find((s) => s.session_id === sid)!, state: "working", status: "running", updated_at: before(0) }));
+    };
+    await answered("a");
+    expect(menu()).toHaveLength(2);
+    await answered("b");
+    await answered("c");
+    expect([menu().length, sum("waiting")]).toEqual([0, null]);
+  });
+
+  it("gives up on a card once something else is clicked, or the chat is left", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
+    agent("a"); task("t2", "Implement the export", "a");
+    await draw();
+    const pane = page.querySelector("[data-chat-pane]")!;
+    pane.innerHTML = "<div data-chat-dock></div>"; // the card has not come up yet
+    const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
+    await click(sum("waiting"));
+    await click(seat("desk1"));
+    await wait(900);
+    expect(vi.mocked(openAgent).mock.calls).toEqual([["m1", "a"]]);
+    await click(sum("waiting"));
+    await draw(MAIN);
+    await wait(900);
+    expect(openAgent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the details", () => {
+  it("names everybody, with what waits and every task nobody works on yet", async () => {
     for (const [nth, sid] of ["a", "b", "c", "d", "e"].entries()) {
       agent(sid, "working", { state_since: before(5 + nth) });
       task(`t${nth}`, `Implement part ${sid}`, sid);
     }
+    agent("f", "needs_you"); task("tf", "Test the login", "f"); question("f");
+    task("q1", "Translate", undefined, { after: ["t0"] });
+    for (const id of ["q2", "q3", "q4"]) task(id, `Task ${id}`);
+    await draw(DIRECTION, { directionName: "Trip to Kyoto" });
+    expect([count("working"), count("queue")]).toEqual(["5", "4"]);
+    await click(button("Enlarge"));
+    expect(plates()).toHaveLength(7);
+    expect(plates()[0].textContent).toContain("Trip to Kyoto");
+    for (const sid of ["a", "b", "c", "d", "e"]) expect(plates().some((plate) => plate.textContent.includes(`Implement part ${sid}`))).toBe(true);
+    expect(rows("decisions")).toHaveLength(1);
+    expect(rows("queue")).toHaveLength(4);
+    expect(rows("queue").map((row) => row.textContent)).toContain("Translateafter Implement part a");
+  });
+
+  it("opens an Agent, a task and what waits, and is out of the way when it does", async () => {
+    agent("a"); task("t0", "Implement the export", "a"); task("t1", "Translate");
+    agent("f", "needs_you"); task("tf", "Test the login", "f"); question("f");
     await draw();
-    expect(["core", "dev", "astra"].every((desk) => seat(desk))).toBe(true);
-    expect(sum("working")).toBe("5");
-    const more = host.querySelector('[data-testid="xiumi-theater-overflow"]');
-    expect(more?.textContent).toBe("+2");
-    await click(more);
-    expect(menu().map((row) => row.textContent)).toEqual([expect.stringContaining("Implement part d"), expect.stringContaining("Implement part e")]);
-    await click(menu()[0]);
-    expect(openAgent).toHaveBeenCalledWith("m1", "d");
+    for (const [what, done] of [
+      [() => plates().find((plate) => plate.textContent.includes("Implement the export")), () => expect(openAgent).toHaveBeenLastCalledWith("m1", "a")],
+      [() => rows("queue")[0], () => expect(openTask).toHaveBeenLastCalledWith("t1", undefined)],
+      [() => rows("decisions")[0], () => expect(openAgent).toHaveBeenLastCalledWith("m1", "f")],
+    ] as const) {
+      await click(button("Enlarge"));
+      await click(what());
+      await vi.waitFor(() => expect(details()).toBeNull());
+      done();
+    }
+  });
+
+  it("says so when every task is with an Agent", async () => {
+    await draw();
+    await click(sum("quiet"));
+    expect(details()?.querySelector('[data-part="queue"] p')?.textContent).toBe("Everything is dispatched");
+    expect(details()?.querySelector('[data-part="decisions"]')).toBeNull();
   });
 });
 
-describe("the queue and the way to what waits", () => {
-  it("shows three tasks nobody works on, the rest behind +N, and says why each is there", async () => {
-    agent("a"); task("t0", "Implement the export", "a");
-    task("t1", "Translate", undefined, { after: ["t0"] });
-    for (const id of ["t2", "t3", "t4"]) task(id, `Task ${id}`);
-    await draw();
-    expect(chips()).toHaveLength(3);
-    expect(chips()[0]).toBe("Translateafter Implement the export");
-    expect(host.querySelector(".xth-queue-title b")?.textContent).toBe("4");
-    expect(sum("standby")).toBeUndefined();
-    await click(host.querySelector(".xth-chip"));
-    expect(openTask).toHaveBeenLastCalledWith("t1", undefined);
-    await click(host.querySelector(".xth-more"));
-    expect(menu()).toHaveLength(1);
-    await click(menu()[0]);
-    expect(vi.mocked(openTask).mock.lastCall?.[0]).toMatch(/^t[234]$/);
-  });
-
-  it("goes straight to the one thing that waits, and lists several", async () => {
-    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
-    await draw();
-    expect(host.querySelector(".xth-cta")?.textContent).toBe("1 waiting for you");
-    await click(host.querySelector(".xth-cta"));
-    expect(openAgent).toHaveBeenLastCalledWith("m1", "b");
-    agent("c", "needs_you"); task("t2", "Review the diff", "c"); question("c");
-    await draw();
-    await click(host.querySelector(".xth-cta"));
-    expect(menu()).toHaveLength(2);
-    expect(openAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens an Agent's chat from its desk", async () => {
+describe("opening from the loft", () => {
+  it("opens an Agent's chat from its desk and from the sofa; the lead is no button", async () => {
     agent("a"); task("t0", "Implement the export", "a");
     agent("idle", "idle"); task("t1", "Tidy the notes", "idle");
     await draw();
-    await click(seat("dev"));
+    await click(seat("desk1"));
     expect(openAgent).toHaveBeenLastCalledWith("m1", "a");
-    await click(seat("ark"));
+    await click(seat("sofa"));
     expect(openAgent).toHaveBeenLastCalledWith("m1", "idle");
     expect(seat("lead")?.tagName).toBe("DIV");
   });
 });
 
 describe("folding", () => {
-  it("folds to its strip, remembers it, and opens again", async () => {
-    agent("a"); task("t0", "Implement the export", "a"); task("t1", "Translate");
+  it("leaves only the way back, remembers it, and opens again", async () => {
+    agent("a"); task("t0", "Implement the export", "a");
     await draw();
-    expect(fold().getAttribute("aria-expanded")).toBe("true");
-    await click(fold());
+    await click(button("Collapse"));
     expect(localStorage.getItem(COLLAPSED_KEY)).toBe("1");
-    expect(host.querySelector(".xth")?.hasAttribute("data-open")).toBe(false);
-    expect([sum("working"), sum("queue")]).toEqual(["1", "1"]);
-    await act(() => new Promise((done) => setTimeout(done, 450)));
-    expect(stage()).toBeNull();
+    expect([stage(), host.querySelector(".xth-side")?.hasAttribute("data-open"), host.querySelectorAll("button").length]).toEqual([null, false, 1]);
+    expect(scenes.brief).toBe(true);
     act(() => root.unmount());
     root = createRoot(host);
     await draw();
-    expect([stage(), fold().getAttribute("aria-expanded")]).toEqual([null, "false"]);
-    await click(fold());
+    expect(stage()).toBeNull();
+    await click(button("Expand"));
     expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull();
     expect(stage()).not.toBeNull();
   });
 
-  /** The chat beside the theater, with these cards in a box too low to read them in. */
-  const beside = (...cards: string[]) => {
-    const workspace = document.createElement("div");
-    workspace.innerHTML = `<div data-chat-pane><div data-chat-dock><div data-scroll-box>${cards.map((id) => `<div data-card="${id}"></div>`).join("")}</div></div></div>`;
-    vi.spyOn(workspace.querySelector("[data-scroll-box]")!, "scrollHeight", "get").mockReturnValue(270);
-    host.append(workspace);
-    return workspace;
-  };
-  const opened = () => fold().getAttribute("aria-expanded");
-  const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
-
-  it("makes way for a card that has no room under it, and keeps the choice", async () => {
+  it("says on the way back that something waits", async () => {
+    setTheaterCollapsed(true);
+    await draw();
+    expect(button("Expand")?.hasAttribute("data-waiting")).toBe(false);
     agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
     await draw();
-    const workspace = beside("ask-b");
-    await click(host.querySelector(".xth-cta"));
-    await vi.waitFor(() => expect(opened()).toBe("false"));
-    expect([localStorage.getItem(COLLAPSED_KEY), vi.mocked(openAgent).mock.calls.length]).toEqual([null, 0]);
-    await click(fold());
-    expect([opened(), localStorage.getItem(COLLAPSED_KEY)]).toEqual(["true", null]);
-    workspace.remove();
-  });
-
-  it("opens again when that card and every other is dealt with, not before", async () => {
-    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
-    await draw();
-    const workspace = beside("ask-b");
-    await click(host.querySelector(".xth-cta"));
-    await vi.waitFor(() => expect(opened()).toBe("false"));
-    await wait(450);
-    agent("c", "needs_you"); task("t2", "Review the diff", "c"); question("c");
-    interactions.shift();
-    await draw();
-    expect(opened()).toBe("false");
-    interactions.length = 0;
-    await draw();
-    expect([opened(), localStorage.getItem(COLLAPSED_KEY)]).toEqual(["true", null]);
-    workspace.remove();
-  });
-
-  it("stays folded by the user's choice when the card it made way for goes", async () => {
-    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
-    await draw();
-    const workspace = beside("ask-b");
-    await click(host.querySelector(".xth-cta"));
-    await vi.waitFor(() => expect(opened()).toBe("false"));
-    act(() => setTheaterCollapsed(true));
-    interactions.length = 0;
-    await draw();
-    expect(opened()).toBe("false");
-    workspace.remove();
-  });
-
-  it("gives up on a card once something else is clicked, or the chat is left", async () => {
-    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b"); task("t2", "Translate");
-    await draw();
-    const workspace = beside();
-    await click(host.querySelector(".xth-cta"));
-    await click(host.querySelector(".xth-chip"));
-    await wait(900);
-    expect([vi.mocked(openTask).mock.calls.length, vi.mocked(openAgent).mock.calls.length]).toEqual([1, 0]);
-    await click(host.querySelector(".xth-cta"));
-    await draw(MAIN);
-    await wait(900);
-    expect(openAgent).not.toHaveBeenCalled();
-    workspace.remove();
+    expect(button("Expand")?.hasAttribute("data-waiting")).toBe(true);
   });
 
   it("follows another tab's choice", async () => {
     await draw();
     localStorage.setItem(COLLAPSED_KEY, "1");
     await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: COLLAPSED_KEY })));
-    expect(fold().getAttribute("aria-expanded")).toBe("false");
+    expect(stage()).toBeNull();
   });
 
   it("holds the choice when the storage takes none", async () => {
     await draw();
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
-    await click(fold());
-    expect(fold().getAttribute("aria-expanded")).toBe("false");
+    await click(button("Collapse"));
+    expect(stage()).toBeNull();
     vi.mocked(Storage.prototype.setItem).mockRestore();
   });
+});
 
-  it("is a strip with a list of everything where the chat is narrow, without touching the choice", async () => {
-    room = 390;
-    agent("a"); task("t0", "Implement the export", "a"); task("t1", "Translate");
+describe("the pets at home", () => {
+  const pets = () => [...host.querySelectorAll<HTMLElement>(".xth-pet")].map((pet) => pet.dataset.petName).sort();
+
+  it("has the chosen ones in the loft, and none when they are turned off", async () => {
     await draw();
-    expect(stage()).toBeNull();
-    expect([fold().textContent, fold().getAttribute("aria-expanded")]).toEqual(["List", "false"]);
-    expect(fold().getAttribute("aria-label")).toBe("Show the list: Agents, tasks and what waits for you");
-    await click(fold());
-    expect(fold().getAttribute("aria-expanded")).toBe("true");
-    expect(menu()).toHaveLength(2);
-    expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull();
+    expect(pets()).toEqual([...PETS].sort());
+    await act(async () => togglePet("naixi"));
+    expect(pets()).toEqual(["guaiguai", "xiumi", "xueli"]);
+    await act(async () => setXiumiPetShown(false));
+    expect(pets()).toEqual([]);
+    await act(async () => { setXiumiPetShown(true); togglePet("naixi"); });
+  });
+
+  it("answers a stroke with a heart, and goes nowhere", async () => {
+    await draw();
+    const at = location.href;
+    await click(host.querySelector('.xth-pet[data-pet-name="xiumi"] button'));
+    expect(host.querySelector('.xth-pet[data-pet-name="xiumi"] [data-bubble="heart"], .xth-pet[data-pet-name="xiumi"] .xiumi-bubble')).not.toBeNull();
+    expect([location.href, vi.mocked(openAgent).mock.calls.length]).toEqual([at, 0]);
   });
 });

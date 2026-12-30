@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chosenPets, petMood, PETS, setXiumiPetShown, stretchesAfter, togglePet, XIUMI_PET_KEY, XIUMI_PETS_KEY, xiumiPetShown } from "./xiumi-pet";
+import { chosenPets, petMood, PETS, setXiumiPetInHeader, setXiumiPetShown, stretchesAfter, togglePet, XIUMI_PET_HEADER_KEY, XIUMI_PET_KEY, XIUMI_PETS_KEY, xiumiPetInHeader, xiumiPetShown } from "./xiumi-pet";
 
 beforeEach(() => {
   localStorage.clear();
@@ -62,6 +62,41 @@ describe("the choice to show pets", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
     setXiumiPetShown(false);
     expect(xiumiPetShown()).toBe(false);
+  });
+});
+
+describe("the page's header", () => {
+  const told = () => window.dispatchEvent(new StorageEvent("storage", { key: XIUMI_PET_HEADER_KEY }));
+
+  it("has none of them until that is turned on, and stores only that", () => {
+    expect(xiumiPetInHeader()).toBe(false);
+    setXiumiPetInHeader(true);
+    expect([xiumiPetInHeader(), localStorage.getItem(XIUMI_PET_HEADER_KEY)]).toEqual([true, "on"]);
+    setXiumiPetInHeader(false);
+    expect([xiumiPetInHeader(), localStorage.getItem(XIUMI_PET_HEADER_KEY)]).toEqual([false, null]);
+  });
+
+  it.each(["", "off", "1", "true", "ON"])("has none when %o is stored", (text) => {
+    localStorage.setItem(XIUMI_PET_HEADER_KEY, text);
+    expect(xiumiPetInHeader()).toBe(false);
+  });
+
+  it("follows another tab, both ways, and is a choice of its own", () => {
+    localStorage.setItem(XIUMI_PET_HEADER_KEY, "on");
+    told();
+    expect([xiumiPetInHeader(), xiumiPetShown(), localStorage.getItem(XIUMI_PET_KEY)]).toEqual([true, true, null]);
+    localStorage.removeItem(XIUMI_PET_HEADER_KEY);
+    told();
+    expect(xiumiPetInHeader()).toBe(false);
+  });
+
+  it("holds for the page when the browser stores nothing, until another tab says otherwise", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+    setXiumiPetInHeader(true);
+    window.dispatchEvent(new StorageEvent("storage", { key: XIUMI_PET_KEY }));
+    expect(xiumiPetInHeader()).toBe(true);
+    told();
+    expect(xiumiPetInHeader()).toBe(false);
   });
 });
 
