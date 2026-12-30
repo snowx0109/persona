@@ -178,6 +178,24 @@ describe("press and hold to move a conversation", () => {
       pointer("pointerup", 10, 10);
     });
 
+    it("moves a pinned row within Pinned's whole order when tag headings part the rows", () => {
+      const onPinReorder = vi.fn();
+      const pinned = (id: string) => `<div data-direction-drag-item="${id}"><a href="#${id}" data-group-row="${id}">${id}</a></div>`;
+      list.innerHTML = `<div data-arrange-group=" pinned"><div data-pin-order='["a","b","c"]'><div>${pinned("a")}${pinned("c")}</div><div>${pinned("b")}</div></div></div>`;
+      const hold = () => armHold(list, list.querySelector<HTMLElement>('[data-group-row="a"]')!, new PointerEvent("pointerdown", { pointerId: 1, clientX: 10, clientY: 16 }), () => ROWS, drop, undefined, onPinReorder);
+      hold();
+      point('[data-group-row="b"]');
+      pointer("pointermove", 10, 90);
+      pointer("pointerup", 10, 90);
+      expect(onPinReorder).not.toHaveBeenCalled();
+      hold();
+      point('[data-group-row="c"]');
+      pointer("pointermove", 10, 90);
+      pointer("pointerup", 10, 90);
+      expect(onPinReorder).toHaveBeenCalledWith(["b", "c", "a"]);
+      expect(drop).not.toHaveBeenCalled();
+    });
+
     it("reorders pinned rows inside the same group on pointer drag and still drops across groups or cancels cleanly", () => {
       const onPinReorder = vi.fn();
       list.innerHTML = `

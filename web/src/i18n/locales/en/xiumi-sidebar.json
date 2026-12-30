@@ -1,0 +1,5 @@
+{
+  "uncategorized": "Uncategorized",
+  "tags_hint": "Changes save right away. Pinned chats are grouped by tag.",
+  "save_failed": "Couldn't save the tags: {error}"
+}

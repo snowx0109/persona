@@ -1875,6 +1875,8 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
         { conversation_id: "c-plan", machine_id: "hub" },
         { conversation_id: "c-trip", machine_id: "hub" },
       ];
+      // one tag, so Pinned keeps the three under one heading and any of them can take another's place
+      assistantBody.conversations = assistantBody.conversations.map((c) => (["c-more", "c-plan", "c-trip"].includes(c.session_id) ? { ...c, tags: ["trip"] } : c));
       await renderSidebar();
       const item = (id: string) => host.querySelector<HTMLElement>(`[data-direction-drag-item="${id}"]`)!;
       const handle = (id: string) => host.querySelector<HTMLElement>(`[data-direction-drag-handle="${id}"]`)!;

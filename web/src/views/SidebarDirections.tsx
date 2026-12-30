@@ -10,6 +10,7 @@ import { directionCounts, type LeaderCounts } from "../lib/direction-names";
 import { useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree, type Direction, type DirectionFiledSession, type DirectionTree } from "../lib/direction-tree";
 import { hasFoldedCounts } from "../lib/folded-counts";
+import { lazyPage } from "../lib/lazy-page";
 import { useAgentSessions } from "../lib/sessions";
 import {
   DIRECTIONS_FOLD_KEY,
@@ -33,6 +34,8 @@ import {
 
 // Loaded only when a row expands, keeping the cold first screen lean.
 const SidebarDirectionContents = lazy(() => import("./SidebarDirectionContents"));
+// Loaded once a pinned chat has a tag; without its chunk the rows stay the flat list they are while it loads.
+const PinnedTagGroups = lazyPage(() => import("./xiumi-sidebar/PinnedTagGroups").then((m) => m.default, () => (p: { rows: React.ReactNode }) => p.rows));
 
 export { resolveSidebarDirections, sidebarConversations, type SidebarDirectionEntry } from "../lib/direction-conversations";
 
@@ -289,6 +292,9 @@ export function SidebarDirectionsSection({
       </div>
     </div>
   ) : null;
+  const byTag = (rows: React.ReactNode[]) => directions.some((d) => d.conversation?.tags?.length)
+    ? <Suspense fallback={rows}><PinnedTagGroups directions={directions} rows={rows} activeId={activeId} counts={effectiveCounts} Heading={SubHeading} /></Suspense>
+    : rows;
   const activeDrop = canReorder ? drop : null;
   const sectionTally = sectionCounts && hasFoldedCounts(sectionCounts)
     ? <StateTally chats counts={sectionCounts} />
@@ -315,7 +321,7 @@ export function SidebarDirectionsSection({
             }
           } : undefined}
         >
-          {directions.map((d) => {
+          {byTag(directions.map((d) => {
             const rowProps = {
               id: d.id,
               name: nameOf(d),
@@ -404,7 +410,7 @@ export function SidebarDirectionsSection({
                 {renderItem ? renderItem(d, dragHeaderProps) : <SidebarDirectionRow {...rowProps} dragHeaderProps={dragHeaderProps} />}
               </div>
             );
-          })}
+          }))}
         </div>
       </Collapse>
     </div>

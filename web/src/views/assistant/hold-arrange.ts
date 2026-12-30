@@ -186,7 +186,9 @@ export function armHold(
     }
     // Same-section Pinned reorder: keep existing visible IDs in order and persist via onPinReorder.
     if (landed.pinTo && sourcePinId && pinContainer && onPinReorder) {
-      const currentIds = [...pinContainer.children]
+      // Pinned under tag headings (../xiumi-sidebar): the rows beside this one are not all of the order
+      const whole = pinContainer.closest<HTMLElement>("[data-pin-order]")?.dataset.pinOrder;
+      const currentIds = whole ? JSON.parse(whole) as string[] : [...pinContainer.children]
         .map((child) => (child as HTMLElement).dataset?.directionDragItem)
         .filter((item): item is string => Boolean(item));
       const next = reorderIds(currentIds, sourcePinId, landed.pinTo, landed.mark === "after");

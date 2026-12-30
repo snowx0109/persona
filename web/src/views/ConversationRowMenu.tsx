@@ -11,7 +11,7 @@ import type { GroupEditorSource, GroupMenuState, RowGroups } from "./use-sidebar
 import { useCanDeleteConversation } from "../lib/conversation-delete";
 import { CLEAR_MAIN_FEATURE, clearMainContext, useMainClearing } from "../lib/main-clear";
 import { formerMainMenuItems, useFormerMainChats } from "../lib/former-main";
-import { leaderOrderAfterStep, saveLeaderOrder } from "../lib/leader-order-save";
+import { leaderOrderAfterDrop, saveLeaderOrder } from "../lib/leader-order-save";
 import { navigate, routeAt, type Route } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
 import { channelChoice } from "../lib/labs-catalog";
@@ -37,10 +37,12 @@ import {
   type ResolvedSidebarConversationMenuPlacements,
 } from "./sidebar-conversation-menu-placements";
 import type { DeleteConversationDialogDeps } from "./DeleteConversationDialog";
-import { lazyDialog } from "./LazyOverlay";
+import { lazyDialog, lazyOverlay } from "./LazyOverlay";
+import { pinnedPeers } from "./xiumi-sidebar/groups";
 import type { NewMainDialogDeps } from "./assistant/NewMainDialog";
 
 const LazyDeleteConversationDialog = lazy(() => import("./DeleteConversationDialog").then((m) => ({ default: m.DeleteConversationDialog })));
+const EditTagsDialog = lazyOverlay(() => import("./xiumi-sidebar/EditTagsDialog").then((m) => m.EditTagsDialog));
 const LazyNewMainDialog = lazyDialog(() => import("./assistant/NewMainDialog").then((m) => m.NewMainDialog));
 
 export interface MainCapabilities {
@@ -574,7 +576,11 @@ function ConversationRowMenuBody({
     scope: effectiveEpoch,
     onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
   });
-  const hostingDialog = deleting || startingNewMain || assistantMenu.dialogOpen;
+  // The tags that head a pinned chat's group; elsewhere Move to group sets the one that counts.
+  const canTag = useStore((st) => Boolean((leader || pinned) && !main && !builtIn && !hasCustomItems && s.assistant && !st.readOnlySession));
+  const [taggingEpoch, setTaggingEpoch] = useState(0);
+  const tagging = canTag && taggingEpoch === effectiveEpoch;
+  const hostingDialog = deleting || startingNewMain || assistantMenu.dialogOpen || tagging;
   const closedDetachedAnchorRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (anchor.isConnected) {
@@ -606,6 +612,11 @@ function ConversationRowMenuBody({
         menuDeps,
       );
 
+  if (canTag) {
+    const at = baseItems.findIndex((it) => it.key === "rename") + 1;
+    // host-owned: the pinned section's own grouping
+    baseItems.splice(at || baseItems.length, 0, { key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag", keepOpen: true, onSelect: () => setTaggingEpoch(effectiveEpoch) });
+  }
   if (sideChat) {
     const context = assistantContextItems(s, { canCompact: mainCaps.canCompact }, true, menuDeps);
     const { newSegment } = assistantMenu;
@@ -705,6 +716,7 @@ function ConversationRowMenuBody({
     renderNewMainDialog: deps?.renderNewMainDialog,
   };
   if (assistantMenu.dialogOpen) return <>{assistantMenu.dialogs}</>;
+  if (tagging) return <EditTagsDialog s={s} onClose={viewProps.onClose} />;
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <ConversationRowMenuView {...viewProps} />;
 }
@@ -1085,18 +1097,21 @@ function useLeaderOrderItems(
   leaderOrder: readonly string[] | undefined,
   getSave: () => (order: string[]) => Promise<void>,
 ): MenuItem[] {
+  const assistant = useStore((st) => st.assistant);
   if (!leader || main || builtIn || !leaderOrder || leaderOrder.length < 2) return [];
-  const index = leaderOrder.indexOf(s.session_id);
+  // under tag headings, the neighbours are the rows of the same group
+  const peers = pinnedPeers(leaderOrder, s.session_id, (id) => assistant?.conversations?.find((c) => c.session_id === id)?.tags, assistant?.conversation_tag_filters);
+  const index = peers.indexOf(s.session_id);
   if (index < 0) return [];
   const tip = t("conversation-order.drag_pinned_hint");
   const moveBy = (by: -1 | 1) => {
-    const next = leaderOrderAfterStep(leaderOrder, getState().assistant?.leaders, s.session_id, by);
+    const next = leaderOrderAfterDrop(leaderOrder, getState().assistant?.leaders, s.session_id, peers[index + by], by > 0);
     void getSave()(next).catch(() => {});
   };
   return [
     // host-owned keyboard and touch fallback for pinned direction reordering
     { key: "leader-move-up", label: t("conversation-order.menu_move_up"), icon: "up", tip, disabled: index === 0, onSelect: () => moveBy(-1) },
     // host-owned keyboard and touch fallback for pinned direction reordering
-    { key: "leader-move-down", label: t("conversation-order.menu_move_down"), icon: "arrowDown", tip, disabled: index === leaderOrder.length - 1, onSelect: () => moveBy(1) },
+    { key: "leader-move-down", label: t("conversation-order.menu_move_down"), icon: "arrowDown", tip, disabled: index === peers.length - 1, onSelect: () => moveBy(1) },
   ];
 }
