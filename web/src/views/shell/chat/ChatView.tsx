@@ -301,7 +301,6 @@ import type { ReviewDraftInput } from "../../../sharing/ReviewShareDialog";
 import { AssistantUpdateSlot } from "../../chat/AssistantUpdateSlot";
 import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "../../chat/SwarmBoardSlot";
 import { ConversationFrame } from "./ConversationFrame";
-import { XiumiTheaterSlot } from "../../xiumi-theater/XiumiTheaterSlot";
 const BackgroundFoldGroup = lazy(() => import("../../chat/BackgroundFoldGroup").then((m) => ({ default: m.BackgroundFoldGroup })));
 import { PinnedAnchorSlot } from "../../chat/PinnedAnchorSlot";
 import type { ReturnPosition } from "../../chat/PinnedAnchorBar";
@@ -6896,7 +6895,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       </div>
       </div>
       <div data-chat-stage-side className="flex min-h-0 shrink-0 empty:hidden" />
-      {persistentStatus && <Suspense fallback={null}><XiumiTheaterSlot mid={mid} sid={sid} asks={actionBarAsks} directionName={directionName} /></Suspense>}
       <div data-chat-stage-cover className="absolute inset-0 z-20 empty:hidden" />
       </div>
       </ViewLayer>
