@@ -1,0 +1,77 @@
+{
+  "width": 1344,
+  "height": 594,
+  "base": "loft-empty.webp",
+  "stations": {
+    "core": {
+      "x": 80,
+      "y": 268,
+      "w": 185,
+      "h": 247,
+      "leftPct": 5.9524,
+      "topPct": 45.1178,
+      "widthPct": 13.7649,
+      "heightPct": 41.5825,
+      "sprites": {
+        "working": "sprite-core-working.webp",
+        "waiting": "sprite-core-waiting.webp"
+      }
+    },
+    "dev": {
+      "x": 410,
+      "y": 288,
+      "w": 158,
+      "h": 237,
+      "leftPct": 30.506,
+      "topPct": 48.4848,
+      "widthPct": 11.756,
+      "heightPct": 39.899,
+      "sprites": {
+        "working": "sprite-dev-working.webp",
+        "waiting": "sprite-dev-waiting.webp"
+      }
+    },
+    "lead": {
+      "x": 705,
+      "y": 160,
+      "w": 170,
+      "h": 198,
+      "leftPct": 52.4554,
+      "topPct": 26.936,
+      "widthPct": 12.6488,
+      "heightPct": 33.3333,
+      "sprites": {
+        "dispatch": "sprite-lead-dispatch.webp",
+        "calm": "sprite-lead-calm.webp"
+      }
+    },
+    "astra": {
+      "x": 932,
+      "y": 280,
+      "w": 168,
+      "h": 245,
+      "leftPct": 69.3452,
+      "topPct": 47.138,
+      "widthPct": 12.5,
+      "heightPct": 41.2458,
+      "sprites": {
+        "waiting": "sprite-astra-waiting.webp",
+        "working": "sprite-astra-working.webp"
+      }
+    },
+    "ark": {
+      "x": 1145,
+      "y": 310,
+      "w": 170,
+      "h": 265,
+      "leftPct": 85.1935,
+      "topPct": 52.1886,
+      "widthPct": 12.6488,
+      "heightPct": 44.6128,
+      "sprites": {
+        "rest": "sprite-ark-rest.webp",
+        "ready": "sprite-ark-ready.webp"
+      }
+    }
+  }
+}
