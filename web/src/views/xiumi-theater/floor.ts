@@ -58,6 +58,25 @@ export function spot(s: number): Spot {
   return { x: mix(a.x, b.x), y: mix(a.y, b.y), free: mix(a.free, b.free) };
 }
 
+/** Where a pet is on the way through the house: `s` its middle, `off` how far down the picture from the way itself. */
+export interface Stand { s: number; off: number }
+
+const within = (off: number, { free }: Spot) => clamp(off, -free, free);
+
+/** The place of a stand in the picture, never further from the way than the floor is free there. */
+export function foot({ s, off }: Stand): { x: number; y: number } {
+  const on = spot(s);
+  return { x: on.x, y: on.y + within(off, on) };
+}
+
+/** How far from the way a pet stands at `to` during a duet around `meet`: on the way there as near to the height of the
+ *  meeting as its own floor lets it, there as it came, and on the way back on the way itself. */
+export function duetOff(from: Stand, to: number, meet: number): number {
+  const on = spot(to);
+  const nearer = Math.abs(to - meet) - Math.abs(from.s - meet);
+  return nearer < 0 ? within(spot(meet).y - on.y, on) : nearer > 0 ? 0 : within(from.off, on);
+}
+
 /** Which way on the screen a pet goes that goes on along the way at `s`: the way turns back on itself. */
 export function along(s: number): Face {
   for (let i = stretch(s); i < WAY.length - 1; i++) {

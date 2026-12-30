@@ -85,8 +85,21 @@ function Theater({ mid, sid, asks, directionName }: TheaterProps) {
   const empty = menu !== null && !items.length;
   useEffect(() => { if (empty) setMenu(null); }, [empty]);
 
+  // What opened the details may be gone by the time they close: the window has another width, or the number is 0 now. The
+  // dialog then leaves the focus on nothing, and it goes to what opens them now.
+  const shown = useRef(false);
+  useEffect(() => {
+    if (shown.current && !details) {
+      const active = document.activeElement;
+      const lost = !active || active === document.body || active.closest('[role="dialog"]')?.querySelector(".xth-details");
+      const next = [strip, box.current].map((el) => el?.querySelector<HTMLElement>("[data-details]")).find(Boolean);
+      if (lost) next?.focus({ preventScroll: true });
+    }
+    shown.current = details;
+  }, [details, strip]);
+
   const line = (
-    <Summary working={workers.filter((agent) => agent.state === "working").length} waiting={decisions.length} queued={queue.length}
+    <Summary more={room === "strip"} working={workers.filter((agent) => agent.state === "working").length} waiting={decisions.length} queued={queue.length}
       menu={decisions.length > 1 ? menu !== null : undefined} onDetails={() => setDetails(true)} onDecide={decide} />
   );
   const go = leaving(({ mid, sid }: { mid: string; sid: string }) => openAgent(mid, sid));
@@ -97,14 +110,14 @@ function Theater({ mid, sid, asks, directionName }: TheaterProps) {
         <div className="xth-column">
           <Stage lead={lead} desks={desks} standby={standby[0]} still={still} paused={details} now={now} onOpen={go} />
           <div className="xth-tools">
-            <button type="button" aria-label={t("xiumi-theater.enlarge")} title={t("xiumi-theater.enlarge")} aria-haspopup="dialog" onClick={() => setDetails(true)}><Icon name="maximize-2" size={14} /></button>
+            <button type="button" aria-label={t("xiumi-theater.enlarge")} title={t("xiumi-theater.enlarge")} data-details aria-haspopup="dialog" onClick={() => setDetails(true)}><Icon name="maximize-2" size={14} /></button>
             <button type="button" aria-label={t("xiumi-theater.collapse")} title={t("xiumi-theater.collapse")} onClick={() => setTheaterCollapsed(true)}><Icon name="chevron-right" size={15} /></button>
           </div>
           {line}
         </div>
       )}
       {room === "beside" && collapsed && (
-        <button type="button" className="xth-reopen" aria-label={t("xiumi-theater.expand")} title={t("xiumi-theater.expand")}
+        <button type="button" className="xth-reopen" data-details aria-label={t("xiumi-theater.expand")} title={t("xiumi-theater.expand")}
           data-waiting={decisions.length > 0 || undefined} onClick={() => setTheaterCollapsed(false)}><Icon name="panel-right" size={15} /></button>
       )}
       {strip && createPortal(<div className="xth xth-strip" data-testid="xiumi-theater-strip">{line}</div>, strip)}

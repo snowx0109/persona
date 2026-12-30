@@ -10,8 +10,10 @@ const CHAT = 960;
 
 export const roomFor = (chat: number, windowWidth: number): Room => (windowWidth >= WINDOW && chat >= CHAT ? "beside" : "strip");
 
-/** The room beside the conversation `box` stands in; undefined until it is measured. The theater's own column is in what
- *  is measured, so taking it or giving it back never changes the answer. */
+/** The room beside the conversation `box` stands in; undefined until it is measured. Neither place the theater can take
+ *  may change the answer, or it would go back and forth between them: its column is in the width that is measured, and
+ *  what a call puts beside the chat counts by being there, not by its width. That follows the chat's height, which the
+ *  strip takes some of. */
 export function useRoom(box: RefObject<HTMLElement | null>): Room | undefined {
   const [room, setRoom] = useState<Room>();
   useLayoutEffect(() => {
@@ -20,14 +22,17 @@ export function useRoom(box: RefObject<HTMLElement | null>): Room | undefined {
     const side = chat.querySelector<HTMLElement>(":scope > [data-chat-stage-side]"); // a call's own column (ChatView)
     // a chat that is hidden has no width: it keeps what it had
     const measure = () => {
-      if (chat.clientWidth) setRoom(roomFor(chat.clientWidth - (side?.offsetWidth ?? 0), window.innerWidth));
+      if (chat.clientWidth) setRoom(side?.childElementCount ? "strip" : roomFor(chat.clientWidth, window.innerWidth));
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    for (const el of [chat, side]) if (el) observer?.observe(el);
+    observer?.observe(chat);
+    const calls = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(measure);
+    if (side) calls?.observe(side, { childList: true });
     window.addEventListener("resize", measure);
     return () => {
       observer?.disconnect();
+      calls?.disconnect();
       window.removeEventListener("resize", measure);
     };
   }, [box]);

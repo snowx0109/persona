@@ -98,6 +98,25 @@ describe("the page's header", () => {
     told();
     expect(xiumiPetInHeader()).toBe(false);
   });
+
+  it.each(["setItem", "removeItem"] as const)("can be turned off and on over what is stored when %s fails", (broken) => {
+    const stored = broken === "removeItem" ? "on" : null;
+    if (stored) localStorage.setItem(XIUMI_PET_HEADER_KEY, stored);
+    vi.spyOn(Storage.prototype, broken).mockImplementation(() => { throw new Error("denied"); });
+    for (const shown of [false, true, false]) {
+      setXiumiPetInHeader(shown);
+      expect(xiumiPetInHeader()).toBe(shown);
+    }
+  });
+
+  it("holds the choice for the page when the storage cannot be read either", () => {
+    for (const broken of ["getItem", "setItem", "removeItem"] as const) vi.spyOn(Storage.prototype, broken).mockImplementation(() => { throw new Error("denied"); });
+    expect(xiumiPetInHeader()).toBe(false);
+    setXiumiPetInHeader(true);
+    expect(xiumiPetInHeader()).toBe(true);
+    setXiumiPetInHeader(false);
+    expect(xiumiPetInHeader()).toBe(false);
+  });
 });
 
 describe("the choice of pets", () => {

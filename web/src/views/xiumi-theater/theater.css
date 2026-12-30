@@ -66,8 +66,8 @@
 .xth-prop { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; user-select: none; }
 .xth-pet, .xth-toy { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 0; }
 .xth-pet { animation: xiumi-appear .3s ease-out; }
-.xth-pet > button { position: absolute; bottom: -2px; left: -26px; width: 52px; pointer-events: auto; }
-.xth-pet > button::before { content: ""; position: absolute; inset: auto 14% 0; height: 7px; border-radius: 50%; background: oklch(.25 .04 50 / .28); filter: blur(2px); }
+.xth-body { position: absolute; bottom: -2px; left: -26px; width: 52px; cursor: pointer; pointer-events: auto; }
+.xth-body::before { content: ""; position: absolute; inset: auto 14% 0; height: 7px; border-radius: 50%; background: oklch(.25 .04 50 / .28); filter: blur(2px); }
 .xth-toy { transition: transform 1.1s cubic-bezier(.2, .6, .35, 1); }
 .xth-toy .xiumi-ball { bottom: -1px; }
 .xth-over { z-index: 999; transition: none; }
@@ -89,12 +89,13 @@
 .xth-line > i { flex: none; width: .375rem; height: .375rem; margin-right: .375rem; border-radius: 50%; background: var(--line-strong); }
 .xth-line[data-busy] > i { background: var(--xth-live); }
 .xth-line > button { display: inline-flex; align-items: center; transition: color .15s; }
-.xth-line > button + button::before { content: "·"; margin-inline: .375rem; color: var(--ink-3); }
+.xth-line > [data-sum] + [data-sum]::before { content: "·"; margin-inline: .375rem; color: var(--ink-3); }
 .xth-line > button:hover { color: var(--ink); }
 .xth-line > [data-sum="waiting"] { color: var(--xth-gold); font-weight: 550; }
 .xth-line > [data-sum="waiting"]:hover { color: var(--xth-gold); text-decoration: underline; text-underline-offset: 3px; }
 .xth-strip .xth-line { margin: 0; padding-inline: 1rem; }
 .xth-strip .xth-line > button { padding-block: .375rem; }
+.xth-strip .xth-line > .xth-more { align-self: stretch; margin-left: .25rem; padding-inline: .375rem; }
 
 /* The details: the house at its full size and everybody in it by name. */
 .xth-details { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: .75rem 1.5rem; padding-top: .5rem; }

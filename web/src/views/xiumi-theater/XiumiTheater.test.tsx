@@ -11,6 +11,7 @@ import { refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
 import { PETS, setXiumiPetShown, togglePet } from "../../lib/xiumi-pet";
+import { focusables } from "../../ui/overlay";
 import { AssistantActionBar } from "../assistant/Tasks";
 import { COLLAPSED_KEY, setTheaterCollapsed } from "./collapsed";
 import { XiumiTheater } from "./XiumiTheater";
@@ -309,6 +310,84 @@ describe("the chat around it", () => {
   });
 });
 
+describe("the way to the details", () => {
+  const enter = () => page.querySelector<HTMLButtonElement>('[data-testid="xiumi-theater-strip"] button[aria-label="Enlarge"]');
+
+  it.each([["nothing", 0, 0, 0], ["only what waits", 0, 1, 0], ["several that wait", 0, 2, 0], ["work", 1, 0, 0], ["tasks to dispatch", 0, 0, 1], ["everything", 1, 1, 1]])(
+    "is on the line over a narrow chat with %s", async (_, working, waiting, queued) => {
+      room = 390;
+      for (let i = 0; i < working; i++) { agent(`w${i}`); task(`tw${i}`, `Implement ${i}`, `w${i}`); }
+      for (let i = 0; i < waiting; i++) { agent(`a${i}`, "needs_you"); task(`ta${i}`, `Test ${i}`, `a${i}`); question(`a${i}`); }
+      for (let i = 0; i < queued; i++) task(`q${i}`, `Task ${i}`);
+      await draw();
+      expect([count("working") ?? "0", count("waiting") ?? "0", count("queue") ?? "0"]).toEqual([working, waiting, queued].map(String));
+      await click(enter());
+      expect(details()).not.toBeNull();
+      expect([menu().length, vi.mocked(openAgent).mock.calls.length]).toEqual([0, 0]);
+    });
+
+  it("is not there twice where the loft has its own", async () => {
+    await draw();
+    expect(host.querySelectorAll('button[aria-label="Enlarge"]')).toHaveLength(1);
+  });
+
+  /** jsdom lays nothing out, and Tab goes only to what is drawn. */
+  const drawnAll = () => vi.spyOn(Element.prototype, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+  const tab = (shiftKey: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    act(() => { document.activeElement!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+
+  it("keeps Tab inside when the details have no control but their own close", async () => {
+    await draw();
+    await click(button("Enlarge"));
+    drawnAll();
+    const dialog = details()!.closest<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.querySelectorAll(".xth-pet")).toHaveLength(4);
+    const close = dialog.querySelector("button")!;
+    expect(focusables(dialog)).toEqual([close]);
+    close.focus();
+    for (const back of [false, true]) expect([tab(back), document.activeElement]).toEqual([true, close]);
+  });
+
+  const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  const resize = (to: number) => act(async () => { room = to; window.dispatchEvent(new Event("resize")); });
+
+  it("gives the focus back to what opened them", async () => {
+    await draw();
+    button("Enlarge")!.focus();
+    await click(button("Enlarge"));
+    await escape();
+    expect(document.activeElement).toBe(button("Enlarge"));
+  });
+
+  it("gives it to what opens them now when the window has another width by then", async () => {
+    await draw();
+    button("Enlarge")!.focus();
+    await click(button("Enlarge"));
+    await resize(390);
+    await escape();
+    expect(enter()).not.toBeNull();
+    expect(document.activeElement).toBe(enter());
+    await click(enter());
+    await resize(1280);
+    await escape();
+    expect(document.activeElement).toBe(button("Enlarge"));
+  });
+
+  it("leaves it where something else took it", async () => {
+    await draw();
+    button("Enlarge")!.focus();
+    await click(button("Enlarge"));
+    await resize(390);
+    const field = page.appendChild(document.createElement("input"));
+    field.focus();
+    await escape();
+    expect(document.activeElement).toBe(field);
+  });
+});
+
 describe("what waits for the user", () => {
   it("goes straight to the one thing that waits, and lists several", async () => {
     agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
@@ -475,7 +554,7 @@ describe("the pets at home", () => {
   it("answers a stroke with a heart, and goes nowhere", async () => {
     await draw();
     const at = location.href;
-    await click(host.querySelector('.xth-pet[data-pet-name="xiumi"] button'));
+    await click(host.querySelector('.xth-pet[data-pet-name="xiumi"] [role="img"]'));
     expect(host.querySelector('.xth-pet[data-pet-name="xiumi"] [data-bubble="heart"], .xth-pet[data-pet-name="xiumi"] .xiumi-bubble')).not.toBeNull();
     expect([location.href, vi.mocked(openAgent).mock.calls.length]).toEqual([at, 0]);
   });

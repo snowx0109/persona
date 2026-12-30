@@ -16,7 +16,7 @@ import { useLate, usePetMood } from "../xiumi/use-pet-mood";
 import { usePetPlay, type Scene } from "../xiumi/use-pet-play";
 import { usePageHidden } from "../xiumi/XiumiPet";
 import "../xiumi/xiumi-pet.css";
-import { along, bends, crossing, HOUSE, LAYER, PROPS, rooms, spot } from "./floor";
+import { along, bends, crossing, duetOff, foot, HOUSE, LAYER, PROPS, rooms, spot, type Stand } from "./floor";
 import { change, firstRoster, settle, type Roster } from "./roster";
 
 const LATE_MS = 240; // each pet notices what the main chat does that much after the one before it
@@ -34,15 +34,9 @@ const depth = (y: number) => Math.round(y * 10);
 const size = (y: number) => 0.9 + 0.1 * Math.min(1, Math.max(0, (y - 40) / 48));
 const place = ({ x, y }: { x: number; y: number }) => `translate(${((x / 100) * LAYER.width).toFixed(1)}px, ${((y / 100) * LAYER.height).toFixed(1)}px)`;
 
-/** Where a pet is on the way through the house: `s` its middle, `off` how far down the picture from the way itself. */
-interface Stand { s: number; off: number }
-const put = ({ s, off }: Stand) => {
-  const { x, y } = spot(s);
-  return { x, y: y + off };
-};
-
-/** Puts a pet, its ball and its bubble at their places for each of its scenes. `line`: the height two pets meet at. */
-function usePlaces(scene: Scene, line: number | undefined) {
+/** Puts a pet, its ball and its bubble at their places for each of its scenes. `meet`: where on the way the two of a duet
+ *  come together. `quiet`: it is put there at once, and what still moves it ends. */
+function usePlaces(scene: Scene, meet: number | undefined, quiet: boolean) {
   const [body, turn, ball, bubble] = [useRef<HTMLSpanElement>(null), useRef<HTMLSpanElement>(null), useRef<HTMLSpanElement>(null), useRef<HTMLSpanElement>(null)];
   const [first] = useState((): Stand => ({ s: scene.x + HALF, off: between(Math.random, -1, 1) * spot(scene.x + HALF).free }));
   const way = useRef({ from: first, to: first, since: 0, ms: 0 });
@@ -54,13 +48,13 @@ function usePlaces(scene: Scene, line: number | undefined) {
   useLayoutEffect(() => {
     const from = at();
     const s = scene.x + HALF;
-    const { y, free } = spot(s);
+    const { free } = spot(s);
     const walks = scene.move > 0 && scene.pose === "walk";
     const wanders = walks && !scene.ball && Math.abs(s - from.s) > NEAR;
-    const off = line !== undefined ? line - y : wanders ? between(Math.random, -free, free) : Math.max(-free, Math.min(free, way.current.to.off));
+    const off = meet !== undefined ? duetOff(from, s, meet) : wanders ? between(Math.random, -free, free) : Math.max(-free, Math.min(free, way.current.to.off));
     const to = { s, off };
-    const [start, end] = [put(from), put(to)];
-    const ms = scene.move || (Math.abs(end.y - start.y) > STEP ? SHIFT_MS : 0);
+    const [start, end] = [foot(from), foot(to)];
+    const ms = quiet ? 0 : (s !== from.s && scene.move) || (Math.abs(end.y - start.y) > STEP ? SHIFT_MS : 0);
     way.current = { from, to, since: performance.now(), ms };
     if (turn.current) {
       const across = end.x - start.x;
@@ -68,11 +62,11 @@ function usePlaces(scene: Scene, line: number | undefined) {
       turn.current.dataset.face = walks && Math.abs(across) > STEP ? (across < 0 ? "left" : "right") : scene.face === "right" ? forth : other(forth);
     }
     if (ball.current && scene.ball) {
-      const lies = put({ s: scene.ball.x + BALL / 2, off });
+      const lies = foot({ s: scene.ball.x + BALL / 2, off });
       ball.current.style.transform = place(lies);
       ball.current.style.zIndex = String(depth(lies.y) + 1);
     }
-    if (bubble.current && scene.bubble) bubble.current.style.transform = place(put({ s: scene.bubble.x, off }));
+    if (bubble.current && scene.bubble) bubble.current.style.transform = place(foot({ s: scene.bubble.x, off }));
     const el = body.current;
     if (!el) return;
     const [z0, z1] = [depth(start.y), depth(end.y)];
@@ -81,14 +75,14 @@ function usePlaces(scene: Scene, line: number | undefined) {
     if (!ms || typeof el.animate !== "function") return;
     const walk = { duration: ms, easing: walks ? "linear" : "ease-out" };
     const moves = [el.animate(bends(from.s, s).map((bend) => {
-      const on = put({ s: bend.s, off: from.off + (off - from.off) * bend.at });
+      const on = foot({ s: bend.s, off: from.off + (off - from.off) * bend.at });
       return { offset: bend.at, transform: `${place(on)} scale(${size(on.y).toFixed(3)})` };
     }), walk)];
     // its place among what stands on the floor changes on the way only where it passes some of that
     if (PROPS.some(({ foot }) => (depth(foot) - z0) * (depth(foot) - z1) < 0)) moves.push(el.animate([{ zIndex: z0 }, { zIndex: z1 }], walk));
     return () => moves.forEach((move) => move.cancel());
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the line of a duet is for its own scenes, which come after it
-  }, [scene, at]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the place of a duet is for its own scenes, which come after it
+  }, [scene, at, quiet]);
   return { body, turn, ball, bubble, at };
 }
 
@@ -97,7 +91,7 @@ interface PetProps {
   nth: number;
   range: PetRange;
   part: Part | undefined;
-  line: number | undefined;
+  meet: number | undefined;
   onRest: (nth: number, at: Rest | undefined) => void;
   mood: PetMood;
   still: boolean;
@@ -105,12 +99,12 @@ interface PetProps {
   now: Clock;
 }
 
-const Pet = memo(function Pet({ pet, nth, range, part, line, onRest, mood: main, still, hidden, now }: PetProps) {
+const Pet = memo(function Pet({ pet, nth, range, part, meet, onRest, mood: main, still, hidden, now }: PetProps) {
   const kind = PET_KIND[pet];
   const mood = useLate(main, hidden ? 0 : nth * LATE_MS);
   const [caress, setCaress] = useState<{ part?: Part }>();
   const scene = usePetPlay({ kind, nth, mood, range, whole: HOUSE, part: part ?? caress?.part, onRest, still, hidden, now, stroll: crossing });
-  const { body, turn, ball, bubble, at } = usePlaces(scene, part && line);
+  const { body, turn, ball, bubble, at } = usePlaces(scene, part && meet, still || hidden);
   useLayoutEffect(() => {
     if (!caress) return;
     const timer = window.setTimeout(() => setCaress(undefined), CARESS_MS);
@@ -125,9 +119,10 @@ const Pet = memo(function Pet({ pet, nth, range, part, line, onRest, mood: main,
   return (
     <>
       <span ref={body} className="xth-pet" data-pet-name={pet} style={{ "--pet-phase": `${nth * -370}ms` } as CSSProperties}>
-        <button type="button" tabIndex={-1} aria-label={name} title={name} onClick={stroke}>
+        {/* a picture one can stroke, and no button: a dialog keeps the keyboard among all the buttons in it */}
+        <span role="img" className="xth-body" aria-label={name} title={name} onClick={stroke}>
           <span ref={turn} className="xiumi-turn"><PetFigure pet={pet} pose={scene.pose} still={still} /></span>
-        </button>
+        </span>
         {caress && <PetBubble bubble={{ x: 0, kind: "heart" }} />}
       </span>
       {scene.ball && <span ref={ball} className="xth-toy"><PetBall ball={{ x: -BALL / 2, spin: scene.ball.spin }} kind={kind} /></span>}
@@ -171,10 +166,10 @@ function useRoster(chosen: readonly PetId[], open: boolean, now: Clock) {
   return { roster, ranges, parts, rest };
 }
 
-/** The heights two neighbours meet at, for a duet under way. */
+/** Where on the way two neighbours meet, for a duet under way. */
 function meeting(parts: readonly (Part | undefined)[] | undefined, ranges: readonly PetRange[]): number | undefined {
   const left = parts?.findIndex(Boolean) ?? -1;
-  return left < 0 || !ranges[left + 1] ? undefined : spot((ranges[left].right + ranges[left + 1].left) / 2).y;
+  return left < 0 || !ranges[left + 1] ? undefined : (ranges[left].right + ranges[left + 1].left) / 2;
 }
 
 function Household({ chosen, paused, now }: { chosen: readonly PetId[]; paused: boolean; now: Clock }) {
@@ -182,11 +177,11 @@ function Household({ chosen, paused, now }: { chosen: readonly PetId[]; paused: 
   const { mood } = usePetMood(hidden);
   const still = useMedia(REDUCE);
   const { roster, ranges, parts, rest } = useRoster(chosen, mood === "play" && !still && !hidden, now);
-  const line = meeting(parts, ranges);
+  const meet = meeting(parts, ranges);
   // drawn in one order whoever lives where, so that none is taken out of the page and loses what it was doing
   return chosen.map((pet) => {
     const nth = roster.order.indexOf(pet);
-    return <Pet key={pet} pet={pet} nth={nth} range={ranges[nth]} part={parts?.[nth]} line={line} onRest={rest} mood={mood} still={still} hidden={hidden} now={now} />;
+    return <Pet key={pet} pet={pet} nth={nth} range={ranges[nth]} part={parts?.[nth]} meet={meet} onRest={rest} mood={mood} still={still} hidden={hidden} now={now} />;
   });
 }
 

@@ -19,7 +19,7 @@ const OFF = "off";
 const ON = "on";
 
 let fallback = true;
-let fallbackHeader = false;
+let unsavedHeader: boolean | undefined; // the choice of a browser that did not store it, over what it has stored
 let unsaved: string | null | undefined; // the list of a browser that stores nothing
 let read: { text: string | null; pets: readonly PetId[] } = { text: null, pets: PETS };
 const listeners = new Set<() => void>();
@@ -51,20 +51,21 @@ export function setXiumiPetShown(shown: boolean) {
 }
 
 export function xiumiPetInHeader(): boolean {
+  if (unsavedHeader !== undefined) return unsavedHeader;
   try {
-    return localStorage.getItem(XIUMI_PET_HEADER_KEY) === ON || fallbackHeader;
+    return localStorage.getItem(XIUMI_PET_HEADER_KEY) === ON;
   } catch {
-    return fallbackHeader;
+    return false;
   }
 }
 
 export function setXiumiPetInHeader(shown: boolean) {
-  fallbackHeader = false;
+  unsavedHeader = undefined;
   try {
     if (shown) localStorage.setItem(XIUMI_PET_HEADER_KEY, ON);
     else localStorage.removeItem(XIUMI_PET_HEADER_KEY);
   } catch {
-    fallbackHeader = shown; // until the page is reloaded
+    unsavedHeader = shown; // until the page is reloaded
   }
   notify();
 }
@@ -118,7 +119,7 @@ if (typeof window !== "undefined") {
     // another tab's choice is in the storage
     if (e.key === null || e.key === XIUMI_PET_KEY) fallback = true;
     if (e.key === null || e.key === XIUMI_PETS_KEY) unsaved = undefined;
-    if (e.key === null || e.key === XIUMI_PET_HEADER_KEY) fallbackHeader = false;
+    if (e.key === null || e.key === XIUMI_PET_HEADER_KEY) unsavedHeader = undefined;
     notify();
   });
 }
