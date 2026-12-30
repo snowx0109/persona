@@ -8,11 +8,18 @@ import { askConfirm } from "../../ui/confirm";
 import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { createWorkflow, deleteWorkflow, editProject, editWorkflow, projectsError, titleOfProject } from "./api";
 import { useView } from "./view";
-import { stageName, stageOf, useWorkflows, workflowAbout, workflowError, workflowName, type OfferedWorkflow, type WorkflowList } from "./workflow";
+import { MAX_NAME, stageName, stageOf, useWorkflows, workflowAbout, workflowError, workflowName, type OfferedWorkflow, type WorkflowList } from "./workflow";
 import { draftOf, WorkflowEditor, type Draft } from "./WorkflowEditor";
 import { missingRoles } from "./WorkflowPanel";
 import "./delivery.css";
 import "./workflow.css";
+
+/** The name of a copy, cut where the hub would refuse it as too long. */
+function copyName(name: string): string {
+  const full = (kept: string) => t("xiumi-projects.wf_copy_name", { name: kept });
+  const over = [...full(name)].length - MAX_NAME;
+  return over > 0 ? full([...name].slice(0, -over).join("")) : full(name);
+}
 
 /** A new workflow begins as the usual pair, so it can be saved as it is. */
 function blank(list: WorkflowList): Draft {
@@ -71,7 +78,7 @@ export function WorkflowsDrawer({ manager, project, onClose }: { manager?: strin
         <div className="xp-actions">
           {home && <Button size="sm" onClick={() => choose(home.default_workflow_id === w.id ? "" : w.id)}>{t(home.default_workflow_id === w.id ? "xiumi-projects.wf_unset_default" : "xiumi-projects.wf_set_default")}</Button>}
           {!w.builtin && <Button size="sm" icon="trash" onClick={() => void remove(w)}>{t("xiumi-projects.wf_delete")}</Button>}
-          <Button size="sm" icon="copy" onClick={() => setEditing({ draft: { ...draftOf(w), name: t("xiumi-projects.wf_copy_name", { name: workflowName(w) }) } })}>{t("xiumi-projects.wf_copy")}</Button>
+          <Button size="sm" icon="copy" onClick={() => setEditing({ draft: { ...draftOf(w), name: copyName(workflowName(w)) } })}>{t("xiumi-projects.wf_copy")}</Button>
           {!w.builtin && <Button size="sm" icon="write" onClick={() => setEditing({ id: w.id, draft: draftOf(w) })}>{t("xiumi-projects.edit")}</Button>}
         </div>
       )}

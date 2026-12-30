@@ -51,6 +51,8 @@ function CriterionRow({ line }: { line: Criterion }) {
 export function DeliveryOverview({ overview: { task, description, criteria, blocks } }: { overview: Overview }) {
   const met = criteria.filter((c) => c.state === "met").length;
   const counted = criteria.filter((c) => c.state !== "dropped").length;
+  // A task from an older hub has no such times, and ago() has no words for that.
+  const [created, updated] = [ago(task.created_at), ago(task.updated_at)];
   const pulls = [task.pr_status, ...(task.other_prs ?? [])].filter((pr): pr is PullRequest => Boolean(pr?.url));
   if (!pulls.length && task.pr_url) pulls.push({ url: task.pr_url });
   const delivery = DELIVERIES.find((d) => d === task.delivery?.state);
@@ -93,9 +95,7 @@ export function DeliveryOverview({ overview: { task, description, criteria, bloc
           <ul className="xd-plain">{blocks.map((b) => <li key={b.id}>{b.title}</li>)}</ul>
         </section>
       )}
-      <p className="xp-muted">
-        {t("xiumi-projects.delivery_dates", { created: ago(task.created_at), updated: ago(task.updated_at) })}
-      </p>
+      {created && updated && <p className="xp-muted">{t("xiumi-projects.delivery_dates", { created, updated })}</p>}
     </div>
   );
 }

@@ -24,6 +24,11 @@ export function WorkflowStart({ id, project, list, hasAgent, onStart, onClose }:
   const [machine, setMachine] = useState(repo?.machine_id ?? "");
   const [path, setPath] = useState(repo?.path ?? "");
   const [busy, setBusy] = useState(false);
+  // A folder is one computer's: another computer gets the project's own there, or none.
+  const moveTo = (id: string) => {
+    setMachine(id);
+    setPath(home?.repos.find((r) => r.machine_id === id)?.path ?? "");
+  };
   const workflow = list.workflows.find((w) => w.id === chosen) ?? list.workflows[0];
   if (!workflow) return null;
   const stuck = workflow.stages.some((s) => !s.runs_as);
@@ -67,7 +72,7 @@ export function WorkflowStart({ id, project, list, hasAgent, onStart, onClose }:
         <div className="xp-inline">
           <Field label={t("xiumi-projects.machine")}>
             {(field, className) => (
-              <select id={field} className={className} value={machine} onChange={(e) => setMachine(e.target.value)}>
+              <select id={field} className={className} value={machine} onChange={(e) => moveTo(e.target.value)}>
                 <option value="">{t("xiumi-projects.wf_no_agent_yet")}</option>
                 {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>

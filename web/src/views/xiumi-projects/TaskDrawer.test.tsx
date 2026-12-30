@@ -159,6 +159,15 @@ describe("the overview", () => {
     expect(writes(hub)).toEqual([]);
   });
 
+  it.each([undefined, "0001-01-01T00:00:00Z"])("leaves its dates out when they are %s", async (at) => {
+    const line = t("xiumi-projects.delivery_dates", { created: "", updated: "" }).slice(0, 4);
+    await open({ tasks: [task("a", { created_at: at, updated_at: at })] });
+    expect(words()).not.toContain(line);
+    await act(async () => root.render(null));
+    clearTaskCache();
+    await open({ tasks: [task("a", { created_at: "2026-03-01T00:00:00Z", updated_at: "2026-03-02T00:00:00Z" })] });
+    expect(words()).toContain(line);
+  });
   it("keeps what is on screen when reading it again fails", async () => {
     const hub = await open({ deliveries: { a: { overview: { description: "Make it work" } } } });
     hub.refuse = (a) => (a.path.endsWith("/delivery") ? { status: 503, body: { error: "away", code: "assistant_offline" } } : undefined);

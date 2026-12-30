@@ -13,7 +13,7 @@ import { kindLabel, stageName, workflowError, workflowName, type Read, type RunS
 import { WorkflowStart } from "./WorkflowStart";
 import "./workflow.css";
 
-const ICON: Record<StageState, string> = { pending: "clock", running: "play", passed: "check", rejected: "undo", waiting_owner: "warning", cancelled: "x" };
+const ICON: Record<StageState | "closed", string> = { pending: "clock", running: "play", passed: "check", rejected: "undo", waiting_owner: "warning", cancelled: "x", closed: "archive" };
 const GATE = "gate";
 
 export function WorkflowPanel({ id, manager, project, read, onChanged }: {
@@ -56,7 +56,7 @@ export function WorkflowPanel({ id, manager, project, read, onChanged }: {
     <section className="xw-panel" aria-label={t("xiumi-projects.workflow")}>
       <div className="xw-line">
         <h3>{workflow ? workflowName(workflow) : t(run.stages.length ? "xiumi-projects.wf_elsewhere" : "xiumi-projects.workflow")}</h3>
-        <span role="status" className={cx("xp-tag", (run.state === "blocked" || run.state === "waiting_owner" || run.state === "waiting_agent") && "xp-tag-high")}>{t(`xiumi-projects.wf_run_${run.state}`)}</span>
+        <span role="status" className={cx("xp-tag", (run.state === "blocked" || run.state === "waiting_owner" || (run.state === "waiting_agent" && run.reason !== "starting")) && "xp-tag-high")}>{t(`xiumi-projects.wf_run_${run.state}`)}</span>
         {run.rounds > 0 && <span className="xp-muted">{t("xiumi-projects.wf_rounds", { n: run.rounds, max: run.max_rounds })}</span>}
         <span className="xd-gap" />
         {canStart && !starting && <Button size="sm" tone={run.stages.length ? "secondary" : "primary"} icon="play" onClick={() => setStarting(true)}>{t(run.stages.length ? "xiumi-projects.wf_start_again" : "xiumi-projects.wf_start")}</Button>}
@@ -82,7 +82,7 @@ export function WorkflowPanel({ id, manager, project, read, onChanged }: {
                 <span className="xw-mark" aria-hidden><Icon name={ICON[run.gate.state]} size={12} /></span>
                 <span className="xw-step-words">
                   <b>{t("xiumi-projects.wf_gate")}</b>
-                  <span>{t(`xiumi-projects.wf_stage_state_${run.gate.state}`)}</span>
+                  <span>{gateText(run.gate)}</span>
                 </span>
               </span>
             </li>
@@ -96,6 +96,9 @@ export function WorkflowPanel({ id, manager, project, read, onChanged }: {
   );
 }
 
+const gateText = (gate: NonNullable<WorkflowRun["gate"]>): string =>
+  gate.state === "closed" ? t(gate.by_supervisor ? "xiumi-projects.wf_gate_supervisor" : "xiumi-projects.wf_gate_unasked") : t(`xiumi-projects.wf_stage_state_${gate.state}`);
+
 /** What is happening and what follows, in one or two sentences. */
 function RunWords({ run, named }: { run: WorkflowRun; named: (stage?: string) => string }) {
   const lines: string[] = [];
@@ -107,16 +110,16 @@ function RunWords({ run, named }: { run: WorkflowRun; named: (stage?: string) =>
       lines.push(run.available?.roles_missing ? missingRoles(run.available.roles_missing) : t("xiumi-projects.wf_none"));
       break;
     case "waiting_agent":
-      lines.push(t("xiumi-projects.wf_needs_agent"));
+      lines.push(run.reason === "starting" ? t("xiumi-projects.wf_agent_starting") : run.reason === "start_failed" ? t("xiumi-projects.wf_agent_failed", { reason: run.detail ?? "" }) : t("xiumi-projects.wf_needs_agent"));
       break;
     case "waiting_owner":
-      lines.push(t(run.gate?.checking ? "xiumi-projects.wf_accept_checking" : "xiumi-projects.wf_accept_now"));
+      lines.push(t(run.reason === "early_check" ? "xiumi-projects.wf_accept_early" : run.gate?.checking ? "xiumi-projects.wf_accept_checking" : "xiumi-projects.wf_accept_now"));
       break;
     case "reviewing":
       lines.push(t("xiumi-projects.wf_supervisor_closes"));
       break;
     case "blocked":
-      lines.push(run.reason === "rounds_used_up" ? t("xiumi-projects.wf_rounds_used_up") : run.detail || t("xiumi-projects.wf_blocked"));
+      lines.push(run.reason === "rounds_used_up" ? t("xiumi-projects.wf_rounds_used_up") : run.reason === "question" ? t("xiumi-projects.wf_question") : run.detail || t("xiumi-projects.wf_blocked"));
       break;
     case "paused":
       lines.push(run.detail || t("xiumi-projects.wf_paused"));

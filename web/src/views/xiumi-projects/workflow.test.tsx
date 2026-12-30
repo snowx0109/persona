@@ -12,7 +12,7 @@ import { resetProjects } from "./api";
 import { fakeHub, newProject, state, task, writes, type FakeHub } from "./projects.test-fixture";
 import { ProjectsWorkspace } from "./ProjectsWorkspace";
 import type { Workflow } from "./types";
-import { badgeOf, kindDefaults, rejectTo, stageProblem, type RunState, type WorkflowRun } from "./workflow";
+import { badgeOf, kindDefaults, rejectTo, stageProblem, useWorkflows, type RunState, type WorkflowRun } from "./workflow";
 import { notStarted, offered, OFFERED, role, ROLES, running, runStage } from "./workflow.test-fixture";
 
 const held = vi.hoisted(() => ({ machines: [{ id: "mac", name: "Mac" }, { id: "box", name: "Box" }], readOnlySession: false }));
@@ -155,6 +155,19 @@ describe("starting a task", () => {
     expect(all(".xw-steps > li")).toHaveLength(3);
     expect(document.querySelector(".xw-start")).toBeNull();
   });
+  it("changes the folder with the computer", async () => {
+    await open({ state: state({ projects: [newProject("p1", { repos: [...repos, { machine_id: "mac", path: "~/app" }] })], task_meta: { a: { project_id: "p1" } } }) });
+    await click(named(w("wf_start")));
+    type(field(w("repo_path")), "/typed/on/box");
+    type(field(w("machine")), "mac");
+    expect(field<HTMLInputElement>(w("repo_path")).value).toBe("~/app");
+    await act(async () => root.render(null));
+    await open({ state: state({ projects: [newProject("p1", { repos })], task_meta: { a: { project_id: "p1" } } }) });
+    await click(named(w("wf_start")));
+    type(field(w("machine")), "mac");
+    expect(field<HTMLInputElement>(w("repo_path")).value).toBe("");
+    expect((all(".xw-start button[type=submit]")[0] as HTMLButtonElement).disabled).toBe(true);
+  });
   it("names no computer when an Agent is there, and says why it was refused", async () => {
     const hub = await open({ runs: { a: notStarted({ has_agent: true }) }, refuse: (a) => (a.path.endsWith("/start") ? { status: 409, body: { error: "x", code: "workflow_running" } } : undefined) });
     await click(named(w("wf_start")));
@@ -231,9 +244,30 @@ describe("a run", () => {
     ["reviewing", {}, "wf_supervisor_closes"],
     ["paused", {}, "wf_paused"],
     ["blocked", { reason: "stage_blocked" }, "wf_blocked"],
+    ["blocked", { reason: "question", detail: "In the hub's language" }, "wf_question"],
+    ["waiting_agent", { reason: "starting" }, "wf_agent_starting"],
+    ["waiting_owner", { reason: "early_check", gate: { state: "waiting_owner" } }, "wf_accept_early"],
+    ["completed", { gate: { state: "closed", by_supervisor: true } }, "wf_gate_supervisor"],
+    ["completed", { gate: { state: "closed" } }, "wf_gate_unasked"],
   ])("has words for %s", async (is, over, key) => {
     await open({ runs: { a: running({ state: is, next: undefined, ...over }) } });
     expect(panel().textContent).toContain(w(key));
+  });
+  it("does not say every stage passed while one is left, or that the owner accepted what the supervisor closed", async () => {
+    const stages = [runStage("implement", "passed"), runStage("review", "running", { current: true })];
+    await open({ runs: { a: running({ state: "waiting_owner", reason: "early_check", stages, gate: { state: "waiting_owner" } }) } });
+    expect(steps()).toEqual(["passed", "running", "waiting_owner"]);
+    expect(panel().textContent).not.toContain(w("wf_accept_now"));
+    expect(maybe(w("wf_cancel"))).toBeDefined();
+    await act(async () => root.render(null));
+    await open({ runs: { a: running({ state: "completed", stages: [runStage("implement", "passed")], gate: { state: "closed", by_supervisor: true }, actions: [], next: undefined }) } });
+    expect(all(".xw-steps > li").at(-1)?.textContent).not.toContain(w("wf_stage_state_passed"));
+    expect(maybe(w("wf_cancel"))).toBeUndefined();
+  });
+  it("says why its first Agent did not start", async () => {
+    await open({ runs: { a: running({ state: "waiting_agent", reason: "start_failed", detail: "no tmux", actions: ["start", "cancel"], available: offered(), next: undefined }) } });
+    expect(panel().textContent).toContain(w("wf_agent_failed", { reason: "no tmux" }));
+    expect(maybe(w("wf_start_again"))).toBeDefined();
   });
   it("shows a pipeline from elsewhere by its kinds, and keeps the drawer when the read fails", async () => {
     await open({ runs: { a: running({ workflow: undefined, gate: undefined, stages: [runStage("implement", "running", { name: undefined })] }) } });
@@ -244,6 +278,25 @@ describe("a run", () => {
     expect(panel().textContent).toContain(w("wf_unread"));
     expect(maybe(w("mark_done"))).toBeDefined();
   });
+});
+
+it("never shows one manager's workflows as another's", async () => {
+  let release = () => {};
+  fakeHub({ hold: () => new Promise<void>((done) => (release = done)) });
+  const seen: (string | undefined)[] = [];
+  function Probe({ manager }: { manager: string }) {
+    seen.push(useWorkflows(manager, 1).value?.workflows[0]?.id);
+    return null;
+  }
+  await act(async () => root.render(<Probe manager="home" />));
+  await flush();
+  await act(async () => release());
+  await flush();
+  expect(seen.at(-1)).toBe(OFFERED[0].id);
+  const before = seen.length;
+  await act(async () => root.render(<Probe manager="work" />));
+  await flush();
+  expect(new Set(seen.slice(before))).toEqual(new Set([undefined]));
 });
 
 describe("the templates", () => {
@@ -272,6 +325,13 @@ describe("the templates", () => {
     expect(made).toMatchObject({ method: "POST", path: "/api/v1/xiumi/workflows", body: { name: "Ours", max_rework_rounds: 2, require_owner_acceptance: true } });
     expect((made.body?.stages as { on_reject_stage_id?: string }[]).map((s) => s.on_reject_stage_id)).toEqual([undefined, undefined, "implement"]);
     expect(card("Ours")).toBeDefined();
+  });
+  it("cuts the name of a copy to what the hub takes", async () => {
+    await templates({ state: state({ projects: [newProject("p1")], workflows: [{ ...own, name: "长".repeat(200) }] }) });
+    await press("长".repeat(200), w("wf_copy"));
+    const { value } = field<HTMLInputElement>(w("name"));
+    expect([...value]).toHaveLength(200);
+    expect(value.endsWith(w("wf_copy_name", { name: "" }))).toBe(true);
   });
   it("starts a new one that can be saved with a name alone", async () => {
     const hub = await templates();

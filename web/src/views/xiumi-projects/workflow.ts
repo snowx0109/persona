@@ -12,6 +12,7 @@ import type { ProjectsState, TaskMeta, Workflow, WorkflowStage } from "./types";
 export const KINDS: readonly RoleStageKind[] = ["investigate", "design", "implement", "verify", "review", "custom"];
 export const CONTRACTS = ["commit", "artifact", "verdict", "summary"] as const satisfies readonly (keyof RoleStageContract)[];
 /** The limits the hub holds a workflow to. */
+export const MAX_NAME = 200;
 export const MAX_STAGES = 6;
 export const MAX_REWORKS = 10;
 
@@ -72,7 +73,8 @@ export interface WorkflowRun {
   rounds: number;
   max_rounds: number;
   stages: RunStage[];
-  gate?: { state: StageState; checking?: boolean };
+  /** `closed`: the task was closed without the owner's acceptance, by its supervisor or by the hub itself. */
+  gate?: { state: StageState | "closed"; checking?: boolean; by_supervisor?: boolean };
   next?: { to: "stage" | "owner" | "finish"; stage?: string; reject_to?: "stage" | "owner"; reject_stage?: string };
   actions: ("start" | "resume" | "cancel" | "dispatch")[];
   recover: RolePipelineRecoveryKind[];
@@ -107,7 +109,7 @@ export const choicesOf = (state: ProjectsState): (readonly [string, string])[] =
   ...state.workflows.map((w) => [w.id, w.name] as const),
 ];
 
-const CODES = ["workflow_builtin", "workflow_running", "workflow_not_found", "no_default_workflow", "task_has_agent", "no_role", "collaboration_roles_off", "roles_unavailable", "todo_not_open"] as const;
+const CODES = ["workflow_builtin", "workflow_running", "workflow_starting", "workflow_not_found", "no_default_workflow", "task_has_agent", "no_role", "collaboration_roles_off", "roles_unavailable", "todo_not_open"] as const;
 
 export function workflowError(e: unknown): string {
   const code = e instanceof ApiError ? CODES.find((c) => c === e.body.code) : undefined;
@@ -202,31 +204,34 @@ export interface Read<T> {
   refresh: () => void;
 }
 
-/** Reads `path` for one manager, again when `version` changes; the last answer stays while a new one is read. */
+/** Reads `path` for one manager, again when `version` changes; the last answer stays while a new one is read, but never
+ *  another manager's. */
 function useRead<T>(path: string, manager: string | undefined, version: unknown): Read<T> & { set: (value: T) => void } {
-  const [held, setHeld] = useState<{ path: string; value?: T; busy: boolean; error?: string }>({ path, busy: true });
+  const key = `${manager ?? ""} ${path}`;
+  const [held, setHeld] = useState<{ key: string; value?: T; busy: boolean; error?: string }>({ key, busy: true });
   const [turn, setTurn] = useState(0);
   const stop = useRef<AbortController>(undefined);
   useEffect(() => {
     const once = new AbortController();
     stop.current = once;
-    setHeld((now) => ({ path, value: now.path === path ? now.value : undefined, busy: true }));
+    setHeld((now) => ({ key, value: now.key === key ? now.value : undefined, busy: true }));
     api<T>(path, { headers: header(manager), signal: once.signal }).then(
-      (value) => !once.signal.aborted && setHeld({ path, value, busy: false }),
-      (e: unknown) => !once.signal.aborted && setHeld((now) => ({ path, value: now.value, busy: false, error: errorText(e) })),
+      (value) => !once.signal.aborted && setHeld({ key, value, busy: false }),
+      (e: unknown) => !once.signal.aborted && setHeld((now) => ({ key, value: now.value, busy: false, error: errorText(e) })),
     );
     return () => once.abort();
-  }, [path, manager, version, turn]);
+  }, [key, path, manager, version, turn]);
   const refresh = useCallback(() => setTurn((n) => n + 1), []);
   // An answer to a write is newer than a read still under way.
   const set = useCallback(
     (value: T) => {
       stop.current?.abort();
-      setHeld({ path, value, busy: false });
+      setHeld({ key, value, busy: false });
     },
-    [path],
+    [key],
   );
-  return { ...held, refresh, set };
+  // Until the effect has run, what is held can still be another task's.
+  return { value: held.key === key ? held.value : undefined, busy: held.busy, error: held.error, refresh, set };
 }
 
 /** The workflows and the roles they name; `version` changes when a workflow was saved here. */
