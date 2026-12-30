@@ -20,6 +20,8 @@ export interface View {
   file: (id: string, project: string) => void;
   schedule: (id: string, edit: TaskMeta) => void;
   editDates: (row: Row) => void;
+  /** Opens the workflow templates, with this project's default to choose when one is named. */
+  openWorkflows: (project?: string) => void;
 }
 
 export const ViewContext = createContext<View | null>(null);

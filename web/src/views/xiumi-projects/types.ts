@@ -1,4 +1,5 @@
 // The wire shapes of /api/v1/xiumi/projects (server/internal/xiumiprojects).
+import type { RoleStageContract, RoleStageKind } from "../../lib/role-pipeline";
 
 export interface Folder {
   id: string;
@@ -24,6 +25,32 @@ export interface Project {
   direction_id?: string;
   root_todo_ids: string[];
   repos: Repo[];
+  /** The workflow offered first for its tasks. */
+  default_workflow_id?: string;
+}
+
+export interface WorkflowStage {
+  id: string;
+  name: string;
+  kind: RoleStageKind;
+  /** The @slug of a collaboration role, which brings the Agent and the model. */
+  role: string;
+  readonly: boolean;
+  /** What the stage must hand on before the next one starts. */
+  contract: RoleStageContract;
+  /** Where the verdict "changes" sends the work. */
+  on_reject_stage_id?: string;
+  /** Its instructions; none means the hub's own for the kind. */
+  prompt?: string;
+}
+
+export interface Workflow {
+  id: string;
+  name: string;
+  description?: string;
+  stages: WorkflowStage[];
+  max_rework_rounds: number;
+  require_owner_acceptance: boolean;
 }
 
 /** What the user set on one task. No `project_id`: its project follows its parents and direction. */
@@ -31,6 +58,8 @@ export interface TaskMeta {
   project_id?: string;
   start_date?: string;
   due_date?: string;
+  /** What the workflow it was last started on here said then. */
+  workflow_run?: { require_owner_acceptance: boolean };
 }
 
 export const LAYOUTS = ["board", "table", "swimlane", "gantt"] as const;
@@ -63,6 +92,8 @@ export interface ProjectsState {
   folders: Folder[];
   projects: Project[];
   task_meta: Record<string, TaskMeta>;
+  /** The owner's own workflows; the built-in ones are not among them. */
+  workflows: Workflow[];
   view_prefs: ViewPrefs;
 }
 

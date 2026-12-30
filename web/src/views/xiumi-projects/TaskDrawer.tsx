@@ -25,15 +25,19 @@ import { RunsTab } from "./RunsTab";
 import { UsageTab } from "./UsageTab";
 import { useNote } from "./use-note";
 import { useView } from "./view";
+import { useWorkflowRun } from "./workflow";
+import { WorkflowPanel } from "./WorkflowPanel";
 import "./delivery.css";
 
 type Tab = "summary" | "runs" | "diff" | "usage" | "reviews";
 const PART: Partial<Record<Tab, Part>> = { runs: "runs", diff: "diff", usage: "usage" };
 
-export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
+export function TaskDrawer({ id, row, project, manager, onClose, onChanged }: {
   id: string;
   /** The task as the list has it; none while the list is read, or for one it does not hold. */
   row?: TaskSummary;
+  /** The project it is in. */
+  project?: string;
   manager?: string;
   onClose: () => void;
   onChanged: () => void;
@@ -44,6 +48,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
   const [tab, setTab] = useState<Tab>("summary");
   const reader = useDelivery(id, manager, row && `${row.phase}:${row.updated_at}`);
   const { base, parts, load, refresh, gone } = reader;
+  const workflow = useWorkflowRun(id, manager, row ? `${row.phase}:${row.updated_at}:${row.role_pipeline?.revision ?? ""}` : "");
   const part = PART[tab];
   const wanted = part && !parts[part].value && !parts[part].busy && !parts[part].error;
 
@@ -59,6 +64,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
   const priority = row ? priorityOf(row) : (task?.priority ?? "normal");
   const reload = () => {
     refresh();
+    workflow.refresh();
     if (part) load(part);
   };
   const changed = () => {
@@ -93,6 +99,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
           <Empty icon="folder" title={t("xiumi-projects.delivery_gone")} action={<Button onClick={onClose}>{t("ui-atoms.close")}</Button>} />
         ) : (
           <>
+            <WorkflowPanel key={id} id={id} manager={manager} project={project} read={workflow} onChanged={changed} />
             <Tabs
               idBase={tabs}
               label={title}
@@ -125,7 +132,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
                 </>
               )}
             </TabPanel>
-            {task && <Actions task={task} row={row} manager={manager} session={base.value?.overview.session} onChanged={changed} />}
+            {task && <Actions task={task} row={row} manager={manager} session={base.value?.overview.session} accepting={workflow.value?.state === "waiting_owner"} onChanged={changed} />}
           </>
         )}
       </div>
@@ -144,8 +151,8 @@ function Failed({ text, onRetry }: { text: string; onRetry: () => void }) {
 }
 
 /** What can be decided here. An ask that only wants a yes is accepted; one with a choice to make is answered on the
- *  task's page. The hub alone says whether a task may be closed, and what it holds back is not offered. */
-function Actions({ task, row, manager, session, onChanged }: { task: DeliveryTask; row?: TaskSummary; manager?: string; session?: Overview["session"]; onChanged: () => void }) {
+ *  task's page. Closing a task whose workflow is at its last stop is accepting it, and says so. The hub alone says whether a task may be closed, and what it holds back is not offered. */
+function Actions({ task, row, manager, session, accepting, onChanged }: { task: DeliveryTask; row?: TaskSummary; manager?: string; session?: Overview["session"]; accepting: boolean; onChanged: () => void }) {
   const view = useView();
   const [busy, setBusy] = useState(false);
   const ask = openAsk({ ask: task.ask as TodoAsk | undefined });
@@ -182,7 +189,7 @@ function Actions({ task, row, manager, session, onChanged }: { task: DeliveryTas
       ) : current && task.phase === "done" ? (
         <Button icon="retry" onClick={() => view.move(current, "idle")}>{t("xiumi-projects.reopen")}</Button>
       ) : current && !closed ? (
-        <Button tone="primary" icon="check" disabled={Boolean(guard)} onClick={() => view.move(current, "done")}>{t("xiumi-projects.mark_done")}</Button>
+        <Button tone="primary" icon="check" disabled={Boolean(guard)} onClick={() => view.move(current, "done")}>{t(accepting ? "xiumi-projects.delivery_accept" : "xiumi-projects.mark_done")}</Button>
       ) : null}
     </footer>
   );

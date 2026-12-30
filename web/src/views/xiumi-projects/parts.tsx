@@ -7,6 +7,7 @@ import { byOrder, NONE, phaseMove, phaseOf, priorityOf, UNREAD, type Row } from 
 import { titleOfProject } from "./api";
 import { ALL, NO_PROJECT, UNFILED } from "./types";
 import { TASK_DRAG, useView, type View } from "./view";
+import { badgeOf } from "./workflow";
 
 export const phaseLabel = (phase: CoreTaskPhase): string => t(`tasks-core.phase_${phase}`);
 
@@ -92,6 +93,12 @@ export function TaskMenu({ row }: { row: Row }) {
   );
 }
 
+/** Where the task's workflow is; nothing for a task without one. */
+export function WorkflowBadge({ row }: { row: Row }) {
+  const badge = badgeOf(row.task, row.meta);
+  return badge && <span className={cx("xp-tag", badge.attention && "xp-tag-high")} title={t("xiumi-projects.workflow")}>{badge.text}</span>;
+}
+
 /** The task's title as the way to open it. */
 export function TaskTitle({ task, className }: { task: TaskSummary; className?: string }) {
   const view = useView();
@@ -128,6 +135,7 @@ export function TaskCard({ row, showPhase }: { row: Row; showPhase?: boolean }) 
             {phaseLabel(phaseOf(task))}
           </span>
         )}
+        <WorkflowBadge row={row} />
         {priority !== "normal" && <span className={cx("xp-tag", priority === "high" && "xp-tag-high")}>{t(`xiumi-projects.priority_${priority}`)}</span>}
         {row.machine ? <span className="xp-tag">{view.machineName(row.machine)}</span> : row.unread && <span className="xp-tag xp-tag-unread">{t("xiumi-projects.machine_unread")}</span>}
         {span && <span className={cx("xp-dates", late && "xp-late")}>{t("xiumi-projects.date_range", { start: span.start, end: span.end })}</span>}

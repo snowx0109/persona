@@ -9,6 +9,7 @@ import { progressOf, type Row } from "./model";
 import { Field, phaseLabel, ProgressBar } from "./parts";
 import { ALL, type Project } from "./types";
 import { useView } from "./view";
+import { choicesOf } from "./workflow";
 
 const SHOWN = ["working", "waiting", "needs_you", "pending_review", "idle"] as const;
 
@@ -16,7 +17,7 @@ const SHOWN = ["working", "waiting", "needs_you", "pending_review", "idle"] as c
 type Save = (edit: ProjectEdit | ((now: Project) => ProjectEdit)) => Promise<boolean>;
 
 export function ProjectOverview({ project, rows }: { project: Project; rows: readonly Row[] }) {
-  const { readOnly, tasks, machineName } = useView();
+  const { state, readOnly, tasks, machineName, openWorkflows } = useView();
   const progress = progressOf(rows.map((r) => r.task));
   const [editing, setEditing] = useState(false);
   const save: Save = (edit) =>
@@ -115,8 +116,19 @@ export function ProjectOverview({ project, rows }: { project: Project; rows: rea
         </section>
 
         <section className="xp-block" aria-label={t("xiumi-projects.workflow")}>
-          <h2>{t("xiumi-projects.workflow")}</h2>
-          <p className="xp-muted">{t("xiumi-projects.workflow_later")}</p>
+          <div className="xp-block-head">
+            <h2>{t("xiumi-projects.workflow")}</h2>
+            <Button icon="workflow" onClick={() => openWorkflows(project.id)}>{t("xiumi-projects.wf_templates")}</Button>
+          </div>
+          <p className="xp-muted">{t("xiumi-projects.workflow_hint")}</p>
+          <Field label={t("xiumi-projects.wf_default_label")}>
+            {(id, className) => (
+              <select id={id} className={className} disabled={readOnly} value={project.default_workflow_id ?? ""} onChange={(e) => void save({ default_workflow_id: e.target.value })}>
+                <option value="">{t("xiumi-projects.none")}</option>
+                {choicesOf(state).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+              </select>
+            )}
+          </Field>
         </section>
 
         {!readOnly && (

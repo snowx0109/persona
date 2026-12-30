@@ -1,14 +1,16 @@
 // The hub these tests talk to: /api/v1/xiumi/projects and the Core Task routes the page reads, over plain objects.
 import { vi } from "vitest";
 import type { TaskDetailsResponse, TaskSummary, TaskTimeline } from "../../features/tasks";
-import type { Project, ProjectsState, ViewPrefs } from "./types";
+import type { Project, ProjectsState, ViewPrefs, Workflow } from "./types";
+import { notStarted, offered, running } from "./workflow.test-fixture";
+import type { WorkflowRun } from "./workflow";
 
 export const task = (id: string, over: Record<string, unknown> = {}): TaskSummary =>
   ({ id, title: `Task ${id}`, phase: "idle", priority: "normal", created_at: "2026-03-02T09:00:00Z", updated_at: "2026-03-05T09:00:00Z", kind: "task", ...over }) as unknown as TaskSummary;
 
 export const newProject = (id: string, over: Partial<Project> = {}): Project => ({ id, name: `Project ${id}`, order: 0, root_todo_ids: [], repos: [], ...over });
 
-export const state = (over: Partial<ProjectsState> = {}): ProjectsState => ({ schema_version: 1, revision: 1, folders: [], projects: [], task_meta: {}, view_prefs: {}, ...over });
+export const state = (over: Partial<ProjectsState> = {}): ProjectsState => ({ schema_version: 1, revision: 1, folders: [], projects: [], task_meta: {}, workflows: [], view_prefs: {}, ...over });
 
 export interface Asked {
   method: string;
@@ -24,6 +26,8 @@ export interface FakeHub {
   timelines: Record<string, TaskTimeline["events"]>;
   /** Answers of a task's delivery, by task: what every one has, and each part by its name. */
   deliveries: Record<string, { overview?: object; reviews?: object; runs?: object; usage?: object; diff?: object; file?: object }>;
+  /** What each task's workflow answers; a task not named here has none. */
+  runs: Record<string, WorkflowRun>;
   /** Pages of a session's items, by "machine/session", the newest first. */
   items: Record<string, object[]>;
   asked: Asked[];
@@ -41,9 +45,10 @@ const sentPrefs = (prefs: ViewPrefs): ViewPrefs =>
 const without = (from: object | undefined, name: string): object => Object.fromEntries(Object.entries(from ?? {}).filter(([key]) => key !== name));
 
 const PROJECTS = "/api/v1/xiumi/projects";
+const WORKFLOWS = "/api/v1/xiumi/workflows";
 
 export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
-  const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, deliveries: {}, items: {}, asked: [], ...over };
+  const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, deliveries: {}, runs: {}, items: {}, asked: [], ...over };
   const answer = (path: string, query: URLSearchParams, method: string, body?: Record<string, unknown>) => {
     if (path.startsWith(PROJECTS)) {
       if (method === "GET") return json({ state: hub.state });
@@ -63,6 +68,20 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       hub.state = next;
       return json({ id, state: next });
     }
+    if (path.startsWith(WORKFLOWS)) {
+      if (method === "GET") return json(offered({ workflows: [...offered().workflows, ...hub.state.workflows] }));
+      const id = method === "POST" ? "wf_new" : path.slice(WORKFLOWS.length + 1);
+      const workflows = hub.state.workflows.filter((w) => w.id !== id);
+      if (method !== "DELETE") workflows.push({ ...hub.state.workflows.find((w) => w.id === id), ...body, id } as Workflow);
+      hub.state = { ...hub.state, revision: hub.state.revision + 1, workflows, projects: hub.state.projects.map((p) => (method === "DELETE" && p.default_workflow_id === id ? { ...p, default_workflow_id: undefined } : p)) };
+      return json({ id, state: hub.state });
+    }
+    const flow = /^\/api\/v1\/xiumi\/tasks\/([^/]+)\/workflow(\/start)?$/.exec(path);
+    if (flow) {
+      if (flow[2]) hub.runs = { ...hub.runs, [flow[1]]: running({ task_id: flow[1] }) };
+      return json(hub.runs[flow[1]] ?? notStarted({ task_id: flow[1] }));
+    }
+    if (/^\/api\/v1\/(tasks|todos)\/[^/]+\/pipeline\//.test(path)) return json({ pipeline: { stages: [] } });
     if (path === "/api/v1/tasks/revision") return json({ revision: "1" });
     if (path === "/api/v1/tasks") {
       const closed = query.get("filter") === "closed";

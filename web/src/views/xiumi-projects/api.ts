@@ -3,9 +3,10 @@ import { useEffect, useSyncExternalStore } from "react";
 import { ApiError, api, credentialOwner, errorText } from "../../lib/api";
 import { t } from "../../i18n";
 import { byOrder } from "./model";
-import type { Folder, Project, ProjectsState, Repo, TaskMeta, ViewPrefs } from "./types";
+import type { Folder, Project, ProjectsState, Repo, TaskMeta, ViewPrefs, Workflow } from "./types";
 
 const ROOT = "/xiumi/projects";
+const WORKFLOWS = "/xiumi/workflows";
 const PREFS_DELAY = 500;
 
 interface Reply {
@@ -24,6 +25,7 @@ export interface ProjectEdit {
   direction_id?: string;
   root_todo_ids?: string[];
   repos?: Repo[];
+  default_workflow_id?: string;
 }
 
 export interface FolderEdit {
@@ -132,13 +134,13 @@ export function readProjects(): Promise<void> {
 
 /** Sends a write once the ones before it to the same address are answered, so the hub gets them in the order they were
  *  made. After a refusal the state is read again: what is shown may not be what the hub holds. */
-function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?: object | (() => object)): Promise<string> {
+function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?: object | (() => object), root = ROOT): Promise<string> {
   const { owner } = current();
   const send = async (): Promise<string> => {
     if (owner !== credentialOwner()) throw new DOMException("The account changed", "AbortError");
     const since = taken;
     try {
-      const reply = await api<Reply>(ROOT + path, { method, ...(json && { json: typeof json === "function" ? json() : json }) });
+      const reply = await api<Reply>(root + path, { method, ...(json && { json: typeof json === "function" ? json() : json }) });
       accept(owner, reply, since);
       return reply.id ?? "";
     } catch (e) {
@@ -147,11 +149,12 @@ function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?:
       throw e;
     }
   };
-  const before = turns.get(path);
+  const address = root + path;
+  const before = turns.get(address);
   const turn = before ? before.then(send, send) : send();
-  turns.set(path, turn);
+  turns.set(address, turn);
   const done = () => {
-    if (turns.get(path) === turn) turns.delete(path);
+    if (turns.get(address) === turn) turns.delete(address);
   };
   turn.then(done, done);
   return turn;
@@ -173,6 +176,11 @@ export const deleteFolder = (id: string) => write("DELETE", `/folders/${enc(id)}
 export const createProject = (edit: ProjectEdit & { name: string }) => write("POST", "", edit);
 export const editProject = (id: string, edit: Later<Project, ProjectEdit>) => write("PATCH", `/${enc(id)}`, later<Project, ProjectEdit>("projects", id, edit));
 export const deleteProject = (id: string) => write("DELETE", `/${enc(id)}`);
+
+export type WorkflowEdit = Omit<Workflow, "id">;
+export const createWorkflow = (edit: WorkflowEdit) => write("POST", "", edit, WORKFLOWS);
+export const editWorkflow = (id: string, edit: WorkflowEdit) => write("PATCH", `/${enc(id)}`, edit, WORKFLOWS);
+export const deleteWorkflow = (id: string) => write("DELETE", `/${enc(id)}`, undefined, WORKFLOWS);
 
 /** Where a folder or project stands among those beside it, in what the hub last said. */
 export function placeOf(list: "folders" | "projects", id: string): number {

@@ -5,7 +5,7 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { setPrefs } from "./api";
 import { bucketsOf, phaseOf, priorityOf, type Row } from "./model";
-import { bucketLabel, PhaseDot, phaseLabel, TaskMenu, TaskTitle } from "./parts";
+import { bucketLabel, PhaseDot, phaseLabel, TaskMenu, TaskTitle, WorkflowBadge } from "./parts";
 import { SORTS, type Group, type Sort } from "./types";
 import { TASK_DRAG, useView } from "./view";
 
@@ -35,6 +35,7 @@ export function TableView({ rows, group, sort, desc }: { rows: readonly Row[]; g
           <span className="xp-phase">
             <PhaseDot phase={phase} />
             {phaseLabel(phase)}
+            <WorkflowBadge row={row} />
           </span>
         </td>
         <td>{t(`xiumi-projects.priority_${priorityOf(row.task)}`)}</td>

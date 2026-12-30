@@ -31,6 +31,7 @@ import { TaskDrawer } from "./TaskDrawer";
 import { ALL, UNFILED, type TaskMeta } from "./types";
 import { useProjectTasks, useTaskDetails } from "./use-project-tasks";
 import { ViewContext, type View } from "./view";
+import { WorkflowsDrawer } from "./WorkflowsDrawer";
 import "./xiumi-projects.css";
 
 type Tab = "overview" | "issues" | "activity";
@@ -56,6 +57,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   const tabs = useId();
   const [tab, setTab] = useState<Tab>("issues");
   const [dating, setDating] = useState<Row | null>(null);
+  const [workflows, setWorkflows] = useState<{ project?: string } | null>(null);
 
   const place = id ?? ALL;
   const opened = useOpenTask();
@@ -158,6 +160,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
     file: (task, to) => saveMeta(task, { project_id: to }),
     schedule: saveMeta,
     editDates: setDating,
+    openWorkflows: (id) => setWorkflows({ project: id }),
   };
   const open = (to: string) => navigate({ name: "xiumi-projects", id: to });
   const tree = <ProjectTree place={place} counts={counts} onOpen={open} />;
@@ -205,7 +208,12 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
 
   return (
     <ViewContext value={view}>
-      <Frame title={title} onToggleSidebar={onToggleSidebar} onBack={narrow && id ? () => navigate({ name: "xiumi-projects" }) : undefined}>
+      <Frame
+        title={title}
+        onToggleSidebar={onToggleSidebar}
+        onBack={narrow && id ? () => navigate({ name: "xiumi-projects" }) : undefined}
+        action={<IconButton icon="workflow" label={t("xiumi-projects.wf_templates")} onClick={() => view.openWorkflows(project?.id)} />}
+      >
         {error && <div role="alert" className="xp-notice"><span>{error}</span><Button icon="retry" onClick={() => void readProjects()}>{t("xiumi-projects.retry")}</Button></div>}
         <div className="xp-body">
           {!narrow && <aside className="xp-side">{tree}</aside>}
@@ -217,11 +225,13 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           key={opened}
           id={opened}
           row={tasks.get(opened)}
+          project={filed.find((r) => r.task.id === opened)?.project}
           manager={manager}
           onClose={() => navigate({ name: "xiumi-projects", id: place }, true)}
           onChanged={reload}
         />
       )}
+      {workflows && <WorkflowsDrawer manager={manager} project={workflows.project} onClose={() => setWorkflows(null)} />}
       {dating && (
         <DatesDialog
           row={dating}
@@ -236,13 +246,14 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   );
 }
 
-function Frame({ title, onToggleSidebar, onBack, children }: { title: string; onToggleSidebar?: () => void; onBack?: () => void; children: React.ReactNode }) {
+function Frame({ title, onToggleSidebar, onBack, action, children }: { title: string; onToggleSidebar?: () => void; onBack?: () => void; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="flex h-full min-w-0 flex-col bg-page">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 sm:px-4">
         {onToggleSidebar && <IconButton icon="sidebar" label={t("app.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />}
         {onBack && <IconButton icon="arrowLeft" label={t("xiumi-projects.back")} onClick={onBack} />}
         <h1 className="min-w-0 flex-1 truncate text-base font-semibold text-ink">{title}</h1>
+        {action}
       </header>
       {children}
     </section>
