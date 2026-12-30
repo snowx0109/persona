@@ -181,6 +181,7 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	xiumiProjects := xiumiprojects.NewHandler(h.cfg.dir)
 	api.Handle("/api/v1/xiumi/projects", xiumiProjects)
 	api.Handle("/api/v1/xiumi/projects/", xiumiProjects)
+	api.Handle("GET /api/v1/xiumi/tasks/{id}/delivery", xiumiprojects.NewDeliveryHandler(api))
 }
 
 func (h *Hub) outerLayers(routes http.Handler) http.Handler {

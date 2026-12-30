@@ -144,6 +144,7 @@ GET /api/v1/settings/device-prefs # live connected browser/desktop device-local 
 GET /api/v1/settings/fleet-autonomy # the owner's own switch in the built-in manager's manager.json, owner's signed-in device only (settings_fleet_autonomy.go)
 GET /api/v1/skills
 GET /api/v1/ws
+GET /api/v1/xiumi/tasks/{id}/delivery # xiumi fork: one task's delivery, composed from the hub's own routes as the caller
 GET {bus.Path}
 GET {devicewire.DevelopmentPackagesPath}/{commit}/{version}/{file}
 GET {devicewire.RelayPath}

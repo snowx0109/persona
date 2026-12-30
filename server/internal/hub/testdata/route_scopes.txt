@@ -826,6 +826,7 @@ agents.read          GET /api/v1/workspace-board/activity/{revision}
 -                    GET /api/v1/workspace-board/settings
 agents.read          GET /api/v1/workspaces
 agents.read          GET /api/v1/ws
+-                    GET /api/v1/xiumi/tasks/{id}/delivery
 -                    GET /healthz
 -                    GET /i/{code}
 -                    GET /i/{code}/docker
