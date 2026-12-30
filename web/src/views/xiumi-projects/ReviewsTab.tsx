@@ -1,11 +1,10 @@
-import { useState } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
 import { navigate } from "../../lib/router";
-import { Button, toast } from "../../ui/atoms";
+import { Button } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
-import { addNote, type ReviewEvent, type Reviews } from "./delivery";
+import type { ReviewEvent, Reviews } from "./delivery";
+import type { NoteDraft } from "./use-note";
 import { useView } from "./view";
 import { clock } from "./words";
 
@@ -40,14 +39,14 @@ function eventName(e: ReviewEvent): string {
   }
 }
 
-export function ReviewsTab({ id, manager, reviews, onAdded }: { id: string; manager?: string; reviews: Reviews; onAdded: () => void }) {
+export function ReviewsTab({ reviews, note }: { reviews: Reviews; note: NoteDraft }) {
   const view = useView();
   return (
     <div className="xd-sections">
       {reviews.round > 0 && <p className="xp-muted">{t("xiumi-projects.delivery_rounds", { count: reviews.round })}</p>}
       {reviews.partial && <p role="status" className="xd-warn">{t("xiumi-projects.delivery_reviews_partial")}</p>}
       {reviews.events.length ? <ol className="xd-events">{reviews.events.map((e, i) => <Event key={i} event={e} />)}</ol> : <p className="xp-empty">{t("xiumi-projects.delivery_no_reviews")}</p>}
-      {!view.readOnly && <NoteForm id={id} manager={manager} onAdded={onAdded} />}
+      {!view.readOnly && <NoteForm note={note} />}
     </div>
   );
 }
@@ -81,38 +80,22 @@ function Event({ event: e }: { event: ReviewEvent }) {
   );
 }
 
-function NoteForm({ id, manager, onAdded }: { id: string; manager?: string; onAdded: () => void }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const save = () => {
-    if (!text.trim() || busy) return;
-    setBusy(true);
-    addNote(id, manager, text)
-      .then(
-        () => {
-          setText("");
-          toast(t("xiumi-projects.delivery_note_added"), "ok");
-          onAdded();
-        },
-        (e: unknown) => toast(errorText(e), "error"),
-      )
-      .finally(() => setBusy(false));
-  };
+function NoteForm({ note }: { note: NoteDraft }) {
   return (
     <form
       className="xd-note"
       onSubmit={(e) => {
         e.preventDefault();
-        save();
+        note.save();
       }}
     >
       <label>
         <span>{t("xiumi-projects.delivery_note")}</span>
-        <textarea rows={3} maxLength={NOTE_MAX} value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea rows={3} maxLength={NOTE_MAX} value={note.text} disabled={note.busy} onChange={(e) => note.write(e.target.value)} />
       </label>
       <div className="xd-note-foot">
         <p className="xp-muted">{t("xiumi-projects.delivery_note_hint")}</p>
-        <Button type="submit" icon="send" busy={busy} disabled={!text.trim()}>{t("xiumi-projects.delivery_note_add")}</Button>
+        <Button type="submit" icon="send" busy={note.busy} disabled={!note.text.trim()}>{t("xiumi-projects.delivery_note_add")}</Button>
       </div>
     </form>
   );

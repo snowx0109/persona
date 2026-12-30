@@ -23,6 +23,7 @@ import { PhaseDot, phaseLabel } from "./parts";
 import { ReviewsTab } from "./ReviewsTab";
 import { RunsTab } from "./RunsTab";
 import { UsageTab } from "./UsageTab";
+import { useNote } from "./use-note";
 import { useView } from "./view";
 import "./delivery.css";
 
@@ -64,6 +65,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
     refresh();
     onChanged();
   };
+  const note = useNote(id, manager, changed);
 
   return createPortal(
     <div
@@ -112,7 +114,7 @@ export function TaskDrawer({ id, row, manager, onClose, onChanged }: {
               ) : tab === "summary" ? (
                 <DeliveryOverview overview={base.value.overview} />
               ) : tab === "reviews" ? (
-                <ReviewsTab id={id} manager={manager} reviews={base.value.reviews} onAdded={changed} />
+                <ReviewsTab reviews={base.value.reviews} note={note} />
               ) : (
                 <>
                   {parts[tab].error && <Failed text={parts[tab].error} onRetry={() => load(tab)} />}

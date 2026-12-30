@@ -14,6 +14,7 @@ import { reset } from "../../lib/store";
 import { Toasts } from "../../ui/atoms";
 import { taskAddress } from "./address";
 import { resetProjects } from "./api";
+import { useDelivery, type DeliveryReader } from "./delivery";
 import { rowsOf } from "./DiffTab";
 import { fakeHub, newProject, state, task, writes, type FakeHub } from "./projects.test-fixture";
 import { ProjectsWorkspace } from "./ProjectsWorkspace";
@@ -58,6 +59,29 @@ const click = async (e: HTMLElement) => {
 const deliveries = (hub: FakeHub) => hub.asked.filter((a) => a.path.endsWith("/delivery")).map((a) => a.query ?? "");
 const run = (n: number, over: object = {}) => ({ n, machine_id: "mac", session_id: `s${n}`, role: "work", title: `Session ${n}`, model: "m-1", state: "idle", started_at: "2026-03-01T01:00:00Z", ended_at: "2026-03-01T02:00:00Z", duration_seconds: 3600, ...over });
 const tokens = (input: number) => ({ input, output: 0, cache_read: 0, cache_write: 0, total: input });
+
+const type = (text: string) => {
+  const area = document.querySelector("textarea")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return area;
+};
+const submit = async (area: HTMLTextAreaElement) => {
+  await act(async () => area.form!.requestSubmit());
+  await flush();
+};
+/** Holds back the answers that match, each as it was when it was asked for, until the returned function is called. */
+function holdBack(hub: FakeHub, match: (a: FakeHub["asked"][number]) => boolean): () => Promise<void> {
+  let open = () => {};
+  const gate = new Promise<void>((done) => (open = done));
+  hub.hold = (a) => (match(a) ? gate : undefined);
+  return async () => {
+    open();
+    await flush();
+  };
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date("2026-03-10T12:00:00Z") });
@@ -114,6 +138,7 @@ describe("the overview", () => {
           overview: {
             task: { close_guard: { code: "outside_decision_pending" }, delivery: { state: "pr" }, pr_status: { url: "https://example.com/pr/1", title: "Fix it", state: "open", checks: "failure" }, other_prs: [{ url: "javascript:alert(1)", title: "Odd" }] },
             description: "Make it work",
+            blocks: [{ id: "b", title: "Announce it" }],
             criteria: [{ criterion: "Tests pass", state: "met", evidence: "go test ok" }, { criterion: "Docs", state: "not_met" }, { criterion: "Old", state: "dropped" }, { criterion: "New", state: "unchecked" }],
           },
         },
@@ -124,6 +149,7 @@ describe("the overview", () => {
     expect(all(".xd-criterion").map((e) => e.dataset.state)).toEqual(["met", "not_met", "dropped", "unchecked"]);
     expect(words()).toContain(t("xiumi-projects.delivery_criteria_met", { met: 1, total: 3 }));
     expect(words()).toContain("go test ok");
+    expect(words()).toContain(`${t("xiumi-projects.delivery_blocks")}Announce it`);
     expect(words()).toContain(t("xiumi-projects.delivery_checks_failing"));
     expect(all(".xd-pull a").map((e) => e.getAttribute("href"))).toEqual(["https://example.com/pr/1"]);
     // the hub holds the task open, so the page does not offer to close it
@@ -187,7 +213,7 @@ describe("the runs", () => {
 describe("the changes", () => {
   const hunk = { old_start: 4, new_start: 4, header: "func a", lines: [" same", "-old", "+new", "\\ No newline"] };
   const diff = {
-    state: "ok", source: "branch", base: "origin/main", branch: "feat", machine_id: "mac", session_id: "s1", added: 61, deleted: 1, recorded: { commits: [HEAD], prs: [] },
+    state: "ok", source: "branch", base: "origin/main", base_hash: HEAD, branch: "feat", machine_id: "mac", session_id: "s1", added: 61, deleted: 1, recorded: { commits: [HEAD], prs: [] },
     files: [
       { path: "a.go", added: 1, deleted: 1, hunks: [hunk] },
       { path: "big.go", old_path: "large.go", added: 60, deleted: 0, deferred: true },
@@ -201,7 +227,7 @@ describe("the changes", () => {
     expect(all(".xd-file tr").map((e) => e.dataset.mark)).toEqual(["hunk", "same", "del", "add", "note"]);
     await click(named("large.go → big.go", ".xd-file-head"));
     const query = new URLSearchParams(deliveries(hub).at(-1));
-    expect(Object.fromEntries(query)).toMatchObject({ include: "diff", source: "branch", machine_id: "mac", session_id: "s1" });
+    expect(Object.fromEntries(query)).toMatchObject({ include: "diff", source: "branch", base: HEAD, machine_id: "mac", session_id: "s1" });
     expect(query.getAll("path")).toEqual(["big.go", "large.go"]);
     expect(words()).toContain("+whole");
     expect(words()).toContain(t("xiumi-projects.delivery_file_truncated"));
@@ -280,17 +306,89 @@ describe("the reviews", () => {
       { details: { a: { notes: "Goal", state_revision: 7 } as object }, refuse: (a) => (a.method === "PATCH" && clashes-- > 0 ? { status: 409, body: { error: "changed", code: "version_conflict" } } : undefined) },
       t("xiumi-projects.delivery_tab_reviews"),
     );
-    const area = document.querySelector("textarea")!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, " Looks close \n");
-      area.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => area.form!.requestSubmit());
-    await flush();
+    const area = type(" Looks close \n");
+    await submit(area);
     const wrote = `PATCH /tasks/a ${JSON.stringify({ notes: "Goal\n\n**Note 2026-03-10T12:00:00Z**\nLooks close", expected_version: 7 })}`;
     expect(writes(hub)).toEqual([wrote, wrote]);
     expect(area.value).toBe("");
     expect(deliveries(hub)).toHaveLength(2);
+  });
+
+  it.each([["left out", {}], ["0", { state_revision: 0 }]])("names the version it saw when that is %s", async (_, seen) => {
+    const hub = await open({ details: { a: { notes: "Goal", ...seen } as object } }, t("xiumi-projects.delivery_tab_reviews"));
+    await submit(type("Looks close"));
+    expect(writes(hub)).toEqual([`PATCH /tasks/a ${JSON.stringify({ notes: "Goal\n\n**Note 2026-03-10T12:00:00Z**\nLooks close", expected_version: 0 })}`]);
+  });
+
+  it("keeps a note being written across tabs, and closes the field while it is saved", async () => {
+    const hub = await open({}, t("xiumi-projects.delivery_tab_reviews"));
+    const other = () => click(named(t("xiumi-projects.delivery_tab_summary"), "[role=tab]"));
+    const back = () => click(named(t("xiumi-projects.delivery_tab_reviews"), "[role=tab]"));
+    type("Looks close");
+    await other();
+    await back();
+    expect(document.querySelector("textarea")!.value).toBe("Looks close");
+    // a save that fails gives the words back
+    hub.refuse = (a) => (a.method === "PATCH" ? { status: 503, body: { error: "away" } } : undefined);
+    await submit(document.querySelector("textarea")!);
+    expect(document.querySelector("textarea")!.disabled).toBe(false);
+    expect(document.querySelector("textarea")!.value).toBe("Looks close");
+    hub.refuse = undefined;
+    const release = holdBack(hub, (a) => a.method === "PATCH");
+    await submit(document.querySelector("textarea")!);
+    expect(document.querySelector("textarea")!.disabled).toBe(true);
+    await other();
+    await back();
+    expect(document.querySelector("textarea")!.disabled).toBe(true);
+    await release();
+    expect(document.querySelector("textarea")!.disabled).toBe(false);
+    expect(document.querySelector("textarea")!.value).toBe("");
+    expect(writes(hub)).toHaveLength(2);
+  });
+
+  it("does not take a note along to another task", async () => {
+    await open({ tasks: [task("a"), task("b")], state: state({ projects: [newProject("p1")], task_meta: { a: { project_id: "p1" }, b: { project_id: "p1" } } }) }, t("xiumi-projects.delivery_tab_reviews"));
+    type("Looks close");
+    act(() => navigate(taskAddress("p1", "b")));
+    await flush();
+    await click(named(t("xiumi-projects.delivery_tab_reviews"), "[role=tab]"));
+    expect(document.querySelector("textarea")!.value).toBe("");
+  });
+});
+
+describe("a slow part", () => {
+  it("never puts back what the overview was before it was read", async () => {
+    const hub = await open({ deliveries: { a: { overview: { description: "Before" } } } });
+    const release = holdBack(hub, (a) => Boolean(a.query?.includes("usage")));
+    await click(named(t("xiumi-projects.delivery_tab_usage"), "[role=tab]"));
+    hub.deliveries.a = { overview: { description: "After", task: { phase: "done" } }, reviews: { events: [{ kind: "note", by: "owner", text: "Added" }] } };
+    await click(named(t("xiumi-projects.delivery_refresh")));
+    await click(named(t("xiumi-projects.delivery_tab_summary"), "[role=tab]"));
+    expect(words()).toContain("After");
+    await release();
+    expect(words()).toContain("After");
+    expect(words()).not.toContain("Before");
+    await click(named(t("xiumi-projects.delivery_tab_reviews"), "[role=tab]"));
+    expect(all(".xd-event")).toHaveLength(1);
+  });
+
+  it("stops waiting for one manager's answer when another is chosen", async () => {
+    const hub = fakeHub({ tasks: [task("a")], deliveries: { a: { runs: { total: 0, items: [] } } } });
+    const release = holdBack(hub, (a) => Boolean(a.query));
+    let reader!: DeliveryReader;
+    const Probe = ({ manager }: { manager: string }) => {
+      reader = useDelivery("a", manager, undefined);
+      return null;
+    };
+    await act(async () => root.render(<Probe manager="one" />));
+    act(() => reader.load("runs"));
+    await flush();
+    expect(reader.parts.runs.busy).toBe(true);
+    await act(async () => root.render(<Probe manager="two" />));
+    expect(reader.parts.runs).toEqual({ busy: false });
+    act(() => reader.load("runs"));
+    await release();
+    expect(reader.parts.runs).toEqual({ busy: false, value: { total: 0, items: [] } });
   });
 });
 

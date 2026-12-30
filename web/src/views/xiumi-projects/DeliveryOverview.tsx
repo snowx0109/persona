@@ -89,7 +89,7 @@ export function DeliveryOverview({ overview: { task, description, criteria, bloc
       </section>
       {blocks && blocks.length > 0 && (
         <section>
-          <h3>{t("xiumi-projects.delivery_waits_for")}</h3>
+          <h3>{t("xiumi-projects.delivery_blocks")}</h3>
           <ul className="xd-plain">{blocks.map((b) => <li key={b.id}>{b.title}</li>)}</ul>
         </section>
       )}

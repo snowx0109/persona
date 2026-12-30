@@ -7,7 +7,7 @@ import { Pull } from "./DeliveryOverview";
 import { readFileDiff, type Diff, type FileDiff, type Hunk } from "./delivery";
 import { reasonText } from "./words";
 
-const SOURCES = ["branch", "session", "uncommitted", "branch_ref", "commit"] as const;
+const SOURCES = ["branch", "commits", "session", "uncommitted", "branch_ref", "commit"] as const;
 /** So few files are shown open. */
 const OPEN_FILES = 3;
 /** Lines drawn at once; the rest of a long file is one press away. */

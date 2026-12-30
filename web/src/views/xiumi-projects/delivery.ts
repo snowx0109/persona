@@ -49,6 +49,7 @@ export interface Overview {
   task: DeliveryTask;
   description: string;
   criteria: Criterion[];
+  /** Open tasks that wait for this one. */
   blocks?: { id: string; title: string }[] | null;
   /** The session that last worked on it. */
   session?: { machine_id: string; session_id: string };
@@ -170,6 +171,7 @@ export interface Diff {
   branch?: string;
   head?: string;
   base?: string;
+  base_hash?: string;
   files: FileDiff[];
   added: number;
   deleted: number;
@@ -230,6 +232,9 @@ export function useDelivery(id: string, manager: string | undefined, version: st
     const running = new AbortController();
     stop.current = running;
     under.current = new Set();
+    // What was read or being read belongs to another task; an aborted read would never say it ended.
+    setBase({ busy: true });
+    setParts(IDLE);
     return () => running.abort();
   }, [id, manager]);
 
@@ -270,7 +275,8 @@ export function useDelivery(id: string, manager: string | undefined, version: st
         (value) => {
           mine.delete(part);
           if (running.signal.aborted) return;
-          setBase({ value, busy: false });
+          // The hub read the task before the slow part, so what the drawer already shows may be newer.
+          setBase((held) => (held.value ? held : { value, busy: held.busy }));
           setParts((held) => ({ ...held, [part]: { value: value[part], busy: false } }));
         },
         (e: unknown) => {
@@ -294,6 +300,7 @@ export async function readFileDiff(id: string, manager: string | undefined, diff
     session_id: diff.session_id ?? "",
     source: diff.source ?? "",
     ...(diff.commit && { commit: diff.commit }),
+    ...(diff.base_hash && { base: diff.base_hash }),
   });
   return got.diff?.files.find((f) => f.path === file.path);
 }
@@ -308,7 +315,8 @@ export const readItems = (run: Pick<Run, "machine_id" | "session_id">, before: n
   api<ItemsPage>(`${sessionPath(run.machine_id, run.session_id)}/items?turns=20&lazy_images=1&include_before_clear=1${before === undefined ? "" : `&before_seq=${before}`}`, { signal, timeout: 45_000 });
 
 /** Adds a note at the end of the task's notes, where its Agent reads it too. The notes are read just before the write
- *  and the write names the version it saw, so an edit made meanwhile is never lost; one clash is tried again. */
+ *  and the write names the version it saw, so an edit made meanwhile is never lost; one clash is tried again. The hub
+ *  leaves out a version that is still 0. */
 export async function addNote(id: string, manager: string | undefined, text: string, now = new Date()): Promise<void> {
   const path = `/tasks/${encodeURIComponent(id)}`;
   const headers = header(manager);
@@ -317,7 +325,7 @@ export async function addNote(id: string, manager: string | undefined, text: str
     const mark = `**Note ${now.toISOString().replace(/\.\d+Z$/, "Z")}**`;
     const notes = `${(task.notes ?? "").trimEnd()}\n\n${mark}\n${text.trim()}`.trimStart();
     try {
-      await api(path, { method: "PATCH", headers, json: { notes, ...(task.state_revision && { expected_version: task.state_revision }) } });
+      await api(path, { method: "PATCH", headers, json: { notes, expected_version: task.state_revision ?? 0 } });
       return;
     } catch (e) {
       if (attempt > 0 || !(e instanceof ApiError) || e.code !== "version_conflict") throw e;
