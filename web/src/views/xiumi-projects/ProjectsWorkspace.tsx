@@ -18,6 +18,7 @@ import { NARROW, useMedia } from "../../lib/viewport";
 import { Button, IconButton, PageLoading, toast, useNow } from "../../ui/atoms";
 import { Empty } from "../../ui/Empty";
 import { TabPanel, Tabs } from "../../ui/Tabs";
+import { openTask, useOpenTask } from "./address";
 import { editTaskMeta, titleOfProject, projectsError, readProjects, useProjects } from "./api";
 import { inPlace, phaseMove, progressOf, projectResolver, type Row } from "./model";
 import { DatesDialog, placeTitle } from "./parts";
@@ -26,6 +27,7 @@ import { ProjectIssues } from "./ProjectIssues";
 import { ProjectOverview } from "./ProjectOverview";
 import { ProjectTree } from "./ProjectTree";
 import { dayOf, spanOf } from "./schedule";
+import { TaskDrawer } from "./TaskDrawer";
 import { ALL, UNFILED, type TaskMeta } from "./types";
 import { useProjectTasks, useTaskDetails } from "./use-project-tasks";
 import { ViewContext, type View } from "./view";
@@ -43,7 +45,8 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   const roster = useRoster();
   const chosen = useChosenManager();
   const shown = useShownManager();
-  const read = useProjectTasks(multiManager(roster) ? shown : (chosen ?? undefined));
+  const manager = multiManager(roster) ? shown : (chosen ?? undefined);
+  const read = useProjectTasks(manager);
   const { tasks, patch, reload } = read;
   const readOnly = useStore((s) => s.readOnlySession);
   const machines = useStore((s) => s.machines);
@@ -55,6 +58,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   const [dating, setDating] = useState<Row | null>(null);
 
   const place = id ?? ALL;
+  const opened = useOpenTask();
   const project = state?.projects.find((p) => p.id === place);
   const virtual = place === ALL || place === UNFILED;
   const shownTab: Tab = virtual && tab === "overview" ? "issues" : tab;
@@ -149,7 +153,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
     readOnly,
     machineName,
     span: (row) => spanOf(row, today),
-    open: (task) => navigate({ name: "tasks", id: task.id, manager: task.manager }),
+    open: (task) => openTask(place, task.id),
     move,
     file: (task, to) => saveMeta(task, { project_id: to }),
     schedule: saveMeta,
@@ -208,6 +212,16 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           {content}
         </div>
       </Frame>
+      {opened && (
+        <TaskDrawer
+          key={opened}
+          id={opened}
+          row={tasks.get(opened)}
+          manager={manager}
+          onClose={() => navigate({ name: "xiumi-projects", id: place }, true)}
+          onChanged={reload}
+        />
+      )}
       {dating && (
         <DatesDialog
           row={dating}

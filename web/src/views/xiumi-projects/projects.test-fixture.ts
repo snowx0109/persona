@@ -13,6 +13,7 @@ export const state = (over: Partial<ProjectsState> = {}): ProjectsState => ({ sc
 export interface Asked {
   method: string;
   path: string;
+  query?: string;
   body?: Record<string, unknown>;
 }
 
@@ -21,6 +22,10 @@ export interface FakeHub {
   tasks: TaskSummary[];
   details: Record<string, Partial<TaskDetailsResponse["task"]> & { blocks?: { id: string; title: string }[] }>;
   timelines: Record<string, TaskTimeline["events"]>;
+  /** Answers of a task's delivery, by task: what every one has, and each part by its name. */
+  deliveries: Record<string, { overview?: object; reviews?: object; runs?: object; usage?: object; diff?: object; file?: object }>;
+  /** Pages of a session's items, by "machine/session", the newest first. */
+  items: Record<string, object[]>;
   asked: Asked[];
   /** Holds the answer to a request back until it resolves. */
   hold?: (asked: Asked) => Promise<void> | undefined;
@@ -33,10 +38,12 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const sentPrefs = (prefs: ViewPrefs): ViewPrefs =>
   Object.fromEntries(Object.entries(prefs).filter(([key, value]) => key === "sort_desc" || (Array.isArray(value) ? value.length : value)));
 
+const without = (from: object | undefined, name: string): object => Object.fromEntries(Object.entries(from ?? {}).filter(([key]) => key !== name));
+
 const PROJECTS = "/api/v1/xiumi/projects";
 
 export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
-  const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, asked: [], ...over };
+  const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, deliveries: {}, items: {}, asked: [], ...over };
   const answer = (path: string, query: URLSearchParams, method: string, body?: Record<string, unknown>) => {
     if (path.startsWith(PROJECTS)) {
       if (method === "GET") return json({ state: hub.state });
@@ -61,6 +68,26 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       const closed = query.get("filter") === "closed";
       return json({ tasks: hub.tasks.filter((x) => (x.phase === "done" || x.phase === "cancelled") === closed), total: hub.tasks.length });
     }
+    const delivered = /^\/api\/v1\/xiumi\/tasks\/([^/]+)\/delivery$/.exec(path)?.[1];
+    if (delivered) {
+      const row = hub.tasks.find((x) => x.id === delivered);
+      const { overview, reviews, file, ...parts } = hub.deliveries[delivered] ?? {};
+      if (!row && !overview) return json({ error: "no such task", code: "task_not_found" }, 404);
+      const include = query.get("include");
+      const part = query.has("path") ? { diff: file } : include ? { [include]: parts[include as keyof typeof parts] } : {};
+      return json({
+        overview: { task: { ...row, ...(overview as { task?: object } | undefined)?.task }, description: "", criteria: [], ...without(overview, "task") },
+        reviews: { round: 0, events: [], ...reviews },
+        ...part,
+      });
+    }
+    const session = /^\/api\/v1\/sessions\/([^/]+)\/([^/]+)\/items$/.exec(path);
+    if (session) {
+      const pages = hub.items[`${session[1]}/${session[2]}`] ?? [];
+      const before = query.get("before_seq");
+      const page = pages[before === null ? 0 : pages.findIndex((p) => (p as { items: { seq: number }[] }).items[0]?.seq < Number(before))];
+      return page ? json(page) : json({ error: "offline", code: "machine_offline" }, 503);
+    }
     const [, id, part] = /^\/api\/v1\/tasks\/([^/]+)(\/timeline)?$/.exec(path) ?? [];
     const found = hub.tasks.find((x) => x.id === id);
     if (found && part) return json({ events: hub.timelines[id] ?? [] });
@@ -74,7 +101,7 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
   };
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://hub.example.com");
-    const asked: Asked = { method: init?.method ?? "GET", path: url.pathname, ...(typeof init?.body === "string" && { body: JSON.parse(init.body) as Record<string, unknown> }) };
+    const asked: Asked = { method: init?.method ?? "GET", path: url.pathname, ...(url.search && { query: url.search }), ...(typeof init?.body === "string" && { body: JSON.parse(init.body) as Record<string, unknown> }) };
     hub.asked.push(asked);
     const no = hub.refuse?.(asked);
     const reply = no ? json(no.body, no.status) : answer(asked.path, url.searchParams, asked.method, asked.body);
