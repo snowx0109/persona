@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
 	fullSHA  = "0123456789abcdef0123456789abcdef01234567"
 	otherSHA = "89abcdef0123456789abcdef0123456789abcdef"
+	forkSHA  = "fedcba9876543210fedcba9876543210fedcba98"
+	mainSHA  = "00112233445566778899aabbccddeeff00112233"
 )
 
 // fakeHub answers the inner routes from maps, keyed by path, and notes what it was asked.
@@ -212,6 +215,8 @@ func TestDeliveryRefusals(t *testing.T) {
 		"t1/delivery?path=a.go":                        {400, "invalid_request"},
 		open + "&session_id=s1":                        {400, "invalid_request"},
 		open + "&session_id=s1&source=commit&commit=x": {400, "invalid_request"},
+		open + "&session_id=s1&source=commits":         {400, "invalid_request"},
+		open + "&session_id=s1&source=branch&base=x":   {400, "invalid_request"},
 		open + "&source=branch":                        {400, "invalid_request"},
 		open + "&session_id=other&source=branch":       {400, "invalid_request"},
 	} {
@@ -258,6 +263,33 @@ func TestDeliveryRunsListEverySessionOnce(t *testing.T) {
 	}
 	if hub.times("/api/v1/sessions/mac/s1/items") != 0 || out.Usage != nil || out.Diff != nil {
 		t.Error("the runs alone read a history or a diff")
+	}
+}
+
+// The record is written with the hub's own type, so a renamed field fails here and not on the page.
+func TestDeliveryCountsSessionsKnownOnlyFromAHandoff(t *testing.T) {
+	hub := newFakeHub(t)
+	at := time.Date(2030, 1, 1, 3, 0, 0, 0, time.UTC)
+	handoffs, err := json.Marshal([]assistantwire.TodoContextHandoff{{
+		SourceMachine: "mac", SourceSession: "s1", TargetMachine: "mac", TargetSession: "s2", CreatedAt: at,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.on("/api/v1/tasks/t1", `{"task":{"id":"t1","agents":[`+agentJSON("s2", "2030-01-01T04:00:00Z", "")+`]},"handoffs":`+string(handoffs)+`}`)
+	hub.sessions(map[string]string{"s1": row(""), "s2": row("")})
+	hub.items("s1", `{"items":[{"id":"a","seq":1,"usage":[{"model":"m-1","in":1000}]}]}`)
+	hub.items("s2", `{"items":[{"id":"a","seq":1,"usage":[{"model":"m-1","in":10}]}]}`)
+	out := hub.ok("t1/delivery?include=runs,usage")
+	var got []string
+	for _, r := range out.Runs.Items {
+		got = append(got, r.SessionID+" "+r.LinkedAt)
+	}
+	if want := []string{"s1 2030-01-01T03:00:00Z", "s2 2030-01-01T04:00:00Z"}; !slices.Equal(got, want) {
+		t.Errorf("runs = %v, want %v", got, want)
+	}
+	if u := out.Usage; u.Partial || u.Total != 2 || u.Counted != 2 || u.Tokens.Input != 1010 {
+		t.Errorf("usage = %+v", u)
 	}
 }
 
@@ -391,6 +423,84 @@ func TestDeliveryDiffListsFilesAndOpensOne(t *testing.T) {
 	one := hub.ok("t1/delivery?include=diff&path=big.go&machine_id=mac&session_id=s1&source=branch").Diff
 	if len(one.Files) != 1 || !one.Files[0].Truncated || len(one.Files[0].Hunks[0].Lines) != maxFileLines {
 		t.Errorf("opened file has %d files, truncated %v", len(one.Files), one.Files[0].Truncated)
+	}
+}
+
+// A fork's line of work is far ahead of the default branch. A task on it shows its own commits and not the fork.
+func TestDeliveryDiffLeavesOutWhatTheBranchHeldBefore(t *testing.T) {
+	logged := func(hash, date string) string { return fmt.Sprintf(`{"hash":%q,"date":%q}`, hash, date) }
+	mine, last := logged(fullSHA, "2030-01-01T02:00:00+01:00"), logged(otherSHA, "2030-01-01T09:00:00Z")
+	fork, base := logged(forkSHA, "2029-12-01T00:00:00Z"), logged(mainSHA, "2029-01-01T00:00:00Z")
+	head := func(more string) string { return `,"pr_status":{"head_oid":"` + otherSHA + `"` + more + `}` }
+	for name, tc := range map[string]struct {
+		facts, log, branches   string
+		dirty, gone            bool
+		source, compared, base string
+	}{
+		"commits since the task began": {log: last + "," + mine + "," + fork + "," + base, source: "commits", compared: "commit " + fullSHA + "^", base: "own"},
+		"a recorded commit from before it was linked": {facts: head(""), log: logged(otherSHA, "2029-12-30T00:00:00Z") + "," + fork + "," + base,
+			source: "commits", compared: "commit " + otherSHA + "^", base: "own"},
+		"every commit is the task's":  {log: last + "," + mine + "," + base + "," + fork, source: "branch", compared: "branch ", base: "origin/main"},
+		"the log cannot be read":      {source: "branch", compared: "branch ", base: "origin/main"},
+		"only files not committed":    {log: fork + "," + base, dirty: true, source: "uncommitted", compared: "uncommitted ", base: "own"},
+		"nothing is the task's":       {log: fork + "," + base, source: "branch", compared: "branch ", base: "origin/main"},
+		"the pull request's base":     {facts: head(`,"base_oid":"` + forkSHA + `"`), source: "branch", compared: "branch " + forkSHA, base: "own"},
+		"the branch it follows":       {branches: `{"name":"feat","upstream":"origin/fork"}`, log: last + "," + fork, source: "branch", compared: "branch origin/fork", base: "origin/fork"},
+		"its own copy is no base":     {branches: `{"name":"feat","upstream":"origin/feat"}`, log: last + "," + fork, source: "commits", compared: "commit " + otherSHA + "^", base: "own"},
+		"the default branch is known": {branches: `{"name":"feat","upstream":"origin/main"}`, log: last + "," + fork, source: "commits", compared: "commit " + otherSHA + "^", base: "own"},
+		"gone, with a base":           {facts: head(`,"base_oid":"` + forkSHA + `"`), gone: true, source: "branch_ref", compared: "branch " + forkSHA, base: "own"},
+		"gone, with a commit":         {facts: head(""), gone: true, source: "commit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := newFakeHub(t)
+			hub.task(agentJSON("s1", "2030-01-01T01:00:00Z", ""), tc.facts)
+			hub.sessions(map[string]string{"s1": row(`,"cwd":"/work/s1","repo_root":"/repo","branch":"feat"`)})
+			compared := ""
+			hub.review(func(q url.Values) (int, string) {
+				scope, base := q.Get("scope"), q.Get("base")
+				if tc.gone && q.Get("cwd") == "/work/s1" {
+					return 409, `{"code":"no_folder"}`
+				}
+				if scope == "session" {
+					return 409, `{"code":"no_checkpoint"}`
+				}
+				if scope == "uncommitted" && !tc.dirty {
+					return 200, `{"files":[]}`
+				}
+				compared = scope + " " + base
+				at := `"short":"own","hash":"` + forkSHA + `"`
+				if scope == "branch" && base == "" {
+					at = `"ref":"origin/main","hash":"` + mainSHA + `"`
+				} else if scope == "branch" {
+					at += `,"ref":"` + base + `"`
+				}
+				return 200, `{"base":{` + at + `},"head":{"short":"abc","branch":"feat"},"files":[{"path":"a.go","added":1}]}`
+			})
+			if tc.log != "" {
+				hub.on("/api/v1/machines/mac/git/log", `{"commits":[`+tc.log+`]}`)
+			}
+			hub.on("/api/v1/machines/mac/git/branches", `{"default":"main","branches":[`+tc.branches+`]}`)
+			hub.on("/api/v1/machines/mac/git/show", `{"files":[{"path":"a.go","added":1}]}`)
+			diff := hub.ok("t1/delivery?include=diff").Diff
+			if diff.State != "ok" || diff.Source != tc.source || diff.Base != tc.base {
+				t.Errorf("diff = %+v, want %s from %q", diff, tc.source, tc.base)
+			}
+			if tc.dirty || tc.source == "commit" || name == "nothing is the task's" {
+				return
+			}
+			if compared != tc.compared {
+				t.Errorf("compared %q, want %q", compared, tc.compared)
+			}
+			// One file is read against the same commit, wherever the branches have moved since.
+			hub.ok("t1/delivery?include=diff&path=a.go&machine_id=mac&session_id=s1&source=" + diff.Source + "&base=" + diff.BaseHash)
+			want := "commit " + diff.BaseHash
+			if tc.gone {
+				want = "branch " + diff.BaseHash
+			}
+			if compared != want {
+				t.Errorf("one file compared %q, want %q", compared, want)
+			}
+		})
 	}
 }
 

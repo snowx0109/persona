@@ -14,10 +14,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// What the changes of a diff were read from. A branch is compared with the one it started from; in branch_ref the
-// worktree is gone and its branch is read from the repository it belonged to.
+// What the changes of a diff were read from. A branch is compared with the one it started from; commits leaves out what
+// the branch held before the task; in branch_ref the worktree is gone and its branch is read from the repository it
+// belonged to.
 const (
 	fromBranch      = "branch"
+	fromCommits     = "commits"
 	fromSession     = "session"
 	fromUncommitted = "uncommitted"
 	fromBranchRef   = "branch_ref"
@@ -40,6 +42,7 @@ const (
 	maxLineBytes   = 2000
 	maxPlaces      = 4
 	maxPaths       = 2
+	maxLog         = 200
 	prWait         = 8 * time.Second
 )
 
@@ -52,14 +55,16 @@ var (
 type diffPart struct {
 	// State is ok, empty, unbound (no run has a folder) or the reason nothing could be read. Recorded and PR are filled
 	// in every state.
-	State          string     `json:"state"`
-	Source         string     `json:"source,omitempty"`
-	MachineID      string     `json:"machine_id,omitempty"`
-	SessionID      string     `json:"session_id,omitempty"`
-	Commit         string     `json:"commit,omitempty"`
-	Branch         string     `json:"branch,omitempty"`
-	Head           string     `json:"head,omitempty"`
-	Base           string     `json:"base,omitempty"`
+	State     string `json:"state"`
+	Source    string `json:"source,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Head      string `json:"head,omitempty"`
+	Base      string `json:"base,omitempty"`
+	// BaseHash is the commit the files were compared with, which a file asked for later names again.
+	BaseHash       string     `json:"base_hash,omitempty"`
 	Files          []fileDiff `json:"files"`
 	Added          int        `json:"added"`
 	Deleted        int        `json:"deleted"`
@@ -90,11 +95,15 @@ type recorded struct {
 	Commits []string        `json:"commits"`
 	PRURL   string          `json:"pr_url,omitempty"`
 	PRs     json.RawMessage `json:"prs"`
+
+	// base is the tip of the branch the pull request goes into, and since is when the task's first session began.
+	base, since string
 }
 
 type prFacts struct {
 	URL     string `json:"url"`
 	HeadOID string `json:"head_oid"`
+	BaseOID string `json:"base_oid"`
 }
 
 // livePR is the pull request of the folder's branch, read when the task has recorded none.
@@ -110,8 +119,8 @@ type livePR struct {
 // diffFile is one file whose hunks are asked for. The session names the folder: a client never sends a path of a
 // computer's own.
 type diffFile struct {
-	machine, session, source, commit string
-	paths                            []string
+	machine, session, source, commit, base string
+	paths                                  []string
 }
 
 type gitShow struct {
@@ -134,7 +143,7 @@ func askedFile(query url.Values, parts []string) (*diffFile, error) {
 	}
 	file := diffFile{
 		machine: query.Get("machine_id"), session: query.Get("session_id"), source: query.Get("source"),
-		commit: query.Get("commit"), paths: paths,
+		commit: query.Get("commit"), base: query.Get("base"), paths: paths,
 	}
 	switch {
 	case !slices.Contains(parts, partDiff):
@@ -145,10 +154,12 @@ func askedFile(query url.Values, parts []string) (*diffFile, error) {
 		return nil, invalid("the path is not valid")
 	case file.machine == "" || file.session == "":
 		return nil, invalid("path needs machine_id and session_id")
-	case !slices.Contains([]string{fromBranch, fromSession, fromUncommitted, fromBranchRef, fromCommit}, file.source):
+	case !slices.Contains([]string{fromBranch, fromCommits, fromSession, fromUncommitted, fromBranchRef, fromCommit}, file.source):
 		return nil, invalid("the source is not valid")
 	case file.source == fromCommit && !fullHash.MatchString(file.commit):
 		return nil, invalid("the commit is not valid")
+	case (file.base != "" || file.source == fromCommits) && !fullHash.MatchString(file.base):
+		return nil, invalid("the base is not valid")
 	}
 	return &file, nil
 }
@@ -207,9 +218,29 @@ func placesOf(runs runsPart) []run {
 // diff tries what says most about the run first: its branch, then what the session itself changed, then the files not
 // committed yet. When the folder is gone the repository may still have the branch or a commit the task recorded.
 func (r run) diff(ctx context.Context, hub hubReader, kept recorded) diffPart {
-	failed := ""
-	for _, source := range []string{fromBranch, fromSession, fromUncommitted} {
-		out, err := r.review(ctx, hub, source, nil)
+	sources, failed := []string{fromBranch, fromSession, fromUncommitted}, ""
+	if kept.base != "" {
+		out, err := r.review(ctx, hub, fromBranch, kept.base, nil)
+		if err == nil && out.State == diffOK {
+			return out
+		}
+		if err == nil {
+			// The pull request has it all. The default branch may be farther away and would show others' work.
+			sources, failed = sources[1:], diffEmpty
+		}
+	}
+	var whole *diffPart
+	for _, source := range sources {
+		out, err := r.review(ctx, hub, source, "", nil)
+		if err == nil && out.State == diffOK && source == fromBranch {
+			own, found := r.own(ctx, hub, out, kept)
+			if !found {
+				// Nothing here says which commits are the task's, so the whole branch is the last thing to show.
+				whole, failed = &out, diffEmpty
+				continue
+			}
+			out = own
+		}
 		if err == nil && out.State == diffOK {
 			return out
 		}
@@ -227,24 +258,133 @@ func (r run) diff(ctx context.Context, hub hubReader, kept recorded) diffPart {
 			failed = reason
 		}
 	}
-	if failed == whyNoFolder && r.repoRoot != "" && r.repoRoot != r.Cwd && r.Branch != "" {
-		if out, err := r.review(ctx, hub, fromBranchRef, nil); err == nil && out.State == diffOK {
-			return out
-		}
+	if whole != nil {
+		return *whole
 	}
-	if failed == whyNoFolder || failed == diffEmpty {
-		for _, hash := range kept.Commits {
-			if out, err := r.show(ctx, hub, hash, nil); err == nil && out.State == diffOK {
-				return out
-			}
-		}
+	if out, ok := r.left(ctx, hub, kept, failed); ok {
+		return out
 	}
 	return diffPart{State: failed, MachineID: r.MachineID, SessionID: r.SessionID, Branch: r.Branch, Files: []fileDiff{}}
 }
 
-func (r run) review(ctx context.Context, hub hubReader, source string, paths []string) (diffPart, error) {
+// left reads what outlives the folder. A recorded commit comes before the branch as a whole, which may hold a fork's
+// other work, and after the branch compared with a base that is known.
+func (r run) left(ctx context.Context, hub hubReader, kept recorded, failed string) (diffPart, bool) {
+	if failed != whyNoFolder && failed != diffEmpty {
+		return diffPart{}, false
+	}
+	branch := func(base string) (diffPart, bool) {
+		out, err := r.review(ctx, hub, fromBranchRef, base, nil)
+		return out, err == nil && out.State == diffOK
+	}
+	kin := failed == whyNoFolder && r.repoRoot != "" && r.repoRoot != r.Cwd && r.Branch != ""
+	if kin && kept.base != "" {
+		if out, ok := branch(kept.base); ok {
+			return out, true
+		}
+	}
+	if kin {
+		if base := r.upstream(ctx, hub, r.repoRoot, r.Branch); base != "" {
+			if out, ok := branch(base); ok {
+				return out, true
+			}
+		}
+	}
+	for _, hash := range kept.Commits {
+		if out, err := r.show(ctx, hub, hash, nil); err == nil && out.State == diffOK {
+			return out, true
+		}
+	}
+	if kin {
+		return branch("")
+	}
+	return diffPart{}, false
+}
+
+// own narrows a branch compared with the default one to the task's part of it. A branch made from a fork's line of
+// work holds everything that line has ahead of the default branch, none of which is the task's. It reports false when
+// the branch has such commits and none is known to be the task's.
+func (r run) own(ctx context.Context, hub hubReader, whole diffPart, kept recorded) (diffPart, bool) {
+	if base := r.upstream(ctx, hub, r.Cwd, whole.Branch); base != "" && base != whole.Base {
+		if out, err := r.review(ctx, hub, fromBranch, base, nil); err == nil && out.State == diffOK {
+			return out, true
+		}
+	}
+	var log struct {
+		Commits []struct {
+			Hash string `json:"hash"`
+			Date string `json:"date"`
+		} `json:"commits"`
+	}
+	query := url.Values{"cwd": {r.Cwd}, "limit": {strconv.Itoa(maxLog)}}
+	if err := hub.get(ctx, machinePath(r.MachineID, "/git/log"), query, &log); err != nil {
+		return whole, true
+	}
+	// The log runs back from the newest commit. A commit is the task's when it was recorded or written since the
+	// first session began: a recorded one is often only the last of several.
+	oldest, others := "", false
+	for _, c := range log.Commits {
+		if c.Hash == whole.BaseHash {
+			break
+		}
+		if slices.Contains(kept.Commits, c.Hash) || !zeroTime(kept.since) && !before(c.Date, kept.since) {
+			oldest = c.Hash
+		} else {
+			others = true
+		}
+	}
+	switch {
+	case !others:
+		return whole, true
+	case oldest == "":
+		return whole, false
+	}
+	out, err := r.review(ctx, hub, fromCommits, oldest+"^", nil)
+	out.Commit = oldest
+	if err != nil || out.State != diffOK {
+		return whole, false
+	}
+	return out, true
+}
+
+// upstream is the branch that branch follows, when that is another one than its own copy or the default branch.
+func (r run) upstream(ctx context.Context, hub hubReader, cwd, branch string) string {
+	var got struct {
+		Default  string `json:"default"`
+		Branches []struct {
+			Name     string `json:"name"`
+			Remote   bool   `json:"remote"`
+			Upstream string `json:"upstream"`
+		} `json:"branches"`
+	}
+	if branch == "" || hub.get(ctx, machinePath(r.MachineID, "/git/branches"), url.Values{"cwd": {cwd}}, &got) != nil {
+		return ""
+	}
+	for _, b := range got.Branches {
+		if b.Remote || b.Name != branch {
+			continue
+		}
+		// A remote's branch is named with the remote before it.
+		_, name, _ := strings.Cut(b.Upstream, "/")
+		for _, same := range []string{branch, got.Default} {
+			if same != "" && (b.Upstream == same || name == same) {
+				return ""
+			}
+		}
+		return b.Upstream
+	}
+	return ""
+}
+
+// review compares the run's folder. base is the branch or commit to compare with, or empty for the source's own.
+func (r run) review(ctx context.Context, hub hubReader, source, base string, paths []string) (diffPart, error) {
 	query := url.Values{"cwd": {r.Cwd}, "scope": {source}}
+	if base != "" {
+		query.Set("base", base)
+	}
 	switch source {
+	case fromCommits:
+		query.Set("scope", proto.ReviewCommit)
 	case fromSession:
 		query.Set("session", r.SessionID)
 	case fromBranchRef:
@@ -261,7 +401,10 @@ func (r run) review(ctx context.Context, hub hubReader, source string, paths []s
 	}
 	out := diffPart{
 		State: diffOK, Source: source, MachineID: r.MachineID, SessionID: r.SessionID, Branch: r.Branch,
-		Base: first(got.Base.Ref, got.Base.Short), FilesTruncated: got.Truncated, Files: make([]fileDiff, 0, len(got.Files)),
+		Base: first(got.Base.Ref, got.Base.Short), BaseHash: got.Base.Hash, FilesTruncated: got.Truncated, Files: make([]fileDiff, 0, len(got.Files)),
+	}
+	if fullHash.MatchString(out.Base) {
+		out.Base = first(got.Base.Short, out.Base[:9])
 	}
 	if got.Head != nil {
 		out.Head = got.Head.Short
@@ -369,8 +512,13 @@ func (a diffFile) read(ctx context.Context, hub hubReader, runs runsPart, kept r
 	}
 	var err error
 	switch {
+	case a.source == fromBranch && a.base != "":
+		// The base is where the branch left, so it is compared with as it is.
+		out, err = r.review(ctx, hub, fromCommits, a.base, a.paths)
+	case a.source == fromSession:
+		out, err = r.review(ctx, hub, a.source, "", a.paths)
 	case a.source != fromCommit:
-		out, err = r.review(ctx, hub, a.source, a.paths)
+		out, err = r.review(ctx, hub, a.source, a.base, a.paths)
 	case slices.Contains(kept.Commits, a.commit):
 		out, err = r.show(ctx, hub, a.commit, a.paths)
 	default:
@@ -394,6 +542,9 @@ func (t taskAnswer) recorded(runs runsPart) recorded {
 	prs := []json.RawMessage{}
 	if facts.PRStatus != nil {
 		add(facts.PRStatus.HeadOID)
+		if fullHash.MatchString(facts.PRStatus.BaseOID) {
+			out.base = facts.PRStatus.BaseOID
+		}
 		prs = append(prs, t.raw.Task["pr_status"])
 	}
 	var others []json.RawMessage
@@ -424,6 +575,14 @@ func (t taskAnswer) recorded(runs runsPart) recorded {
 		}
 	}
 	out.PRs, _ = json.Marshal(prs)
+	for _, r := range runs.Items {
+		// A session may have worked before it was linked to the task.
+		for _, at := range []string{r.LinkedAt, r.StartedAt} {
+			if zeroTime(out.since) || before(at, out.since) {
+				out.since = at
+			}
+		}
+	}
 	for _, r := range slices.Backward(runs.Items) {
 		if r.Role == roleWork && r.Branch != "" {
 			out.Branch = r.Branch

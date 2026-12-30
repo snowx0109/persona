@@ -122,11 +122,11 @@ type taskAgent struct {
 }
 
 type taskHandoff struct {
-	FromMachine string `json:"from_machine"`
-	FromSession string `json:"from_session"`
-	ToMachine   string `json:"to_machine"`
-	ToSession   string `json:"to_session"`
-	CreatedAt   string `json:"created_at"`
+	SourceMachine string `json:"source_machine"`
+	SourceSession string `json:"source_session"`
+	TargetMachine string `json:"target_machine"`
+	TargetSession string `json:"target_session"`
+	CreatedAt     string `json:"created_at"`
 }
 
 type taskLink struct {

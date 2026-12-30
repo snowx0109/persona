@@ -116,8 +116,11 @@ func (t taskAnswer) sessions() []run {
 		})
 	}
 	for _, h := range t.facts.Handoffs {
-		add(run{MachineID: h.FromMachine, SessionID: h.FromSession, Role: roleWork, LinkedAt: h.CreatedAt})
-		add(run{MachineID: h.ToMachine, SessionID: h.ToSession, Role: roleWork, LinkedAt: h.CreatedAt})
+		add(run{MachineID: h.SourceMachine, SessionID: h.SourceSession, Role: roleWork, LinkedAt: h.CreatedAt})
+		// Its own link says when the receiver joined; the record's time would put it level with the one before it.
+		if _, linked := at[[2]string{h.TargetMachine, h.TargetSession}]; !linked {
+			add(run{MachineID: h.TargetMachine, SessionID: h.TargetSession, Role: roleWork, LinkedAt: h.CreatedAt})
+		}
 	}
 	slices.SortStableFunc(list, func(a, b run) int { return compareTimes(a.LinkedAt, b.LinkedAt) })
 	for i := range list {
