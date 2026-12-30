@@ -33,6 +33,17 @@ const (
 	stageRejected     = "rejected"
 	stageWaitingOwner = "waiting_owner"
 	stageCancelled    = "cancelled"
+	// gateClosed: the task was closed without the owner's acceptance.
+	gateClosed = "closed"
+)
+
+// Why a run is in its state, where the pipeline has no word for it.
+const (
+	reasonEarlyCheck   = "early_check" // the supervisor asks for the owner's look while stages are left
+	reasonQuestion     = "question"    // the supervisor asked the owner something
+	reasonStageBlocked = "stage_blocked"
+	reasonStarting     = "starting"     // the first Agent was asked for
+	reasonStartFailed  = "start_failed" // and did not come up; Detail says why
 )
 
 // Where the work goes next.
@@ -48,6 +59,9 @@ const (
 	actionCancel   = "cancel"
 	actionDispatch = "dispatch"
 )
+
+// doneByReview is who closed a task that a review closed.
+const doneByReview = "review"
 
 // workflowRunView is GET /api/v1/xiumi/tasks/{id}/workflow. State always says something: a pipeline that cannot be read is
 // unavailable with the reason, never a failed request.
@@ -110,10 +124,11 @@ type runStage struct {
 }
 
 // acceptanceRun is the owner's acceptance after the last stage. Checking: the supervisor looks at the result first, which the
-// owner need not wait for.
+// owner need not wait for. BySupervisor: it was the supervisor that closed the task, and not the hub by itself.
 type acceptanceRun struct {
-	State    string `json:"state"`
-	Checking bool   `json:"checking,omitempty"`
+	State        string `json:"state"`
+	Checking     bool   `json:"checking,omitempty"`
+	BySupervisor bool   `json:"by_supervisor,omitempty"`
 }
 
 // nextStep is what follows the current stage: To with Stage when it passes, and RejectTo with RejectStage when its
@@ -221,6 +236,15 @@ func (s *workflowService) run(ctx context.Context, hub hubReader, id string) wor
 	} else {
 		out.State = runNotStarted
 	}
+	if out.State == runWaitingAgent {
+		switch {
+		case task.facts.Task.StartError != "":
+			out.Reason, out.Detail = reasonStartFailed, task.facts.Task.StartError
+		case task.facts.Task.agentStarting(st.TaskMeta[id], s.now()):
+			out.Reason = reasonStarting
+			return out
+		}
+	}
 	if err == nil && !task.facts.Task.closed() && (pipeline == nil || !pipeline.Pipeline.active() || out.State == runWaitingAgent) {
 		roles, missing := readRoles(ctx, hub)
 		list := listWorkflows(st, roles, missing)
@@ -258,15 +282,18 @@ func (v *workflowRunView) project(task taskFacts, in pipelineAnswer, meta taskMe
 	if !p.active() || task.closed() {
 		return
 	}
-	if p.State == assistantwire.RolePipelineNeedsUser && p.Delivery == nil && task.Phase != "waiting" {
+	// Each of these is offered only where the pipeline's own route takes it.
+	if p.State == assistantwire.RolePipelineNeedsUser && p.Delivery == nil && slices.Contains(sum.SuggestedActions, assistantwire.RolePipelineRecoveryActionRetryStage) {
 		v.Actions = append(v.Actions, actionResume)
 	}
-	if p.State == assistantwire.RolePipelineRunning && p.Stages[p.Current].PersonalAgent != nil && p.PersonalTurn == nil {
+	if p.Stages[p.Current].PersonalAgent != nil && p.PersonalTurn != nil && p.PersonalTurn.ID == "" {
 		v.Actions = append(v.Actions, actionDispatch)
 	}
-	v.Actions = append(v.Actions, actionCancel)
-	if v.State == runRunning && v.Reason == "" {
-		// Nothing is wrong, and starting a stage again would interrupt an Agent at work.
+	if p.State != assistantwire.RolePipelinePendingReview {
+		v.Actions = append(v.Actions, actionCancel)
+	}
+	if v.State == runRunning && v.Reason == "" || v.State == runWaitingAgent {
+		// Nothing is wrong, and starting a stage again would interrupt an Agent at work; or there is no Agent to do it.
 		return
 	}
 	for _, kind := range sum.SuggestedActions {
@@ -287,6 +314,13 @@ func (p *pipelineDoc) runState(task taskFacts, sum *assistantwire.RolePipelineSu
 		return runCompleted, ""
 	case task.Phase == "cancelled":
 		return runCancelled, ""
+	case p.active() && effective == assistantwire.RolePipelineEffectiveStateNeedsUser:
+		// The pipeline puts an open question before everything else, and the task's card says the same.
+		return runBlocked, p.blockedReason(reasonQuestion)
+	case p.active() && p.HandedOffToSupervisor && effective == assistantwire.RolePipelineEffectiveStateBlocked:
+		return runBlocked, p.blockedReason(reasonStageBlocked)
+	case asked && p.active() && p.State != assistantwire.RolePipelinePendingReview:
+		return runWaitingOwner, reasonEarlyCheck
 	case asked:
 		return runWaitingOwner, ""
 	case p.State == assistantwire.RolePipelineCompleted:
@@ -305,8 +339,8 @@ func (p *pipelineDoc) runState(task taskFacts, sum *assistantwire.RolePipelineSu
 		return runWaitingAgent, ""
 	}
 	switch effective {
-	case assistantwire.RolePipelineEffectiveStateNeedsUser, assistantwire.RolePipelineEffectiveStateBlocked:
-		return runBlocked, p.blockedReason()
+	case assistantwire.RolePipelineEffectiveStateBlocked:
+		return runBlocked, p.blockedReason(reasonStageBlocked)
 	case assistantwire.RolePipelineEffectiveStateReceiptMissing, assistantwire.RolePipelineEffectiveStateInterrupted,
 		assistantwire.RolePipelineEffectiveStateUsageLimit, assistantwire.RolePipelineEffectiveStateFailed:
 		// The manager retries these by itself first, and says when it needs the owner.
@@ -318,15 +352,15 @@ func (p *pipelineDoc) runState(task taskFacts, sum *assistantwire.RolePipelineSu
 	return runRunning, ""
 }
 
-// blockedReason tells a check that has no more rounds to send the work back from a stage that is stuck.
-func (p *pipelineDoc) blockedReason() string {
+// blockedReason tells a check that has no more rounds to send the work back from any other reason to stop.
+func (p *pipelineDoc) blockedReason(other string) string {
 	if n := len(p.Attempts); n > 0 {
 		last := p.Attempts[n-1]
 		if last.StageIndex == p.Current && last.Accepted && last.Verdict == assistantwire.RoleVerdictChanges {
 			return "rounds_used_up"
 		}
 	}
-	return "stage_blocked"
+	return other
 }
 
 func (p *pipelineDoc) stage(i int, sum *assistantwire.RolePipelineSummary, state string) runStage {
@@ -338,16 +372,17 @@ func (p *pipelineDoc) stage(i int, sum *assistantwire.RolePipelineSummary, state
 		done, sentBack = sum.Stages[i].Done, sum.Stages[i].SentBack
 	}
 	ended := state == runCompleted || state == runCancelled
-	out.Current = i == p.Current && !ended && state != runWaitingOwner && state != runReviewing
+	passed := p.State == assistantwire.RolePipelinePendingReview || p.State == assistantwire.RolePipelineCompleted
+	out.Current = i == p.Current && !ended && !passed
 	switch {
 	case out.Current && state == runBlocked:
 		out.State = stageWaitingOwner
-	case out.Current && (state == runRunning || state == runPaused):
+	case out.Current && state != runWaitingAgent:
 		out.State = stageRunning
 	case out.Current:
 	case sentBack:
 		out.State = stageRejected
-	case done, state == runWaitingOwner && p.State == assistantwire.RolePipelinePendingReview, state == runReviewing:
+	case done, passed:
 		out.State = stagePassed
 	case ended:
 		out.State = stageCancelled
@@ -392,10 +427,26 @@ func (v *workflowRunView) gate(task taskFacts, required, asked bool) {
 		v.Gate.State = stageWaitingOwner
 		v.Gate.Checking = !asked && task.Supervisor != ""
 	case runCompleted:
-		v.Gate.State = stagePassed
+		switch {
+		case task.Phase != "done":
+		case task.ownerAccepted():
+			v.Gate.State = stagePassed
+		default:
+			v.Gate.State, v.Gate.BySupervisor = gateClosed, task.DoneBy == doneByReview
+		}
 	case runCancelled:
 		v.Gate.State = stageCancelled
 	}
+}
+
+// ownerAccepted: the owner closed the task or passed the check they were asked for. A pass is recorded as a review too, so
+// it is told from the supervisor's own closing by that review having asked for the owner.
+func (t taskFacts) ownerAccepted() bool {
+	if t.DoneBy != doneByReview || t.Supervision == nil {
+		return t.DoneBy == ""
+	}
+	n := len(t.Supervision.Reviews)
+	return n > 0 && t.Supervision.Reviews[n-1].Verdict == "accepted" && t.Supervision.Reviews[n-1].UserCheck
 }
 
 func (v *workflowRunView) next(p *pipelineDoc, required bool) {
@@ -406,7 +457,8 @@ func (v *workflowRunView) next(p *pipelineDoc, required bool) {
 	switch v.State {
 	case runCompleted, runCancelled:
 		return
-	case runWaitingOwner, runReviewing:
+	}
+	if p.State == assistantwire.RolePipelinePendingReview || p.State == assistantwire.RolePipelineCompleted {
 		v.Next = &nextStep{To: toFinish}
 		return
 	}

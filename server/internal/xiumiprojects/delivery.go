@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -95,23 +96,27 @@ type taskAnswer struct {
 }
 
 type taskFacts struct {
-	Title           string           `json:"title"`
-	Phase           string           `json:"phase"`
-	PartOf          string           `json:"part_of"`
-	Direction       string           `json:"effective_direction_id"`
-	Supervisor      string           `json:"supervisor"`
-	Origin          string           `json:"origin"`
-	Notes           string           `json:"notes"`
-	Agents          []taskAgent      `json:"agents"`
-	Supervision     *taskSupervision `json:"supervision"`
-	Ask             *taskAsk         `json:"ask"`
-	Check           *taskCheck       `json:"check"`
-	PRURL           string           `json:"pr_url"`
-	PRStatus        *prFacts         `json:"pr_status"`
-	OtherPRs        []prFacts        `json:"other_prs"`
-	DoneBy          string           `json:"done_by"`
-	DoneReason      string           `json:"done_reason"`
-	CancelledReason string           `json:"cancelled_reason"`
+	Title       string           `json:"title"`
+	Phase       string           `json:"phase"`
+	PartOf      string           `json:"part_of"`
+	Direction   string           `json:"effective_direction_id"`
+	Supervisor  string           `json:"supervisor"`
+	Origin      string           `json:"origin"`
+	Notes       string           `json:"notes"`
+	Agents      []taskAgent      `json:"agents"`
+	Supervision *taskSupervision `json:"supervision"`
+	Ask         *taskAsk         `json:"ask"`
+	Check       *taskCheck       `json:"check"`
+	PRURL       string           `json:"pr_url"`
+	PRStatus    *prFacts         `json:"pr_status"`
+	OtherPRs    []prFacts        `json:"other_prs"`
+	StartError  string           `json:"start_error"`
+	Brief       struct {
+		WorkMode assistantwire.WorkMode `json:"work_mode_now"`
+	} `json:"brief"`
+	DoneBy          string `json:"done_by"`
+	DoneReason      string `json:"done_reason"`
+	CancelledReason string `json:"cancelled_reason"`
 }
 
 type taskAgent struct {

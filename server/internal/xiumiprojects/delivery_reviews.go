@@ -82,6 +82,7 @@ type taskReview struct {
 	Headline         string            `json:"headline"`
 	Recommend        string            `json:"recommend"`
 	EvidenceDetail   string            `json:"evidence_detail"`
+	UserCheck        bool              `json:"user_check"`
 	OwnerResponse    string            `json:"owner_response"`
 	OwnerResponseAt  string            `json:"owner_response_at"`
 	VerifiedDelivery *struct {

@@ -101,5 +101,6 @@
     "owner": "I do. When the workflow's last stage passes, check the result and leave it for my own check (task_review accepted with user_check=true). Do not close the task for me.",
     "supervisor": "The supervisor may close the task once the workflow's last stage passes.",
     "reason": "Chosen with the workflow the task was started on."
-  }
+  },
+  "first_prompt": "You take the first stage of this task's workflow. The stage arrives as the next message in this session. Until then change nothing and report nothing: reply that you are ready, and wait."
 }

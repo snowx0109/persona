@@ -3,11 +3,14 @@ package xiumiprojects
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -17,6 +20,10 @@ import (
 // startWait bounds a whole start. It goes on when the page is closed: stopping half way would leave a task that is
 // recorded as started without a pipeline, or the other way round.
 const startWait = 2 * time.Minute
+
+// agentWait is how long an Agent that was asked for may take to join its task. Until then the start is taken to be under
+// way, and asking again only repeats it.
+const agentWait = 5 * time.Minute
 
 // workflowStart asks for a task to be run on a workflow. MachineID and Path name where its first Agent works; without
 // them the task's own Agent takes the first stage, or the pipeline waits for one.
@@ -83,9 +90,13 @@ func readStart(w http.ResponseWriter, r *http.Request) (in workflowStart, err er
 	return in, err
 }
 
-// start puts the task on a workflow. The pipeline exists before the first Agent does, because an Agent that joins a
-// task is handed the pipeline's current stage. agentError is why that Agent did not start; the pipeline waits then.
+// start puts the task on a workflow. An Agent that joins the task is handed the pipeline's current stage, whichever of
+// the two is there first. agentError is why the first Agent did not start; the pipeline waits then.
 func (s *workflowService) start(ctx context.Context, hub hubReader, id string, in workflowStart) (agentError string, err error) {
+	if _, busy := s.starting.LoadOrStore(id, true); busy {
+		return "", &startRefusal{http.StatusConflict, "workflow_starting", "the task is already being started"}
+	}
+	defer s.starting.Delete(id)
 	task, err := readTask(ctx, hub, id)
 	if err != nil {
 		return "", err
@@ -138,12 +149,24 @@ func (s *workflowService) start(ctx context.Context, hub hubReader, id string, i
 			return "", err
 		}
 	}
-	var made pipelineAnswer
-	if err := hub.ask(ctx, http.MethodPost, pipelinePath(id), nil, request, &made); err != nil {
-		return "", err
+	role := roles[slices.IndexFunc(roles, func(r assistantwire.CollaborationRole) bool { return r.Role == request.Stages[0].Role })]
+	readOnly := request.Stages[0].ReadOnly
+	if in.MachineID != "" && readOnly {
+		// First, because a task plan that takes a task over cancels the pipeline it finds there.
+		agentError = s.startAgent(ctx, hub, id, in, facts, role, readOnly)
 	}
-	if made.Pipeline == nil {
-		return "", errors.New("the pipeline was started without an answer")
+	var made pipelineAnswer
+	failed := hub.ask(ctx, http.MethodPost, pipelinePath(id), nil, request, &made)
+	if failed == nil && made.Pipeline == nil {
+		failed = errors.New("the pipeline was started without an answer")
+	}
+	if failed != nil {
+		// The pipeline is stored before its first stage is handed out, so one whose stage could not be is there all the same.
+		stored, err := readPipeline(context.WithoutCancel(ctx), hub, id)
+		if err != nil || stored == nil || !stored.Pipeline.madeBy(request, now) {
+			return agentError, failed
+		}
+		made = *stored
 	}
 	run := &workflowRun{Name: w.Name, StageNames: map[string]string{}, RequireOwnerAcceptance: w.RequireOwnerAcceptance,
 		PipelineCreatedAt: made.Pipeline.createdAt()}
@@ -156,24 +179,73 @@ func (s *workflowService) start(ctx context.Context, hub hubReader, id string, i
 		st.TaskMeta[id] = meta
 		return nil
 	}); err != nil {
-		return "", err
+		return agentError, errors.Join(failed, err)
 	}
 	if !w.RequireOwnerAcceptance {
 		defer func() { err = errors.Join(err, accept()) }()
 	}
-	if in.MachineID == "" {
-		return "", nil
+	if failed == nil && in.MachineID != "" && !readOnly {
+		agentError = s.startAgent(ctx, hub, id, in, facts, role, readOnly)
 	}
-	role := roles[slices.IndexFunc(roles, func(r assistantwire.CollaborationRole) bool { return r.Role == request.Stages[0].Role })]
-	if err := startAgent(ctx, hub, id, in, facts.Title, role); err != nil {
-		return why(err), nil
-	}
-	return "", nil
+	return agentError, failed
 }
 
-// startAgent starts the first stage's Agent in the task without a message: joining the task is what gives it the stage.
-func startAgent(ctx context.Context, hub hubReader, id string, in workflowStart, title string, role assistantwire.CollaborationRole) error {
-	body := map[string]any{"machine_id": in.MachineID, "cwd": in.Path, "todo_id": id, "async": true, "name_hint": title}
+// madeBy: the pipeline came from request and was not there before it.
+func (p *pipelineDoc) madeBy(request assistantwire.RolePipelineStartRequest, before *pipelineAnswer) bool {
+	return p.active() && (before == nil || p.createdAt() != before.Pipeline.createdAt()) &&
+		slices.EqualFunc(p.Stages, request.Stages, func(a, b assistantwire.RolePipelineStage) bool {
+			return a.ID == b.ID && a.Kind == b.Kind && a.Role == b.Role
+		})
+}
+
+// startAgent starts the Agent that takes the first stage and says why it could not.
+func (s *workflowService) startAgent(ctx context.Context, hub hubReader, id string, in workflowStart, task taskFacts, role assistantwire.CollaborationRole, readOnly bool) string {
+	at := s.stamp()
+	if _, err := s.change(func(st *state, _ string) error {
+		meta := st.TaskMeta[id]
+		if task.agentStarting(meta, s.now()) {
+			at = meta.AgentStart
+		}
+		meta.AgentStart = at
+		st.TaskMeta[id] = meta
+		return nil
+	}); err != nil {
+		return whyUnavailable
+	}
+	begin := startSession
+	if readOnly {
+		begin = startPlanned
+	}
+	err := begin(ctx, hub, id, at, in, task, role)
+	if err == nil {
+		return ""
+	}
+	if why(err) != whyTimeout {
+		// It is certain that nothing started, so the next one is a start of its own.
+		_, _ = s.change(func(st *state, _ string) error {
+			meta := st.TaskMeta[id]
+			meta.AgentStart = ""
+			st.setTaskMeta(id, meta)
+			return nil
+		})
+	}
+	return why(err)
+}
+
+func (s *workflowService) stamp() string { return s.now().UTC().Format(time.RFC3339Nano) }
+
+// agentStarting: the first Agent was asked for and has neither joined the task nor failed to.
+func (t taskFacts) agentStarting(meta taskMeta, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, meta.AgentStart)
+	return err == nil && now.Sub(at) < agentWait && t.StartError == "" && !slices.ContainsFunc(t.Agents, func(a taskAgent) bool {
+		joined, err := time.Parse(time.RFC3339Nano, a.LinkedAt)
+		return err != nil || !joined.Before(at)
+	})
+}
+
+// startSession starts the Agent in the task without a message: joining the task is what gives it the stage.
+func startSession(ctx context.Context, hub hubReader, id, at string, in workflowStart, task taskFacts, role assistantwire.CollaborationRole) error {
+	body := map[string]any{"machine_id": in.MachineID, "cwd": in.Path, "todo_id": id, "async": true, "name_hint": task.Title}
 	for name, v := range map[string]string{"launcher": role.Launcher, "channel": role.Channel, "model": role.Model, "effort": role.Effort} {
 		if v != "" {
 			body[name] = v
@@ -182,8 +254,54 @@ func startAgent(ctx context.Context, hub hubReader, id string, in workflowStart,
 	if role.Launcher == "" {
 		body["runtime"] = role.Runtime
 	}
+	hub.op = operation(id, at, body)
 	var out json.RawMessage
 	return hub.ask(ctx, http.MethodPost, "/api/v1/sessions", nil, body, &out)
+}
+
+// startPlanned starts a read-only Agent through a task plan. Only a start the manager made itself is on its record as
+// read-only; the pipeline would take one made any other way for a writer, release it and start a second Agent.
+func startPlanned(ctx context.Context, hub hubReader, id, at string, in workflowStart, task taskFacts, role assistantwire.CollaborationRole) error {
+	body := map[string]any{"machine": in.MachineID, "cwd": in.Path, "workspace": map[string]string{"mode": "none"},
+		"readonly": true, "tier": strings.TrimPrefix(string(role.Role), "@"), "prompt": builtin.firstPrompt}
+	if mode := task.Brief.WorkMode; mode == "" || mode == assistantwire.WorkModeExecute {
+		// A read-only plan makes the task an investigation unless it says otherwise, and later stages do write. One that
+		// already has another mode keeps it.
+		body["work_mode"] = assistantwire.WorkModeExecute
+	}
+	body["idempotency_key"] = operation(id, at, body)
+	var made, started struct {
+		Plan struct {
+			ID    string `json:"id"`
+			Tasks []struct {
+				Error string `json:"error"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}
+	if err := hub.ask(ctx, http.MethodPost, "/api/v1/todos/"+url.PathEscape(id)+"/plans", nil, body, &made); err != nil {
+		return err
+	}
+	if made.Plan.ID == "" {
+		return errors.New("the plan was made without an answer")
+	}
+	if err := hub.ask(ctx, http.MethodPost, "/api/v1/task-plans/"+url.PathEscape(made.Plan.ID)+"/start", nil, struct{}{}, &started); err != nil {
+		return err
+	}
+	for _, t := range started.Plan.Tasks {
+		if t.Error != "" {
+			return errors.New(t.Error)
+		}
+	}
+	return nil
+}
+
+// operation names one start by what it asks for, in the UUID form the hub takes.
+func operation(id, at string, body map[string]any) string {
+	// The keys of a map are written in order, and what is in this one always encodes.
+	raw, _ := json.Marshal(body)
+	sum := sha256.Sum256(fmt.Appendf(nil, "xiumi-start\n%s\n%s\n%s", id, at, raw))
+	sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 // recordAcceptance writes who accepts the result as a decision on the task, which is what its supervisor goes by: the

@@ -3,6 +3,7 @@ package xiumiprojects
 import (
 	"context"
 	"net/http"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -20,6 +21,8 @@ const whyOff = "off"
 type workflowService struct {
 	*Service
 	routes http.Handler
+	// starting holds the tasks a start is under way for.
+	starting sync.Map
 }
 
 // workflowList is every workflow a task can be started on, with the roles they name as the owner has them now.
@@ -47,7 +50,7 @@ type stageView struct {
 // authentication: the pipeline, the task and the roles are asked there as the caller. The templates are part of the
 // same file as the projects, which name one as their default, so both are served by one Service.
 func (s *Service) Workflows(routes http.Handler) http.Handler {
-	ws := &workflowService{s, routes}
+	ws := &workflowService{Service: s, routes: routes}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+workflowsPath, func(w http.ResponseWriter, r *http.Request) {
 		st, err := s.view()

@@ -311,7 +311,7 @@ func (st *state) editTaskMeta(task string, in taskMetaEdit, now string) error {
 }
 
 func (st *state) setTaskMeta(task string, meta taskMeta) {
-	if meta.ProjectID == "" && meta.StartDate == "" && meta.DueDate == "" && meta.WorkflowID == "" {
+	if meta.ProjectID == "" && meta.StartDate == "" && meta.DueDate == "" && meta.WorkflowID == "" && meta.AgentStart == "" {
 		delete(st.TaskMeta, task)
 		return
 	}

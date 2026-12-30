@@ -37,6 +37,8 @@ type flowHub struct {
 	decisions []map[string]string
 	sessions  []map[string]any
 	posted    []assistantwire.RolePipelineStartRequest
+	// facts are what the manager knows of the task beside the pipeline.
+	facts rolepipeline.TaskFacts
 }
 
 func newFlowHub(t *testing.T) *flowHub {
@@ -95,10 +97,14 @@ func (f *flowHub) pipelineRoute(r *http.Request) (int, string) {
 		p.State, p.Revision = assistantwire.RolePipelineRunning, 1
 		f.pipeline = p
 	}
+	return f.readPipeline()
+}
+
+func (f *flowHub) readPipeline() (int, string) {
 	if f.pipeline == nil {
 		return http.StatusNotFound, `{"error":"no pipeline","code":"pipeline_not_found"}`
 	}
-	body, _ := json.Marshal(assistantwire.RolePipelineResponse{Pipeline: f.pipeline, Summary: rolepipeline.SummaryOf(f.pipeline)})
+	body, _ := json.Marshal(assistantwire.RolePipelineResponse{Pipeline: f.pipeline, Summary: rolepipeline.SummaryWithFacts(f.pipeline, nil, f.now, f.facts)})
 	return http.StatusOK, string(body)
 }
 
@@ -374,8 +380,9 @@ func TestATaskRunsItsWorkflowToTheOwnersAcceptance(t *testing.T) {
 		t.Errorf("the Agent came before the pipeline: %v", last)
 	}
 	for _, r := range f.seen {
-		if r.Context().Value(callerKey{}) != "owner" || r.Header.Get("X-Persona-Op-Id") != "" {
-			t.Errorf("%s was not asked as the caller, or under the outer operation", r.URL.Path)
+		op := r.Header.Get("X-Persona-Op-Id")
+		if r.Context().Value(callerKey{}) != "owner" || op == "op1" || (op != "") != (r.URL.Path == "/api/v1/sessions") {
+			t.Errorf("%s was not asked as the caller, or under operation %q", r.URL.Path, op)
 		}
 	}
 	if st, _ := f.s.view(); st.TaskMeta["t1"].WorkflowID != "wf_builtin_standard" {
@@ -599,6 +606,123 @@ func TestStoppedStagesAreTheOwnersOnlyWhenThePipelineSaysSo(t *testing.T) {
 		got.must(t, tc.want)
 		if got.Reason != tc.reason || !slices.Equal(got.Recover, []assistantwire.RolePipelineRecoveryKind{"retry_stage"}) {
 			t.Errorf("%s: reason %q, recover %v", tc.effective, got.Reason, got.Recover)
+		}
+	}
+}
+
+// Every state here is the pipeline's own judgement of the facts, so what the run says is held to the task's card.
+func TestTheRunSaysWhatTheTaskWaitsFor(t *testing.T) {
+	const reviewing = "running: passed running | pending"
+	begin := func(t *testing.T) *flowHub {
+		f := newFlowHub(t)
+		f.agents = `{"machine_id":"m1","session_id":"s1"}`
+		f.startOn(`{"workflow_id":"wf_builtin_standard"}`)
+		f.takes("s1")
+		f.report(assistantwire.RolePipelineReceipt{Head: testHead})
+		f.takes("s2")
+		f.read().must(t, reviewing)
+		return f
+	}
+	passed := func(t *testing.T) *flowHub {
+		f := begin(t)
+		f.report(assistantwire.RolePipelineReceipt{Head: testHead, Verdict: "pass"})
+		return f
+	}
+	expect := func(got workflowRunView, want, reason string, actions ...string) {
+		t.Helper()
+		got.must(t, want)
+		if got.Reason != reason || !slices.Equal(got.Actions, append([]string{}, actions...)) {
+			t.Errorf("%s: reason %q, actions %v", want, got.Reason, got.Actions)
+		}
+	}
+
+	f := passed(t)
+	expect(f.read(), "waiting_owner: passed passed | waiting_owner", "")
+	f.more = `,"supervisor":"c1","supervision":{"state":"needs_user"}`
+	f.facts = rolepipeline.TaskFacts{DecisionOpen: true}
+	expect(f.read(), "blocked: passed passed | pending", "question")
+
+	f = begin(t)
+	expect(f.read(), reviewing, "", "cancel")
+	f.facts = rolepipeline.TaskFacts{DecisionOpen: true}
+	expect(f.read(), "blocked: passed waiting_owner | pending", "question", "cancel")
+
+	// The supervisor asks for the owner's look before the review is over.
+	f.facts, f.more = rolepipeline.TaskFacts{UserCheck: true}, `,"supervisor":"c1","supervision":{"state":"user_check"}`
+	got := f.read()
+	expect(got, "waiting_owner: passed running | waiting_owner", "early_check", "cancel")
+	if !got.Stages[1].Current || got.Gate.Checking {
+		t.Errorf("an early check = %+v", got)
+	}
+	f.report(assistantwire.RolePipelineReceipt{Head: testHead, Verdict: "pass"})
+	expect(f.read(), "waiting_owner: passed passed | waiting_owner", "")
+
+	f = begin(t)
+	f.pipeline.HandedOffToSupervisor = true
+	expect(f.read(), "blocked: passed waiting_owner | pending", "stage_blocked", "cancel")
+	f.pipeline.Supervisor, f.pipeline.HandoffNotifiedAt = "c1", f.now
+	expect(f.read(), "paused: passed running | pending", "supervisor", "cancel")
+	f.facts = rolepipeline.TaskFacts{DecisionOpen: true}
+	expect(f.read(), "blocked: passed waiting_owner | pending", "question", "cancel")
+}
+
+func TestAPersonalStageIsHandedOutOnlyWhileItWaits(t *testing.T) {
+	f := newFlowHub(t)
+	f.agents = `{"machine_id":"m1","session_id":"s1"}`
+	f.startOn(`{"workflow_id":"wf_builtin_standard"}`)
+	f.pipeline.Stages[0].PersonalAgent = &assistantwire.RolePersonalAgent{}
+	for name, tc := range map[string]struct {
+		turn *assistantwire.RolePersonalTurn
+		want []string
+	}{
+		"nobody was asked": {nil, []string{"cancel"}},
+		"waiting":          {&assistantwire.RolePersonalTurn{Waiting: true}, []string{"dispatch", "cancel"}},
+		"under way":        {&assistantwire.RolePersonalTurn{ID: "turn"}, []string{"cancel"}},
+	} {
+		f.pipeline.PersonalTurn = tc.turn
+		if got := f.read(); !slices.Equal(got.Actions, tc.want) {
+			t.Errorf("%s: actions %v, want %v", name, got.Actions, tc.want)
+		}
+	}
+}
+
+func TestResumeIsOfferedOnlyWhereTheStageCanBeRetried(t *testing.T) {
+	f := newFlowHub(t)
+	f.agents = `{"machine_id":"m1","session_id":"s1"}`
+	f.startOn(`{"workflow_id":"wf_builtin_standard"}`)
+	f.takes("s1")
+	f.pipeline.State = assistantwire.RolePipelineNeedsUser
+	for _, kinds := range [][]assistantwire.RolePipelineRecoveryKind{{"retry_stage", "archive"}, {"archive"}} {
+		sum := rolepipeline.SummaryOf(f.pipeline)
+		sum.SuggestedActions = kinds
+		body, _ := json.Marshal(assistantwire.RolePipelineResponse{Pipeline: f.pipeline, Summary: sum})
+		f.on("/api/v1/todos/t1/pipeline", string(body))
+		if got := f.read(); slices.Contains(got.Actions, "resume") != (len(kinds) == 2) {
+			t.Errorf("%v: actions %v", kinds, got.Actions)
+		}
+	}
+}
+
+func TestOnlyTheOwnersOwnCloseIsAnAcceptance(t *testing.T) {
+	const asked, plain = `{"verdict":"accepted","user_check":true}`, `{"verdict":"accepted"}`
+	for name, tc := range map[string]struct {
+		by, reviews string
+		want        acceptanceRun
+	}{
+		"ticked by the owner":           {"", "", acceptanceRun{State: stagePassed}},
+		"passed by the owner":           {"review", asked, acceptanceRun{State: stagePassed}},
+		"closed by the supervisor":      {"review", plain, acceptanceRun{State: gateClosed, BySupervisor: true}},
+		"closed after asking the owner": {"review", asked + "," + plain, acceptanceRun{State: gateClosed, BySupervisor: true}},
+		"closed by the hub":             {"auto", asked, acceptanceRun{State: gateClosed}},
+		"closed by a report":            {"reported", "", acceptanceRun{State: gateClosed}},
+	} {
+		f := newFlowHub(t)
+		f.agents = `{"machine_id":"m1","session_id":"s1"}`
+		f.startOn(`{"workflow_id":"wf_builtin_standard"}`)
+		f.phase, f.pipeline.State = "done", assistantwire.RolePipelineCompleted
+		f.more = fmt.Sprintf(`,"done_by":%q,"supervision":{"state":"accepted","reviews":[%s]}`, tc.by, tc.reviews)
+		if got := f.read(); got.State != runCompleted || *got.Gate != tc.want {
+			t.Errorf("%s: gate = %+v, want %+v", name, *got.Gate, tc.want)
 		}
 	}
 }

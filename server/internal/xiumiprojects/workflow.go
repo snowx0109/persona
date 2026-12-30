@@ -82,6 +82,8 @@ type builtinWorkflows struct {
 	prompts   map[assistantwire.RolePipelineStageKind]string
 	// acceptance is the decision a start records on the task, for its supervisor to follow.
 	acceptance acceptanceTexts
+	// firstPrompt is what a read-only first Agent is started with: the stage itself reaches it as the next message.
+	firstPrompt string
 }
 
 type acceptanceTexts struct {
@@ -100,13 +102,14 @@ func mustReadBuiltin(raw []byte) builtinWorkflows {
 				Prefer []string `json:"prefer"`
 			} `json:"stages"`
 		} `json:"workflows"`
-		Prompts    map[assistantwire.RolePipelineStageKind]string `json:"prompts"`
-		Acceptance acceptanceTexts                                `json:"acceptance"`
+		Prompts     map[assistantwire.RolePipelineStageKind]string `json:"prompts"`
+		Acceptance  acceptanceTexts                                `json:"acceptance"`
+		FirstPrompt string                                         `json:"first_prompt"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		panic(fmt.Sprintf("the built-in workflows: %v", err))
 	}
-	out := builtinWorkflows{prompts: file.Prompts, acceptance: file.Acceptance}
+	out := builtinWorkflows{prompts: file.Prompts, acceptance: file.Acceptance, firstPrompt: file.FirstPrompt}
 	for _, w := range file.Workflows {
 		for _, s := range w.Stages {
 			s.workflowStage.Role, s.workflowStage.prefer = s.Prefer[0], s.Prefer

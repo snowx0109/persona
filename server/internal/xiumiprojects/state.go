@@ -72,7 +72,10 @@ type taskMeta struct {
 	// changed or deleted while a task runs on it.
 	WorkflowID  string       `json:"workflow_id,omitempty"`
 	WorkflowRun *workflowRun `json:"workflow_run,omitempty"`
-	UpdatedAt   string       `json:"updated_at"`
+	// AgentStart is when the task's first Agent was last asked for. It names that start: asking again while its outcome is
+	// unknown repeats it instead of making a second Agent.
+	AgentStart string `json:"agent_start,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // workflowRun is the part of a started workflow that the pipeline does not keep.

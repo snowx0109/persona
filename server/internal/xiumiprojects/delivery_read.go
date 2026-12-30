@@ -44,6 +44,8 @@ type hubReader struct {
 	routes http.Handler
 	from   *http.Request
 	lang   i18n.Lang
+	// op names what is asked, so the hub answers a repeat with the first one's outcome. It is a UUID, or empty.
+	op string
 }
 
 // refusal is an inner answer that was no success, kept whole so it can be passed on.
@@ -106,6 +108,9 @@ func (h hubReader) ask(ctx context.Context, method, path string, query url.Value
 	// The operation id names the outer request: the hub would take a second inner write under it for a repeat of the first.
 	for _, name := range []string{"Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since", "If-Range", "Content-Length", "X-Persona-Op-Id"} {
 		r.Header.Del(name)
+	}
+	if h.op != "" {
+		r.Header.Set("X-Persona-Op-Id", h.op)
 	}
 	if in != nil {
 		body, err := json.Marshal(in)
