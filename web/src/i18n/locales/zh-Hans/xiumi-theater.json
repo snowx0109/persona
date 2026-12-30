@@ -32,5 +32,12 @@
   "decide": "{count} 项等你拍板",
   "open_agent": "{name}：{status}。打开它的会话",
   "more_agents": "还有 {count} 位在忙",
-  "more_queue": "还有 {count} 项待派"
+  "more_queue": "还有 {count} 项待派",
+  "wait_agent": "等其他 Agent",
+  "wait_external": "等外部结果",
+  "wait_retry": "稍后自动重试",
+  "wait_background": "后台任务进行中",
+  "list_label": "查看名单：Agent、任务和等你拍板的事项",
+  "gone": "这一项已经处理过了",
+  "unreachable": "没能定位到这一项，请在本对话的输入框上方查看"
 }

@@ -1,10 +1,12 @@
-import type { Interaction } from "../../lib/types";
+import type { Interaction, Session } from "../../lib/types";
 
 /** A desk an Agent works at, by its name in the drawing. */
 export type DeskId = "core" | "dev" | "astra";
 /** What an Agent was sent to do, as far as its task and engine tell. */
 export type AgentRole = "review" | "build" | "test" | "other";
 export type AgentState = "waiting" | "working" | "standby";
+/** What an Agent between two rounds waits for: never the user, whom `waiting` is for. */
+export type PauseReason = "agent" | "external" | "retry" | "background";
 
 export interface TheaterAgent {
   /** The computer and session as one string. */
@@ -17,16 +19,19 @@ export interface TheaterAgent {
   /** The title of the task it is on. */
   job: string;
   state: AgentState;
+  /** With `working`: its turn has ended and something other than the user brings it back; `line`, in its own words. */
+  pause?: { reason: PauseReason; line?: string };
   /** When it came into this state (ms). */
   at: number;
 }
 
-/** Where a click on something that waits goes. `tray`: the conversation's own Needs you list. */
+/** Where a click on something that waits goes (targets.ts). `tray`: the conversation's own Needs you list, or without one
+ *  the conversation that raised it. */
 export type Target =
-  | { kind: "agent"; mid: string; sid: string }
+  | { kind: "session"; session: Session }
   | { kind: "todo"; id: string; manager?: string }
-  | { kind: "card"; ask: Interaction }
-  | { kind: "tray" };
+  | { kind: "ask"; ask: Interaction }
+  | { kind: "tray"; conversation?: string; manager?: string };
 
 export interface Decision {
   key: string;

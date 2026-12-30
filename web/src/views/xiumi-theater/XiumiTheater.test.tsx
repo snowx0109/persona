@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { getFeedState, loadFeed } from "../../lib/feed";
+import { clearFinished, resetClearedFinishedCache } from "../../lib/finished-cleared";
 import { openAgent, openTask } from "../../lib/handoff";
 import { loadPages } from "../../lib/lazy-page";
 import { refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
@@ -12,8 +13,15 @@ import type { Interaction, Session } from "../../lib/types";
 import { AssistantActionBar } from "../assistant/Tasks";
 import { COLLAPSED_KEY, setTheaterCollapsed } from "./collapsed";
 import { XiumiTheater } from "./XiumiTheater";
+import { XiumiTheaterSlot } from "./XiumiTheaterSlot";
 
 vi.mock("../../lib/handoff", async (original) => ({ ...await original<typeof import("../../lib/handoff")>(), openAgent: vi.fn(), openTask: vi.fn() }));
+
+const scenes = vi.hoisted(() => ({ read: 0, brief: false }));
+vi.mock("./use-scene", async (original) => {
+  const { useScene } = await original<typeof import("./use-scene")>();
+  return { useScene: (...args: Parameters<typeof useScene>) => { scenes.read++; scenes.brief = args[3]; return useScene(...args); } };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => loadPages(), 60_000);
@@ -28,6 +36,7 @@ let todos: Todo[];
 let sessions: Session[];
 let interactions: Interaction[];
 let room: number;
+let asks: Interaction[];
 let host: HTMLDivElement;
 let root: Root;
 
@@ -57,7 +66,8 @@ beforeEach(async () => {
   setTheaterCollapsed(false);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
-  [todos, sessions, interactions, room] = [[], [], [], 1280];
+  [todos, sessions, interactions, asks, room] = [[], [], [], [], 1280];
+  resetClearedFinishedCache();
   vi.stubGlobal("innerHeight", 1000);
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => room);
   const conversations = [
@@ -101,7 +111,7 @@ async function draw(sid = DIRECTION, tray = false) {
     await refresh();
     await refreshTodos();
     await loadFeed(sid);
-    root.render(<><XiumiTheater mid="m1" sid={sid} />{tray && <AssistantActionBar conversation={sid} />}</>);
+    root.render(<><XiumiTheater mid="m1" sid={sid} asks={asks} />{tray && <AssistantActionBar conversation={sid} ownAsks={asks} />}</>);
   });
   await act(() => vi.dynamicImportSettled());
 }
@@ -196,6 +206,91 @@ describe("the scene", () => {
   });
 });
 
+describe("what an Agent is there for", () => {
+  it("says what an Agent between rounds waits for, without its hand up", async () => {
+    agent("builder", "idle", { work: { phase: "blocked", on: "external", line: "the staging deploy" } });
+    task("t1", "Implement the export", "builder");
+    agent("tester", "idle", { work: { phase: "blocked", on: "agent" } });
+    task("t2", "Test the login", "tester");
+    await draw();
+    expect([pose("dev"), pose("astra")]).toEqual(["working", "working"]);
+    expect(plate("dev")).toContain("Waiting on something outside · the staging deploy");
+    expect(plate("astra")).toContain("Waiting for another Agent · Test the login");
+    expect([sum("working"), sum("waiting")]).toEqual(["2", undefined]);
+  });
+
+  it("leaves out sessions that are archived or deleted, whatever their task says", async () => {
+    agent("old", "working", { archived: true }); task("t1", "Implement the export", "old");
+    agent("gone", "idle", { deleted: true }); task("t2", "Tidy the notes", "gone");
+    await draw();
+    expect(host.querySelectorAll(".xth-seat")).toHaveLength(1);
+  });
+
+  it("keeps the coffee corner for the day's finished work the user has not cleared, and not for work gone quiet", async () => {
+    agent("done", "idle"); task("t1", "Tidy the notes", "done", { done_at: before(30), updated_at: before(30) });
+    agent("stale", "idle", { state_since: before(5000), updated_at: before(5000) });
+    task("t2", "Sort the photos", "stale", { created_at: before(6000), updated_at: before(5000), agents: [{ machine_id: "m1", session_id: "stale", linked_at: before(5000) }] } as Partial<Todo>);
+    await draw();
+    expect([sum("standby"), seat("ark")?.getAttribute("aria-label")]).toEqual(["1", expect.stringContaining("Tidy the notes")]);
+    await act(async () => clearFinished("t1", NOW.getTime()));
+    expect(seat("ark")).toBeNull();
+  });
+});
+
+describe("the chat around it", () => {
+  /** A chat that draws again, as it does for each piece of a streaming reply. */
+  let stream: (text: string) => void;
+  function Chat({ Room }: { Room: typeof XiumiTheater | typeof XiumiTheaterSlot }) {
+    const [text, setText] = useState("");
+    stream = setText;
+    return <><p>{text}</p><Room mid="m1" sid={DIRECTION} asks={[...asks]} /></>;
+  }
+
+  it.each([["theater", XiumiTheater], ["slot", XiumiTheaterSlot]] as const)("does not draw the %s again while a reply streams", async (_, Room) => {
+    agent("builder"); task("t1", "Implement the export", "builder");
+    question("own", { session_id: DIRECTION }); asks = [interactions[0]];
+    await draw();
+    await act(async () => root.render(<Chat Room={Room} />));
+    await act(() => vi.dynamicImportSettled());
+    expect(stage()).not.toBeNull();
+    scenes.read = 0;
+    for (let piece = 0; piece < 30; piece++) act(() => stream(`piece ${piece}`));
+    expect(host.querySelector("p")?.textContent).toBe("piece 29");
+    expect(scenes.read).toBe(0);
+    asks = [];
+    act(() => stream("the card is answered"));
+    expect(scenes.read).toBeGreaterThan(0);
+  });
+
+  it("reads only the numbers while it is folded, until a list is opened", async () => {
+    for (const sid of ["a", "b", "c", "d"]) { agent(sid); task(`t-${sid}`, `Implement part ${sid}`, sid); }
+    setTheaterCollapsed(true);
+    await draw();
+    await act(() => new Promise((done) => setTimeout(done, 450)));
+    expect([scenes.brief, sum("working")]).toEqual([true, "4"]);
+    const more = host.querySelector('[data-testid="xiumi-theater-overflow"]');
+    expect(more?.textContent).toBe("+1");
+    await click(more);
+    expect(scenes.brief).toBe(false);
+    expect(menu().map((row) => row.textContent)).toEqual([expect.stringContaining("Implement part")]);
+  });
+
+  it("keeps an open list to what is there now, and closes it with its last row", async () => {
+    for (const sid of ["a", "b"]) { agent(sid, "needs_you"); task(`t-${sid}`, `Test part ${sid}`, sid); question(sid); }
+    for (const id of ["q1", "q2", "q3", "q4", "q5"]) task(id, `Task ${id}`);
+    await draw();
+    await click(host.querySelector(".xth-more"));
+    expect(menu()).toHaveLength(2);
+    todos = todos.filter((todo) => todo.id !== "q1");
+    await act(async () => refreshTodos());
+    expect(menu()).toHaveLength(1);
+    todos = todos.filter((todo) => todo.id !== "q2");
+    await act(async () => refreshTodos());
+    expect(menu()).toHaveLength(0);
+    expect(host.querySelector(".xth-more")).toBeNull();
+  });
+});
+
 describe("more than fits", () => {
   it("seats three and lists the rest behind +N, each a way to its chat", async () => {
     for (const [nth, sid] of ["a", "b", "c", "d", "e"].entries()) {
@@ -277,6 +372,74 @@ describe("folding", () => {
     expect(stage()).not.toBeNull();
   });
 
+  /** The chat beside the theater, with these cards in a box too low to read them in. */
+  const beside = (...cards: string[]) => {
+    const workspace = document.createElement("div");
+    workspace.innerHTML = `<div data-chat-pane><div data-chat-dock><div data-scroll-box>${cards.map((id) => `<div data-card="${id}"></div>`).join("")}</div></div></div>`;
+    vi.spyOn(workspace.querySelector("[data-scroll-box]")!, "scrollHeight", "get").mockReturnValue(270);
+    host.append(workspace);
+    return workspace;
+  };
+  const opened = () => fold().getAttribute("aria-expanded");
+  const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
+
+  it("makes way for a card that has no room under it, and keeps the choice", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
+    await draw();
+    const workspace = beside("ask-b");
+    await click(host.querySelector(".xth-cta"));
+    await vi.waitFor(() => expect(opened()).toBe("false"));
+    expect([localStorage.getItem(COLLAPSED_KEY), vi.mocked(openAgent).mock.calls.length]).toEqual([null, 0]);
+    await click(fold());
+    expect([opened(), localStorage.getItem(COLLAPSED_KEY)]).toEqual(["true", null]);
+    workspace.remove();
+  });
+
+  it("opens again when that card and every other is dealt with, not before", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
+    await draw();
+    const workspace = beside("ask-b");
+    await click(host.querySelector(".xth-cta"));
+    await vi.waitFor(() => expect(opened()).toBe("false"));
+    await wait(450);
+    agent("c", "needs_you"); task("t2", "Review the diff", "c"); question("c");
+    interactions.shift();
+    await draw();
+    expect(opened()).toBe("false");
+    interactions.length = 0;
+    await draw();
+    expect([opened(), localStorage.getItem(COLLAPSED_KEY)]).toEqual(["true", null]);
+    workspace.remove();
+  });
+
+  it("stays folded by the user's choice when the card it made way for goes", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b");
+    await draw();
+    const workspace = beside("ask-b");
+    await click(host.querySelector(".xth-cta"));
+    await vi.waitFor(() => expect(opened()).toBe("false"));
+    act(() => setTheaterCollapsed(true));
+    interactions.length = 0;
+    await draw();
+    expect(opened()).toBe("false");
+    workspace.remove();
+  });
+
+  it("gives up on a card once something else is clicked, or the chat is left", async () => {
+    agent("b", "needs_you"); task("t1", "Test the login", "b"); question("b"); task("t2", "Translate");
+    await draw();
+    const workspace = beside();
+    await click(host.querySelector(".xth-cta"));
+    await click(host.querySelector(".xth-chip"));
+    await wait(900);
+    expect([vi.mocked(openTask).mock.calls.length, vi.mocked(openAgent).mock.calls.length]).toEqual([1, 0]);
+    await click(host.querySelector(".xth-cta"));
+    await draw(MAIN);
+    await wait(900);
+    expect(openAgent).not.toHaveBeenCalled();
+    workspace.remove();
+  });
+
   it("follows another tab's choice", async () => {
     await draw();
     localStorage.setItem(COLLAPSED_KEY, "1");
@@ -297,8 +460,10 @@ describe("folding", () => {
     agent("a"); task("t0", "Implement the export", "a"); task("t1", "Translate");
     await draw();
     expect(stage()).toBeNull();
-    expect(fold().textContent).toBe("List");
+    expect([fold().textContent, fold().getAttribute("aria-expanded")]).toEqual(["List", "false"]);
+    expect(fold().getAttribute("aria-label")).toBe("Show the list: Agents, tasks and what waits for you");
     await click(fold());
+    expect(fold().getAttribute("aria-expanded")).toBe("true");
     expect(menu()).toHaveLength(2);
     expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull();
   });

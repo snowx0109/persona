@@ -32,5 +32,12 @@
   "decide": "{count} 件が確認待ち",
   "open_agent": "{name}：{status}。チャットを開く",
   "more_agents": "ほか {count} 名が作業中",
-  "more_queue": "ほか {count} 件が未派遣"
+  "more_queue": "ほか {count} 件が未派遣",
+  "wait_agent": "ほかの Agent を待機中",
+  "wait_external": "外部の結果を待機中",
+  "wait_retry": "まもなく再試行",
+  "wait_background": "バックグラウンドで作業中",
+  "list_label": "一覧を表示：Agent、タスク、確認待ちの項目",
+  "gone": "この項目は対応済みです",
+  "unreachable": "この項目を表示できませんでした。このチャットの入力欄の上をご確認ください"
 }

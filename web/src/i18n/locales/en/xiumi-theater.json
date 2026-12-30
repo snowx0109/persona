@@ -32,5 +32,12 @@
   "decide": "{count} waiting for you",
   "open_agent": "{name}: {status}. Open its chat",
   "more_agents": "{count} more at work",
-  "more_queue": "{count} more to dispatch"
+  "more_queue": "{count} more to dispatch",
+  "wait_agent": "Waiting for another Agent",
+  "wait_external": "Waiting on something outside",
+  "wait_retry": "Trying again shortly",
+  "wait_background": "Background work running",
+  "list_label": "Show the list: Agents, tasks and what waits for you",
+  "gone": "Already taken care of",
+  "unreachable": "Couldn't go to it. Look above the message box of this chat"
 }
