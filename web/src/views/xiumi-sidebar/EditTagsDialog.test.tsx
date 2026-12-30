@@ -252,23 +252,30 @@ describe("EditTagsDialog", () => {
     }
   });
 
-  it("sends the rest to the assistant it was chosen under", async () => {
-    const s = chat("a", []);
-    chooseManager("first");
-    assistant([s, chat("b", ["x", "y"])]);
-    try {
-      await draw(s);
-      act(() => box("x").click());
-      act(() => box("y").click());
-      await close();
-      chooseManager("second");
-      await answer(0);
-      await answer(1);
-      expect(hub.puts.map((put) => [put.tags, put.manager])).toEqual([[["x"], "first"], [["x", "y"], "first"]]);
-      expect(hub.refresh).not.toHaveBeenCalled();
-    } finally {
-      chooseManager(null);
-    }
+  it("goes on from what the hub took in an earlier round when a later one is neither saved nor read back", async () => {
+    const s = chat("a", ["a"]);
+    assistant([s, chat("other", ["b", "c", "d"])]);
+    hub.refresh.mockResolvedValue(false);
+    await draw(s);
+    act(() => box("b").click());
+    await answer(0);
+    expect(ticked()).toEqual(["a", "b"]);
+    act(() => box("c").click());
+    await answer(1, new ApiError(503, "busy", {}));
+    expect(ticked()).toEqual(["a", "b"]);
+    expect(alertText()).toContain("busy");
+    await close();
+    await draw(s);
+    act(() => box("d").click());
+    expect(sent()).toEqual([["a", "b"], ["a", "b", "c"], ["a", "b", "d"]]);
+    await answer(2);
+    // a list read before the last write came through does not put an older set back
+    await list(s, ["a", "b"]);
+    expect(ticked()).toEqual(["a", "b", "d"]);
+    await list(s, ["a", "b", "d"]);
+    // the hub's list has caught up, so what it lists next counts, an older set included
+    await list(s, ["a"]);
+    expect(ticked()).toEqual(["a"]);
   });
 
   const GROUPS = { conversation_groups_conditional: true, conversation_pins_orthogonal: true, conversation_groups: [{ tag: "trip", color: "blue" }], pinned_conversations: [{ conversation_id: "a", machine_id: "hub" }] } as Partial<AssistantInfo>;
@@ -306,6 +313,39 @@ describe("EditTagsDialog", () => {
     expect(sent()).toEqual([["life"], ["life"]]);
     await answer(1);
     expect(alertText()).toBe(t("xiumi-sidebar.tag_is_group", { tag: "work" }));
+  });
+
+  it.each([["stays away", false], ["comes back", true]])("sends nothing that waited once the assistant is switched, when the user %s", async (_, back) => {
+    const s = chat("a", []);
+    const chats = [s, chat("b", ["life", "work"])];
+    const first = { ...GROUPS, manager: "first" };
+    chooseManager("first");
+    try {
+      assistant(chats, first);
+      await draw(s);
+      act(() => box("life").click());
+      act(() => box("work").click());
+      await close();
+      chooseManager("second");
+      // meanwhile the first assistant makes a group of the waiting tag, which this page cannot know
+      if (back) {
+        chooseManager("first");
+        assistant(chats, first);
+      }
+      await answer(0);
+      expect(hub.puts.map((put) => [put.tags, put.manager])).toEqual([[["life"], "first"]]);
+      expect(hub.toast).toHaveBeenCalledWith(t("xiumi-sidebar.not_sent"), "error");
+      expect(hub.refresh).toHaveBeenCalledTimes(back ? 1 : 0);
+      if (back) return;
+      // the write that did go through still counts over the list kept from before it
+      chooseManager("first");
+      assistant(chats, first);
+      await list(s, []);
+      expect(ticked()).toEqual(["life"]);
+      await list(s, ["life"]);
+    } finally {
+      chooseManager(null);
+    }
   });
 
   describe("closed after its row was redrawn", () => {
