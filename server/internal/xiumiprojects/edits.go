@@ -68,6 +68,8 @@ type projectEdit struct {
 	DirectionID *string   `json:"direction_id"`
 	RootTodoIDs *[]string `json:"root_todo_ids"`
 	Repos       *[]repo   `json:"repos"`
+
+	DefaultWorkflowID *string `json:"default_workflow_id"`
 }
 
 // taskMetaEdit is partial like the others; an empty string clears the field.
@@ -224,6 +226,12 @@ func (st *state) editProject(id string, in projectEdit, now string) error {
 		}
 		p.Repos = repos
 	}
+	if in.DefaultWorkflowID != nil {
+		if _, ok := st.findWorkflow(*in.DefaultWorkflowID); !ok && *in.DefaultWorkflowID != "" {
+			return invalid("the workflow does not exist")
+		}
+		p.DefaultWorkflowID = *in.DefaultWorkflowID
+	}
 	moved := in.FolderID != nil && *in.FolderID != p.FolderID
 	if moved {
 		if *in.FolderID != "" && st.folder(*in.FolderID) < 0 {
@@ -303,7 +311,7 @@ func (st *state) editTaskMeta(task string, in taskMetaEdit, now string) error {
 }
 
 func (st *state) setTaskMeta(task string, meta taskMeta) {
-	if meta.ProjectID == "" && meta.StartDate == "" && meta.DueDate == "" {
+	if meta.ProjectID == "" && meta.StartDate == "" && meta.DueDate == "" && meta.WorkflowID == "" {
 		delete(st.TaskMeta, task)
 		return
 	}

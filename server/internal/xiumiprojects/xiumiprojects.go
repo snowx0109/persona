@@ -30,22 +30,29 @@ const (
 )
 
 // Service answers the project view's routes over one state file. Its lock serializes every read-modify-write, so
-// one process must own one home.
+// one process must own one home through one Service.
 type Service struct {
 	mu    sync.Mutex
 	path  string
 	now   func() time.Time
 	newID func(prefix string) string
+
+	projects http.Handler
 }
 
 // NewHandler serves the routes under BasePath with the state kept in home (the Persona data directory). Nothing is
 // created on disk until the first write.
-func NewHandler(home string) http.Handler {
-	return newService(home, time.Now, randomID).handler()
+func NewHandler(home string) *Service {
+	return newService(home, time.Now, randomID)
 }
 
+// ServeHTTP answers the routes under BasePath.
+func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.projects.ServeHTTP(w, r) }
+
 func newService(home string, now func() time.Time, newID func(string) string) *Service {
-	return &Service{path: filepath.Join(home, dirName, stateFile), now: now, newID: newID}
+	s := &Service{path: filepath.Join(home, dirName, stateFile), now: now, newID: newID}
+	s.projects = s.handler()
+	return s
 }
 
 func randomID(prefix string) string {

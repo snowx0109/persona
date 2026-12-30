@@ -78,6 +78,8 @@ func reply(w http.ResponseWriter, st state, id string, err error) {
 		}{id, st})
 	case errors.Is(err, errNotFound):
 		apierr.WriteCode(w, http.StatusNotFound, "not_found", err)
+	case errors.Is(err, errBuiltin):
+		apierr.WriteCode(w, http.StatusConflict, "workflow_builtin", err)
 	case errors.Is(err, errCycle):
 		apierr.WriteCode(w, http.StatusConflict, "folder_cycle", err)
 	case errors.As(err, &bad):

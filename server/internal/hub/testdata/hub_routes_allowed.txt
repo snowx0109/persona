@@ -9,6 +9,8 @@
 /api/v1/admin/plugins/ # legacy admin relay to the manager (before #1844)
 /api/v1/xiumi/projects # xiumi fork: personal project view metadata in the hub's own state file
 /api/v1/xiumi/projects/
+/api/v1/xiumi/workflows # xiumi fork: workflow templates in the same state file
+/api/v1/xiumi/workflows/
 DELETE /api/v1/admin/devices/{id}
 DELETE /api/v1/admin/machines/{id}
 DELETE /api/v1/admin/peers/{hub_id}
@@ -145,6 +147,8 @@ GET /api/v1/settings/fleet-autonomy # the owner's own switch in the built-in man
 GET /api/v1/skills
 GET /api/v1/ws
 GET /api/v1/xiumi/tasks/{id}/delivery # xiumi fork: one task's delivery, composed from the hub's own routes as the caller
+GET /api/v1/xiumi/tasks/{id}/workflow # xiumi fork: one task's workflow, projected from the pipeline route as the caller
+POST /api/v1/xiumi/tasks/{id}/workflow/start # xiumi fork: starts the pipeline through its own route as the caller
 GET {bus.Path}
 GET {devicewire.DevelopmentPackagesPath}/{commit}/{version}/{file}
 GET {devicewire.RelayPath}

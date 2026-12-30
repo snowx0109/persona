@@ -46,7 +46,7 @@ type hubReader struct {
 	lang   i18n.Lang
 }
 
-// refusal is an inner answer that was not a 200, kept whole so it can be passed on.
+// refusal is an inner answer that was no success, kept whole so it can be passed on.
 type refusal struct {
 	status int
 	code   string
@@ -103,7 +103,8 @@ func (h hubReader) ask(ctx context.Context, method, path string, query url.Value
 	r.Method, r.URL, r.RequestURI = method, at, at.RequestURI()
 	r.Body, r.ContentLength = http.NoBody, 0
 	// These describe the outer answer: a compressed, partial or unchanged inner one could not be read here.
-	for _, name := range []string{"Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since", "If-Range", "Content-Length"} {
+	// The operation id names the outer request: the hub would take a second inner write under it for a repeat of the first.
+	for _, name := range []string{"Accept-Encoding", "Range", "If-None-Match", "If-Modified-Since", "If-Range", "Content-Length", "X-Persona-Op-Id"} {
 		r.Header.Del(name)
 	}
 	if in != nil {
@@ -123,7 +124,7 @@ func (h hubReader) ask(ctx context.Context, method, path string, query url.Value
 		return ctx.Err()
 	case rec.over:
 		return errAnswerTooLong
-	case rec.status != 0 && rec.status != http.StatusOK:
+	case rec.status != 0 && rec.status/100 != 2:
 		var body struct {
 			Code string `json:"code"`
 		}

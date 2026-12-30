@@ -95,6 +95,12 @@ type taskAnswer struct {
 }
 
 type taskFacts struct {
+	Title           string           `json:"title"`
+	Phase           string           `json:"phase"`
+	PartOf          string           `json:"part_of"`
+	Direction       string           `json:"effective_direction_id"`
+	Supervisor      string           `json:"supervisor"`
+	Origin          string           `json:"origin"`
 	Notes           string           `json:"notes"`
 	Agents          []taskAgent      `json:"agents"`
 	Supervision     *taskSupervision `json:"supervision"`
@@ -113,6 +119,7 @@ type taskAgent struct {
 	SessionID  string `json:"session_id"`
 	LinkedAt   string `json:"linked_at"`
 	ReleasedAt string `json:"released_at"`
+	Dismissed  string `json:"dismissed_at"`
 	Title      string `json:"title"`
 	Cwd        string `json:"cwd"`
 	Agent      string `json:"agent"`

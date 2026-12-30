@@ -24,9 +24,9 @@ type state struct {
 	Folders       []folder            `json:"folders"`
 	Projects      []project           `json:"projects"`
 	TaskMeta      map[string]taskMeta `json:"task_meta"`
-	// Workflows is reserved: it is kept as written and nothing reads into it yet.
-	Workflows []json.RawMessage `json:"workflows"`
-	ViewPrefs viewPrefs         `json:"view_prefs"`
+	// Workflows are the owner's own templates; the built-in ones are not stored.
+	Workflows []workflow `json:"workflows"`
+	ViewPrefs viewPrefs  `json:"view_prefs"`
 }
 
 type folder struct {
@@ -50,8 +50,10 @@ type project struct {
 	DirectionID string   `json:"direction_id,omitempty"`
 	RootTodoIDs []string `json:"root_todo_ids"`
 	Repos       []repo   `json:"repos"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
+	// DefaultWorkflowID is the workflow offered first for the project's tasks.
+	DefaultWorkflowID string `json:"default_workflow_id,omitempty"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
 }
 
 // repo is a code directory on one of the user's computers. The path is only shown, never opened by the hub.
@@ -66,7 +68,20 @@ type taskMeta struct {
 	ProjectID string `json:"project_id,omitempty"`
 	StartDate string `json:"start_date,omitempty"`
 	DueDate   string `json:"due_date,omitempty"`
-	UpdatedAt string `json:"updated_at"`
+	// WorkflowID is the workflow the task was last started on here, and WorkflowRun what it said then: a workflow can be
+	// changed or deleted while a task runs on it.
+	WorkflowID  string       `json:"workflow_id,omitempty"`
+	WorkflowRun *workflowRun `json:"workflow_run,omitempty"`
+	UpdatedAt   string       `json:"updated_at"`
+}
+
+// workflowRun is the part of a started workflow that the pipeline does not keep.
+type workflowRun struct {
+	Name                   string            `json:"name"`
+	StageNames             map[string]string `json:"stage_names"`
+	RequireOwnerAcceptance bool              `json:"require_owner_acceptance"`
+	// PipelineCreatedAt tells the pipeline this describes from one that was started on the task elsewhere since.
+	PipelineCreatedAt string `json:"pipeline_created_at"`
 }
 
 type viewPrefs struct {
@@ -101,7 +116,8 @@ func loadState(path string) (state, error) {
 }
 
 // normalized makes a state safe to walk whatever its file said: lists are never null, and a folder whose parents are
-// missing or form a loop stands at the top level, as does a project in a missing folder.
+// missing or form a loop stands at the top level, as does a project in a missing folder. A default workflow that is gone
+// is none.
 func normalized(st state) state {
 	if st.Folders == nil {
 		st.Folders = []folder{}
@@ -113,7 +129,7 @@ func normalized(st state) state {
 		st.TaskMeta = map[string]taskMeta{}
 	}
 	if st.Workflows == nil {
-		st.Workflows = []json.RawMessage{}
+		st.Workflows = []workflow{}
 	}
 	for i := range st.Folders {
 		if id := st.Folders[i].ParentID; id != "" && (st.folder(id) < 0 || st.within(id, st.Folders[i].ID)) {
@@ -130,6 +146,9 @@ func normalized(st state) state {
 		}
 		if p.Repos == nil {
 			p.Repos = []repo{}
+		}
+		if _, ok := st.findWorkflow(p.DefaultWorkflowID); !ok {
+			p.DefaultWorkflowID = ""
 		}
 	}
 	return st

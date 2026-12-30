@@ -182,6 +182,11 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	api.Handle("/api/v1/xiumi/projects", xiumiProjects)
 	api.Handle("/api/v1/xiumi/projects/", xiumiProjects)
 	api.Handle("GET /api/v1/xiumi/tasks/{id}/delivery", xiumiprojects.NewDeliveryHandler(api))
+	xiumiWorkflows := xiumiProjects.Workflows(api)
+	api.Handle("/api/v1/xiumi/workflows", xiumiWorkflows)
+	api.Handle("/api/v1/xiumi/workflows/", xiumiWorkflows)
+	api.Handle("GET /api/v1/xiumi/tasks/{id}/workflow", xiumiWorkflows)
+	api.Handle("POST /api/v1/xiumi/tasks/{id}/workflow/start", xiumiWorkflows)
 }
 
 func (h *Hub) outerLayers(routes http.Handler) http.Handler {

@@ -1,0 +1,105 @@
+{
+  "workflows": [
+    {
+      "id": "wf_builtin_standard",
+      "name": "Implement and review",
+      "description": "One Agent builds it, another reviews the exact commit without write access, then you accept it.",
+      "stages": [
+        {
+          "id": "implement",
+          "name": "Implement",
+          "kind": "implement",
+          "prefer": ["@dev"],
+          "contract": { "commit": true },
+          "prompt": "Implement the task completely in this workspace. Prove it with the tests that cover the change, then commit it. Report the full commit id as head and say what you ran and what it printed. When the work comes back from review, fix every finding and commit again."
+        },
+        {
+          "id": "review",
+          "name": "Read-only review",
+          "kind": "review",
+          "prefer": ["@review"],
+          "readonly": true,
+          "contract": { "commit": true, "verdict": true },
+          "prompt": "Review the exact commit you were handed against the task, without changing any file. Look for wrong behaviour, missed requirements, regressions and missing tests, and confirm each finding in the code before you report it. Report that commit as head, with the verdict changes and one actionable finding a line when something must be fixed, or pass when nothing must."
+        }
+      ],
+      "max_rework_rounds": 2,
+      "require_owner_acceptance": true
+    },
+    {
+      "id": "wf_builtin_strict",
+      "name": "Investigate, implement and review",
+      "description": "The approach is settled first, then built, then reviewed by a different kind of Agent before you accept it.",
+      "stages": [
+        {
+          "id": "investigate",
+          "name": "Settle the approach",
+          "kind": "investigate",
+          "prefer": ["@core", "@codeinsight"],
+          "readonly": true,
+          "contract": { "artifact": true },
+          "prompt": "Investigate the task without changing any file. Read the code that matters, settle the approach, and write down the scope, the files to change, the risks and how the result will be checked. Hand the specification on through artifact_ref, or put it in your report and name that report there."
+        },
+        {
+          "id": "implement",
+          "name": "Implement to the specification",
+          "kind": "implement",
+          "prefer": ["@dev"],
+          "contract": { "commit": true },
+          "prompt": "Implement the task to the specification you were handed. Say so when you must leave it, and why. Prove the change with the tests that cover it, then commit it. Report the full commit id as head and say what you ran and what it printed. When the work comes back from review, fix every finding and commit again."
+        },
+        {
+          "id": "review",
+          "name": "Independent review",
+          "kind": "review",
+          "prefer": ["@review"],
+          "readonly": true,
+          "contract": { "commit": true, "verdict": true },
+          "prompt": "Review the exact commit you were handed against the task and its specification, without changing any file. Judge it on your own reading of the code, not on the author's account of it, and confirm each finding before you report it. Report that commit as head, with the verdict changes and one actionable finding a line when something must be fixed, or pass when nothing must."
+        }
+      ],
+      "max_rework_rounds": 2,
+      "require_owner_acceptance": true
+    },
+    {
+      "id": "wf_builtin_quick",
+      "name": "Quick fix",
+      "description": "A small fix and a read-only check. The task closes once its supervisor has the result.",
+      "stages": [
+        {
+          "id": "fix",
+          "name": "Fix",
+          "kind": "implement",
+          "prefer": ["@fast", "@ark", "@dev"],
+          "contract": { "commit": true },
+          "prompt": "Make the smallest change that completes the task. Run the test that covers it, then commit it. Report the full commit id as head and what the test printed. When the check sends the work back, fix what it names and commit again."
+        },
+        {
+          "id": "verify",
+          "name": "Read-only check",
+          "kind": "verify",
+          "prefer": ["@verify", "@qa", "@ark"],
+          "readonly": true,
+          "contract": { "commit": true, "verdict": true },
+          "prompt": "Check the exact commit you were handed without changing any file: run the tests that cover it and compare the result with the task. Report that commit as head, with the verdict pass, or changes with what failed."
+        }
+      ],
+      "max_rework_rounds": 1,
+      "require_owner_acceptance": false
+    }
+  ],
+  "prompts": {
+    "investigate": "Investigate the task without changing any file, and hand on what you found through artifact_ref.",
+    "design": "Write the design for the task, and hand it on through artifact_ref.",
+    "implement": "Implement the task, prove it with the tests that cover it, commit it, and report the full commit id as head.",
+    "verify": "Check the work you were handed without changing any file. Report the verdict pass, or changes with what failed.",
+    "review": "Review the exact commit you were handed without changing any file. Report it as head with the verdict pass, or changes with one actionable finding a line.",
+    "custom": "Do this stage of the task and report a summary of the result."
+  },
+  "acceptance": {
+    "question": "Who accepts the result of this task?",
+    "owner": "I do. When the workflow's last stage passes, check the result and leave it for my own check (task_review accepted with user_check=true). Do not close the task for me.",
+    "supervisor": "The supervisor may close the task once the workflow's last stage passes.",
+    "reason": "Chosen with the workflow the task was started on."
+  }
+}

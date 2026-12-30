@@ -54,6 +54,8 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    /api/v1/text-lookup/
 -                    /api/v1/xiumi/projects
 -                    /api/v1/xiumi/projects/
+-                    /api/v1/xiumi/workflows
+-                    /api/v1/xiumi/workflows/
 -                    /public-review/
 -                    /r
 -                    /r/
@@ -827,6 +829,7 @@ agents.read          GET /api/v1/workspace-board/activity/{revision}
 agents.read          GET /api/v1/workspaces
 agents.read          GET /api/v1/ws
 -                    GET /api/v1/xiumi/tasks/{id}/delivery
+-                    GET /api/v1/xiumi/tasks/{id}/workflow
 -                    GET /healthz
 -                    GET /i/{code}
 -                    GET /i/{code}/docker
@@ -1508,6 +1511,7 @@ todos.write          POST /api/v1/todos/{id}/workspace-naming/preview
 -                    POST /api/v1/weekly-reviews
 -                    POST /api/v1/weekly-reviews/{id}/meeting
 -                    POST /api/v1/workspace-board
+-                    POST /api/v1/xiumi/tasks/{id}/workflow/start
 -                    POST {adminUploadPath}
 -                    POST {base}
 -                    POST {base}/abort
