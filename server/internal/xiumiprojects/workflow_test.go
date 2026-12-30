@@ -404,7 +404,7 @@ func TestATaskRunsItsWorkflowToTheOwnersAcceptance(t *testing.T) {
 	f.report(assistantwire.RolePipelineReceipt{Head: testHead, Verdict: "changes", Findings: []string{"The empty list crashes"}})
 	got = f.read()
 	got.must(t, "running: running rejected | pending")
-	if got.Rounds != 1 || got.Stages[0].Reworks != 1 || got.Stages[1].Rejections != 1 || !slices.Equal(got.Stages[1].Findings, []string{"The empty list crashes"}) {
+	if len(got.Recover) != 0 || got.Rounds != 1 || got.Stages[0].Reworks != 1 || got.Stages[1].Rejections != 1 || !slices.Equal(got.Stages[1].Findings, []string{"The empty list crashes"}) {
 		t.Errorf("sent back = %+v", got)
 	}
 

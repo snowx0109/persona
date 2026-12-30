@@ -265,6 +265,10 @@ func (v *workflowRunView) project(task taskFacts, in pipelineAnswer, meta taskMe
 		v.Actions = append(v.Actions, actionDispatch)
 	}
 	v.Actions = append(v.Actions, actionCancel)
+	if v.State == runRunning && v.Reason == "" {
+		// Nothing is wrong, and starting a stage again would interrupt an Agent at work.
+		return
+	}
 	for _, kind := range sum.SuggestedActions {
 		// Passing a check nobody made is not offered here: it would look like a review that passed.
 		if kind.Valid() && kind != assistantwire.RolePipelineRecoveryKindSkipReview {
