@@ -1,10 +1,12 @@
 #!/bin/bash
 # Refuse a push whose commits would bring private values (scripts/privacy_check.py --range): what each pushed branch
-# adds on top of the tracked default branch, with the commit messages. Install: git config core.hooksPath scripts/hooks
+# adds on top of the tracked default branch, what each of its commits adds (a later removal does not take it back), and
+# their messages, authors and committers. The base is never the branch's own remote tip, so commits pushed before
+# without this hook are read too. Install: git config core.hooksPath scripts/hooks
 # Only this machine's values are known (its config, private-words.txt, CLAUDE.local.md): see docs/operations/testing.md "Privacy scan".
 # The base is the first of origin/HEAD, origin/main, origin/master and the remote's tip that shares history with the
 # pushed commit (a clone older than a history rewrite can keep origin/HEAD on the old one). A branch that shares none
-# with them (an orphan) is scanned whole: every file and every commit message.
+# with them (an orphan) is scanned whole: every file and every commit.
 # It also refuses a push whose commits change the trusted Deno adapter or what it is built from (sdk/ts/src, adapter.ts,
 # the generator) while the adapter they carry is not the one those sources build: check-deno-adapter.sh, against the
 # same base; an orphan branch has nothing to compare (#6001; docs/operations/testing.md "Trusted Deno adapter").

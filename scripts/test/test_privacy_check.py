@@ -1680,15 +1680,16 @@ class RangeAndPushTests(unittest.TestCase):
         commits = {self.git("rev-parse", "HEAD~%d" % n).stdout.strip()[:9]: n for n in range(9)}
         result = self.scan("--range", "origin/master..HEAD")
         self.assertNotEqual(result.returncode, 0)
-        flagged = [(commits[c], line) for c, line in
-                   (re.match(r"commit (\w+) message:(\d+)", l).groups() for l in result.stdout.splitlines()
+        flagged = [(commits[c], where) for c, where in
+                   (re.match(r"commit (\w+) (.*): private value", l).groups() for l in result.stdout.splitlines()
                     if l.startswith("commit "))]
-        self.assertEqual(flagged, [(3, "3"), (7, "1")])  # the sixth and second commits, newest first
+        self.assertEqual(flagged, [(3, "message:3"), (7, "message:1"),  # the sixth and second commits, newest first
+                                   (6, "fixed.md:1"), (4, "gone.md:1")])  # what later commits removed, oldest first
         files = sorted(l for l in result.stdout.splitlines() if not l.startswith("commit "))
         self.assertEqual(files, ["a.md:2: private value (9 chars) from private-words.txt",
                                  "docs/sub dir/c.md:3: private value (9 chars) from private-words.txt",
                                  "old.md:2: private value (9 chars) from private-words.txt"])
-        self.assertIn("5 hit(s)", result.stderr)
+        self.assertIn("7 hit(s)", result.stderr)
 
     def test_range_reads_every_message_with_one_git_log(self):
         self.commit("one.md", "1\n", message="first\n\nwith a body")

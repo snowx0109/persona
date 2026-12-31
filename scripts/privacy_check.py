@@ -5,7 +5,8 @@
     python3 scripts/privacy_check.py --staged   # what `git commit` is about to record, plus its message file if given
     python3 scripts/privacy_check.py --unstaged # tracked worktree edits not staged yet, line by line
     python3 scripts/privacy_check.py --staged --commit-msg .git/COMMIT_EDITMSG   # the commit-msg hook (commit_msg_lines)
-    python3 scripts/privacy_check.py --range origin/main..HEAD   # what those commits change, and their messages;
+    python3 scripts/privacy_check.py --range origin/main..HEAD   # what those commits change, each on its own too,
+                                                     # their messages, authors and committers;
                                                      # all of HEAD when the two share no history (an orphan branch)
     python3 scripts/privacy_check.py --range <base sha>..<head> --message <file>   # plus text recorded as it is, every
                                                      # line (merge-pr.sh: the fetched base sha, the squash message)
@@ -19,6 +20,13 @@ staged commit likewise scans only the lines new relative to HEAD (#28761). --ran
 merge base to HEAD (#28969); when the range merges a side already known to be on the public mainline, that parent is
 also a reference, so its existing lines are not attributed to the branch. The first commit, added files, unrelated
 histories, binary or gitlink sides and file-mode changes have no comparable old text and are scanned whole.
+
+A push publishes every commit, so --range also reads what each one adds, including what a later one removes, and names
+the commit (history_problems). A merge answers for what none of its parents has; commits an independent main ref
+already holds are left out, as above. The recorded author and committer of every commit in the range are read from the
+raw object, so neither .mailmap nor a replacement ref can stand in for them: an address outside the public mail
+providers is refused like one in a file, unless a `!@<domain>` line in private-words.txt allows that domain for
+identities (identity_problems).
 
 What counts as private comes from this machine, never from the repo: the values of ~/.config/persona/config.json
 (hosts, hub address, machine names, Apple ids, emails), ~/.config/persona/private-words.txt (one word per line:
@@ -67,6 +75,7 @@ PUBLIC_ATTRIBUTION_INVENTORIES = (
     "harmony/native/ssh/licenses/locked-inventory.json",
     "harmony/native/ssh/licenses/sdk-runtime/supplemental-inventory.json",
 )
+PUBLIC_ATTRIBUTION_ROOT = "harmony/native/ssh/"
 PUBLIC_ATTRIBUTION_HTML = "harmony/entry/src/main/resources/rawfile/native-ssh-licenses.html"
 PUBLIC_ATTRIBUTION_SUPPORT = (PUBLIC_ATTRIBUTION_MANIFEST, *PUBLIC_ATTRIBUTION_INVENTORIES,
                               PUBLIC_ATTRIBUTION_HTML)
@@ -241,6 +250,9 @@ def private_looking(span):
 # a domain, an address, an email, a path or an id is never taken back. The waiver is by value, under every key that
 # holds it (an ssh alias or URL host spelled like the machine id goes with it).
 WAIVABLE = re.compile(r"[A-Za-z]+")
+# A `!@<domain>` line: people with an address at this domain may author commits (identity_domains). It takes nothing
+# back from file contents or messages, and a listed word or config value still wins over it.
+IDENTITY_DOMAIN = re.compile(r"@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 # How a hit names a config key. Schema keys are snake_case words; any other key (provisioning_profiles is keyed by
 # bundle ids), or one that is itself a private value, shows as `*`: the report never carries a value.
 KEY_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -275,6 +287,8 @@ def word_list():
                         if WAIVABLE.fullmatch(word):
                             waived.add(word.lower())
                             continue
+                        if IDENTITY_DOMAIN.fullmatch(word):
+                            continue
                         # The line number only: the value may be private.
                         print("privacy_check: %s:%d: a `!` line only takes back a config value made of ASCII letters; "
                               "searched as written instead" % (name, n), file=sys.stderr)
@@ -287,6 +301,21 @@ def word_list():
             if private_looking(span):  # hosts, addresses, accounts, ids; not prose, repo paths or commands
                 out.setdefault(span.strip(), set()).add("CLAUDE.local.md")
     return out, waived
+
+
+def identity_domains():
+    """The mail domains `!@<domain>` lines of private-words.txt allow in commit identities (lowercase)."""
+    out = set()
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    for brand in ("persona", "jarvis"):
+        try:
+            with open(os.path.join(base, brand, "private-words.txt"), encoding="utf-8") as source:
+                found = (IDENTITY_DOMAIN.fullmatch(line.strip()[1:].strip()) for line in source
+                         if line.strip().startswith("!"))
+                out.update(m.group(1).lower() for m in found if m)
+        except OSError:
+            pass
+    return out
 
 
 def loopback(value):
@@ -723,6 +752,7 @@ def private_kind(value, sources=None):
 
 NPM_LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json"}
 NPM_REGISTRY_HOST = "registry.npmjs.org"
+INVALID_NPM_LOCK = "invalid npm lockfile"
 
 
 def npm_source_allowed(source, link=False):
@@ -786,9 +816,9 @@ def npm_lock_problems(text):
     try:
         lock = json.loads(text, object_pairs_hook=unique_json_object, parse_constant=invalid_json_constant)
     except (ValueError, RecursionError):
-        return [(1, "invalid npm lockfile")]
+        return [(1, INVALID_NPM_LOCK)]
     if not isinstance(lock, dict):
-        return [(1, "invalid npm lockfile")]
+        return [(1, INVALID_NPM_LOCK)]
     try:
         found = []
         for line, (source, link) in zip(json_field_lines(text, "resolved"), npm_resolutions(lock)):
@@ -798,7 +828,7 @@ def npm_lock_problems(text):
                 found.append((line, "unapproved npm source"))
         return found
     except (ValueError, RecursionError):
-        return [(1, "invalid npm lockfile")]
+        return [(1, INVALID_NPM_LOCK)]
 
 
 def git(*args):
@@ -1140,6 +1170,8 @@ def merge_parents():
 HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 BINARY_DIFF = re.compile(rb"^Binary files ", re.M)
 GITLINK = b"160000"
+# Each file compared with its old version is one git process, and a long range changes thousands of files.
+DIFF_PROCESSES = 8
 
 
 def parse_changes(fields):
@@ -1264,10 +1296,8 @@ def merge_new_lines(parents, target=None, *, whole_mode_changes=False, whole_bin
     (#27805). whole_mode_changes and whole_binary are the ordinary-commit and range fail-closed fallback for modes
     and binary sides; merge commits keep their original behavior."""
     changes = [changes_from(parent, target) for parent in parents]
-    found = {}
-    for path in changes[0]:
-        if not all(path in change for change in changes[1:]):
-            continue  # one parent's version, staged as it was
+
+    def added(path):
         lines = None
         for change in changes:
             status, old_mode, new_mode, old, new = change[path]
@@ -1276,12 +1306,18 @@ def merge_new_lines(parents, target=None, *, whole_mode_changes=False, whole_bin
                 continue  # no text to compare with in this parent: every line is new to it
             new_here = added_lines(old, new, whole_if_binary=whole_binary)
             if new_here is None:
-                lines = None
-                break  # one parent's binary side makes every line new; no intersection can narrow that
+                return None  # one parent's binary side makes every line new; no intersection can narrow that
             lines = new_here if lines is None else lines & new_here
-        new_path = all(change[path][0] in "ACR" for change in changes)
-        if lines is None or lines or new_path:
-            found[path] = (lines, new_path)
+        return lines
+
+    found = {}
+    # A path missing in one of the changes is that parent's version, staged as it was.
+    paths = [path for path in changes[0] if all(path in change for change in changes[1:])]
+    with concurrent.futures.ThreadPoolExecutor(DIFF_PROCESSES) as pool:
+        for path, lines in zip(paths, pool.map(added, paths)):
+            new_path = all(change[path][0] in "ACR" for change in changes)
+            if lines is None or lines or new_path:
+                found[path] = (lines, new_path)
     return found
 
 
@@ -1389,7 +1425,7 @@ def _file_has_candidate(text, low, special, allowed, *, emails, banned_names, pr
 
 def _scan_one_file(f, ctx):
     """Scan one file and return (file_bad, file_hits) in deterministic order."""
-    (root, words, public_words, sources, governance, modules, mod_lits, mod_lower_re,
+    (root, words, _public_words, sources, governance, _modules, _mod_lits, _mod_lower_re,
      from_git, snapshots, changed, merge, attribution) = ctx
     file_bad = []
     file_hits = set()
@@ -1398,10 +1434,7 @@ def _scan_one_file(f, ctx):
         file_hits.add(w)
         file_bad.append((f, where, private_kind(w, sources)))
 
-    public = f.startswith(PUBLIC_DIRS)
     ext_file = f.startswith(EXTENSION_DIRS)
-    allowed = ([w for w in words if w not in public_words]
-               if public or f in PUBLIC_SITE_DOCS else words)
     lines, new_path = changed[f] if changed is not None else (None, True)
     for w in (problems(f, words, emails=not ext_file, allow_metadata=True,
                        banned_names=not ext_file, private_ips=not ext_file) if new_path else ()):
@@ -1421,45 +1454,62 @@ def _scan_one_file(f, ctx):
                 data = source.read()
     except (OSError, subprocess.CalledProcessError):
         return file_bad, file_hits
+    published_lines = governance if f in from_git or not os.path.islink(path) else {}
+    public_attribution = (f in attribution and hashlib.sha256(data).hexdigest() == attribution[f])
+    for n, w, kind in _content_hits(f, data, lines, ctx, governance=published_lines,
+                                    public_attribution=public_attribution, whole_lock=merge is not None):
+        if w is None:
+            file_bad.append((f, n, kind))
+        else:
+            record(n, w)
+    return file_bad, file_hits
+
+
+def _content_hits(f, data, lines, ctx, *, governance, public_attribution=False, whole_lock=False):
+    """Yield (line number, value, None) for each private value in the content data of path f, and (line number, None,
+    kind) for each npm source finding, on the given line numbers only (None: every line)."""
+    (_root, words, public_words, sources, _governance, modules, mod_lits, mod_lower_re, *_rest) = ctx
+    public = f.startswith(PUBLIC_DIRS)
+    ext_file = f.startswith(EXTENSION_DIRS)
+    allowed = ([w for w in words if w not in public_words]
+               if public or f in PUBLIC_SITE_DOCS else words)
     npm_lock = os.path.basename(f) in NPM_LOCK_FILES
     if b"\0" in data[:4096] and not npm_lock:
-        return file_bad, file_hits  # binary
+        return  # binary
     text = data.decode("utf-8", "replace")
     if npm_lock:
         try:
             lock_text = data.decode("utf-8")
         except UnicodeDecodeError:
-            file_bad.append((f, 1, "invalid npm lockfile"))
+            yield 1, None, INVALID_NPM_LOCK
         else:
             # Malformed JSON is structural and stays fail-closed. Ordinary staged and range source findings
             # belong to their recorded line and count only when that line was added or changed; merge commits
             # keep their existing whole-lockfile validation.
-            file_bad.extend((f, n, kind) for n, kind in npm_lock_problems(lock_text)
-                            if kind == "invalid npm lockfile" or lines is None or merge is not None or n in lines)
+            for n, kind in npm_lock_problems(lock_text):
+                if kind == INVALID_NPM_LOCK or lines is None or whole_lock or n in lines:
+                    yield n, None, kind
     low = text.lower()
     special = len(low) != len(text) or any(c in text for c in CASE_FOLD_ONLY)
     if modules:
         text, low, special = _strip_modules(text, low, modules, mod_lits, mod_lower_re, special)
     exempt_examples = is_test_or_doc_path(f)
-    public_attribution = (f in attribution and hashlib.sha256(data).hexdigest() == attribution[f])
     check_emails = not public and not public_attribution and not ext_file and not exempt_examples
     check_banned = not ext_file
     check_ips = not ext_file and not exempt_examples
     if not _file_has_candidate(text, low, special, allowed,
                                emails=check_emails, banned_names=check_banned, private_ips=check_ips):
-        return file_bad, file_hits
-    published_lines = governance if f in from_git or not os.path.islink(path) else {}
+        return
     numbered = enumerate(text.splitlines(), 1) if lines is None else (
         (n, part) for n, line in enumerate(text.split("\n"), 1) if n in lines for part in line.splitlines())
     for n, line in numbered:
-        line_words = governance_words(f, line, allowed, sources, published_lines)
+        line_words = governance_words(f, line, allowed, sources, governance)
         for w in problems_for_path(f, line, line_words,
                                    emails=not public and not public_attribution and not ext_file,
                                    allow_metadata=True,
                                    banned_names=not ext_file,
                                    private_ips=not ext_file):
-            record(n, w)
-    return file_bad, file_hits
+            yield n, w, None
 
 
 def _init_scan_worker(ctx):
@@ -1547,6 +1597,245 @@ def warm_page_cache(files):
             pass  # the scan reads the file itself and decides what an unreadable one means
     with concurrent.futures.ThreadPoolExecutor(16) as pool:
         list(pool.map(read, files))
+
+
+def raw_git(*args, stdin=b""):
+    """git over the objects a push sends: a local replacement ref never stands in for one of them."""
+    with tempfile.TemporaryFile() as requests:  # seekable, so long requests and long answers cannot block each other
+        requests.write(stdin)
+        requests.seek(0)
+        return subprocess.run(["git", "-C", ROOT, "--no-replace-objects", *args], stdin=requests, capture_output=True,
+                              check=True).stdout
+
+
+def raw_objects(oids, kind):
+    """Yield (object id, data) of each named object from one streaming `git cat-file --batch`. A missing object or
+    another type raises: skipping it would pass what was never read."""
+    with tempfile.TemporaryFile() as requests:
+        requests.write(b"".join(oid + b"\n" for oid in oids))
+        requests.seek(0)
+        with subprocess.Popen(["git", "-C", ROOT, "--no-replace-objects", "cat-file", "--batch"], stdin=requests,
+                              stdout=subprocess.PIPE) as process:
+            for oid in oids:
+                fields = process.stdout.readline().split()
+                if len(fields) != 3 or fields[0] != oid or fields[1] != kind:
+                    raise ValueError("unexpected Git object")
+                data = process.stdout.read(int(fields[2]))
+                if len(data) != int(fields[2]) or process.stdout.read(1) != b"\n":
+                    raise ValueError("truncated Git object")
+                yield oid, data
+        if process.returncode:
+            raise ValueError("git cat-file failed")
+
+
+IDENTITY = re.compile(rb"(author|committer| tagger) (.*)")
+IDENTITY_PARTS = re.compile(rb"(.*?) ?<(.*)>[^>]*")
+# The committer GitHub records for commits made on its site.
+GITHUB_COMMITTER = "noreply@" + "github.com"
+
+
+def commit_identities(data):
+    """(role, name, email) of every person a raw commit object names: author, committer, and the tagger of a tag a
+    merge commit embeds. Read from the object, since `git log` can show .mailmap's version instead."""
+    for line in data.partition(b"\n\n")[0].split(b"\n"):
+        found = IDENTITY.fullmatch(line)
+        if not found:
+            continue
+        parts = IDENTITY_PARTS.fullmatch(found.group(2))
+        name, email = parts.groups() if parts else (found.group(2), b"")
+        yield (found.group(1).decode().strip(), name.decode("utf-8", "replace"), email.decode("utf-8", "replace"))
+
+
+def identity_problems(commits, words, domains):
+    """(commit, "author email", value) for each private name or address the commits record. Unlike an address in a
+    file, which may be a made-up fixture, an identity's address is somebody's: any domain outside the public mail
+    providers and the ones this machine allows (`!@<domain>`) is refused, and so is a bare host name."""
+    found = []
+    for oid, data in raw_objects([c.encode() for c in commits], b"commit"):
+        for role, name, email in commit_identities(data):
+            for w in problems(name, words):
+                found.append((oid.decode(), role + " name", w))
+            hits = problems(email, words, emails=False)
+            local, at, domain = email.rpartition("@")
+            domain = domain.strip().lower()
+            if (at and email.strip().lower() != GITHUB_COMMITTER and domain not in domains and
+                    not OK_EMAIL_DOMAINS.search(domain)):
+                hits.append(local + at + domain)
+            for w in hits:
+                found.append((oid.decode(), role + " email", w))
+    return found
+
+
+def commit_changes(commits):
+    """Yield (commit, path, parents, mode, blob, whether the path is new) for every file a commit records differently
+    from its parent; parents holds (mode, blob) of each. For a merge, only the files that differ from every parent (a
+    resolved conflict, or content put into the merge itself): the rest is what the merged commits already recorded."""
+    fields = raw_git("diff-tree", "--stdin", "-r", "-c", "-M", "--root", "--combined-all-paths", "--raw", "--no-abbrev",
+                     "-z", stdin=b"".join(c.encode() + b"\n" for c in commits)).split(b"\0")
+    commit, i = None, 0
+    while i < len(fields) - 1:
+        field = fields[i]
+        if GIT_OID.fullmatch(field):
+            commit, i = field.decode(), i + 1
+            continue
+        count = len(field) - len(field.lstrip(b":"))
+        header = field[count:].split(b" ")
+        if not count or commit is None or len(header) != 2 * count + 3:
+            raise ValueError("unexpected git diff-tree output")
+        status = header[-1].decode()
+        names = count + 1 if count > 1 else 2 if status[0] in "RC" else 1
+        path, mode, blob = fields[i + names].decode(), header[count], header[-2]
+        i += names + 1
+        if blob.strip(b"0"):
+            letters = status if count > 1 else status[0]
+            yield (commit, path, list(zip(header[:count], header[count + 1:-2])), mode, blob,
+                   all(letter in "ACR" for letter in letters))
+
+
+def path_rules(path):
+    """The part of a path the content rules depend on: equal for two paths, a blob gives the same findings at both."""
+    name = os.path.basename(path)
+    if (path in SKIP_FILES or path in PUBLIC_ADMIN_LINES or path in PUBLIC_SITE_DOCS or
+            path.startswith(PUBLIC_ATTRIBUTION_ROOT) or path == PUBLIC_ATTRIBUTION_HTML):
+        return path
+    return (path.startswith(PUBLIC_DIRS), path.startswith(EXTENSION_DIRS), is_test_or_doc_path(path),
+            name if name in NPM_LOCK_FILES else "")
+
+
+def _scan_blobs(items):
+    """[(item, [(line number, line, value, kind)])] for the (blob, path) items with findings."""
+    ctx, out = _SCAN_CTX, []
+    paths = {}
+    for blob, path in items:
+        paths.setdefault(blob, []).append(path)
+    for blob, data in raw_objects(list(paths), b"blob"):
+        for path in paths[blob]:
+            every_line = range(1, data.count(b"\n") + 2)
+            hits = [(n, w, kind) for n, w, kind in _content_hits(path, data, every_line, ctx, governance=ctx[4])
+                    # A lockfile that did not parse in between names no source and no line to fix.
+                    if kind != INVALID_NPM_LOCK]
+            if hits:
+                lines = data.decode("utf-8", "replace").split("\n")
+                out.append(((blob, path), [(n, lines[n - 1], w, kind) for n, w, kind in hits]))
+    return out
+
+
+def scan_blobs(items, ctx):
+    """_scan_blobs over all items, in worker processes when there are many (see _scan_files)."""
+    global _SCAN_CTX
+    workers = _scan_worker_count(len(items))
+    _SCAN_CTX = ctx
+    try:
+        if workers > 1 and os.name == "posix" and hasattr(os, "fork") and sys.modules.get(__name__) is not None:
+            import multiprocessing
+            count = min(len(items), workers * 8)
+            chunks = [items[i::count] for i in range(count)]
+            try:
+                with concurrent.futures.ProcessPoolExecutor(
+                        max_workers=workers, mp_context=multiprocessing.get_context("fork")) as pool:
+                    return dict(found for chunk in pool.map(_scan_blobs, chunks) for found in chunk)
+            except (OSError, RuntimeError):
+                pass
+        return dict(_scan_blobs(items)) if items else {}
+    finally:
+        _SCAN_CTX = None
+
+
+@lru_cache(maxsize=None)
+def attribution_at(commit):
+    """The license attribution files the manifest of this commit pins, as main() reads them for the head."""
+    prefix = commit + ":"
+    support = git_file_data(list(PUBLIC_ATTRIBUTION_SUPPORT), prefix)
+    records = public_attribution_records(support.get(PUBLIC_ATTRIBUTION_MANIFEST), support)
+    pinned = set(records) | {PUBLIC_ATTRIBUTION_MANIFEST}
+    return records if records and git_regular_files(sorted(pinned), prefix) == pinned else {}
+
+
+def pinned_attribution(commit, path, blob):
+    if not path.startswith(PUBLIC_ATTRIBUTION_ROOT) and path != PUBLIC_ATTRIBUTION_HTML:
+        return False
+    digest = attribution_at(commit).get(path)
+    return digest is not None and any(hashlib.sha256(data).hexdigest() == digest
+                                      for _, data in raw_objects([blob], b"blob"))
+
+
+def new_to_parents(parents, mode, blob):
+    """The line numbers of blob that no parent has (None: every line), as merge_new_lines counts them. A changed file
+    mode alone adds no line; a file that was a symlink or a submodule has no text to compare with."""
+    lines = None
+    for old_mode, old in parents:
+        if not old.strip(b"0") or old_mode[:2] != mode[:2]:
+            continue
+        added = added_lines(old, blob, whole_if_binary=True) if old != blob else set()
+        if added is None:
+            return None
+        lines = added if lines is None else lines & added
+    return lines
+
+
+def history_problems(commits, base, ctx, reported):
+    """(commit, path, line number or "path", value, kind) for what each commit adds, whether or not a later commit
+    removes it: a push publishes every commit, not only the last tree.
+
+    Each blob is read once per set of path rules, whole; only for one with findings does Git compare it with its
+    parents. reported holds the (path, line) pairs the scan of the final tree already gives, base the tree the range
+    starts from: a line it holds at the same path (a deletion taken back) was public before."""
+    words = ctx[1]
+    items, users, paths = {}, {}, {}
+    for commit, path, parents, mode, blob, new_path in commit_changes(commits):
+        if new_path:
+            paths.setdefault(path, commit)
+        if mode == GITLINK or path in SKIP_FILES:
+            continue
+        key = (blob, path_rules(path))
+        items.setdefault(key, (blob, path))
+        users.setdefault(key, []).append((commit, path, parents, mode))
+    found = []
+    for path, commit in paths.items():
+        ext_file = path.startswith(EXTENSION_DIRS)
+        if (path, None) not in reported:
+            found += [(commit, path, "path", w, None) for w in
+                      problems(path, words, emails=not ext_file, allow_metadata=True, banned_names=not ext_file,
+                               private_ips=not ext_file)]
+    hits = scan_blobs(list(items.values()), ctx)
+    candidates = [(use, item[0], hits[item]) for key, item in items.items() if item in hits for use in users[key]]
+    before = {}
+    if candidates and base not in EMPTY_TREE.values():
+        names = sorted({path for (_, path, _, _), _, _ in candidates})
+        before = {path: set(data.decode("utf-8", "replace").split("\n"))
+                  for path, data in git_file_data(names, base + ":").items()}
+
+    def added(candidate):
+        (commit, path, parents, mode), blob, lines = candidate
+        lines = [hit for hit in lines if (path, hit[1]) not in reported and hit[1] not in before.get(path, ())]
+        if not lines:
+            return []
+        new = new_to_parents(parents, mode, blob)
+        lines = [hit for hit in lines if new is None or hit[0] in new]
+        if any(w is not None and w not in words and "@" in w for _, _, w, _ in lines) and \
+                pinned_attribution(commit, path, blob):
+            lines = [hit for hit in lines if hit[2] is None or hit[2] in words or DSN.fullmatch(hit[2]) or "@" not in hit[2]]
+        return [(commit, path, n, w, kind) for n, _, w, kind in lines]
+
+    with concurrent.futures.ThreadPoolExecutor(DIFF_PROCESSES) as pool:
+        for part in pool.map(added, candidates):
+            found += part
+    order = {commit: i for i, commit in enumerate(commits)}
+    return sorted(found, key=lambda hit: (order[hit[0]], hit[1], str(hit[2]).zfill(9)))
+
+
+def head_lines(bad, snapshots):
+    """The (path, line) pairs the scan of the final tree reported; (path, None) for the path itself."""
+    found, split = set(), {}
+    for path, where, _ in bad:
+        if where == "path":
+            found.add((path, None))
+        elif path in snapshots:
+            if path not in split:
+                split[path] = snapshots[path].decode("utf-8", "replace").split("\n")
+            if where <= len(split[path]):
+                found.add((path, split[path][where - 1]))
+    return found
 
 
 def main():
@@ -1672,6 +1961,23 @@ def main():
                 for w in problems(line, words, emails=not ext_only, allow_metadata=True,
                                   banned_names=not ext_only, private_ips=not ext_only):
                     report("commit " + c[:9] + " message", n, w)
+        try:
+            # The range's own base, not only the fork point: neither end of a criss-cross merge is new.
+            start = git("rev-parse", "--verify", option("--range").partition("..")[0] + "^{commit}").decode().strip()
+            commits = raw_git("rev-list", "--reverse", "--topo-order", span[1], "^" + start).decode().split()
+            identities = identity_problems(commits, [w for w in words if w not in public_words], identity_domains())
+            # A commit an independent main ref already holds is not this branch's (public_main_parents).
+            known = set(raw_git("rev-list", "^" + start, *main_ref_tips(span[1])).decode().split())
+            history = history_problems([c for c in commits if c not in known], span[0], scan_ctx, head_lines(bad, snapshots))
+        except (UnicodeDecodeError, ValueError, OSError, subprocess.SubprocessError):
+            sys.exit("privacy_check: cannot read the range's commits; scan did not complete")
+        for c, where, w in identities:
+            report("commit " + c[:9], where, w)
+        for c, path, where, w, kind in history:
+            if w is None:
+                bad.append(("commit %s %s" % (c[:9], path), where, kind))
+            else:
+                report("commit %s %s" % (c[:9], path), where, w)
     lines = []
     for name, path in (("--message", message), ("--commit-msg", commit_msg)):
         if path is not None and not os.path.isfile(path):
@@ -1691,6 +1997,12 @@ def main():
             print("privacy_check: a config value that is an ordinary word and names nobody (a machine id like a room's "
                   "name) can be marked not private with a !<word> line in private-words.txt "
                   "(docs/operations/testing.md, \"Privacy scan\").", file=sys.stderr)
+        if span and (identities or history):
+            print("privacy_check: what a commit records stays in the history after a later commit removes it. Rewrite the "
+                  "named commits before pushing (docs/operations/testing.md, \"Privacy scan\").", file=sys.stderr)
+        if span and identities:
+            print("privacy_check: a mail domain whose addresses may be published as commit identities goes in "
+                  "private-words.txt as a !@<domain> line.", file=sys.stderr)
         sys.exit(1)
     print("privacy_check: clean (%d values checked)" % len(words))
 
