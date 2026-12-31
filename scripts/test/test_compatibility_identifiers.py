@@ -107,10 +107,11 @@ class CompatibilityIdentifierTests(unittest.TestCase):
         for text in (word, private_address, vendor):
             with self.subTest(text=text):
                 self.assertTrue(privacy.problems(text, [word]))
+                # The scanner's own file is no exception.
+                self.assertTrue(privacy.problems_for_path("scripts/privacy_check.py", "# " + text, [word]))
         registered = FORMER + '-' + vendor
         self.assertEqual(guard.findings('fixture.py', registered, {'fixture.py': entry(registered)}), [])
         self.assertTrue(privacy.problems(registered, []))
-        self.assertEqual(privacy.SKIP_FILES, {"scripts/privacy_check.py"})
 
     def test_stale_registration_is_rejected_instead_of_growing_forever(self):
         with tempfile.TemporaryDirectory() as directory:

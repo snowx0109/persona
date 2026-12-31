@@ -14,6 +14,8 @@
 # and every clone fetches such branches (#12726; docs/operations/collaboration.md "Screenshots in PRs"). Deleting one
 # still goes through.
 set -u
+# What a push sends, never a local replacement or graft of it (privacy_check.py, git_env).
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
 root="$(git rev-parse --show-toplevel)"
 adapter_inputs=(sdk/ts/src server/internal/extension/denohost/adapter.ts server/internal/extension/denohost/adapter.mjs
   scripts/gen/deno_adapter.sh)

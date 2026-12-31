@@ -23,10 +23,11 @@ histories, binary or gitlink sides and file-mode changes have no comparable old 
 
 A push publishes every commit, so --range also reads what each one adds, including what a later one removes, and names
 the commit (history_problems). A merge answers for what none of its parents has; commits an independent main ref
-already holds are left out, as above. The recorded author and committer of every commit in the range are read from the
-raw object, so neither .mailmap nor a replacement ref can stand in for them: an address outside the public mail
-providers is refused like one in a file, unless a `!@<domain>` line in private-words.txt allows that domain for
-identities (identity_problems).
+already holds are left out, as above. Only the remote's main refs say what is public: a local main can hold commits
+nobody pushed. Messages, identities and contents are read from the objects a push sends, never through a replacement
+ref, a graft or .mailmap. A recorded author or committer whose address is outside the public mail providers is refused
+like one in a file; a `!=<address>` line in private-words.txt accepts that one address as an identity
+(identity_problems), and nothing anywhere else.
 
 What counts as private comes from this machine, never from the repo: the values of ~/.config/persona/config.json
 (hosts, hub address, machine names, Apple ids, emails), ~/.config/persona/private-words.txt (one word per line:
@@ -69,7 +70,6 @@ CONFIG_ENV = ("PERSONA_CONFIG", "JARVIS_CONFIG")
 # Values too generic to search for (a machine called "mac", an OS name).
 IGNORE = {"darwin", "linux", "local", "ssh", "true", "false", "server", "localhost"}
 # Files that may hold placeholders that look like the real thing.
-SKIP_FILES = {"scripts/privacy_check.py"}
 PUBLIC_ATTRIBUTION_MANIFEST = "harmony/native/ssh/licenses/public-attribution.json"
 PUBLIC_ATTRIBUTION_INVENTORIES = (
     "harmony/native/ssh/licenses/locked-inventory.json",
@@ -250,9 +250,10 @@ def private_looking(span):
 # a domain, an address, an email, a path or an id is never taken back. The waiver is by value, under every key that
 # holds it (an ssh alias or URL host spelled like the machine id goes with it).
 WAIVABLE = re.compile(r"[A-Za-z]+")
-# A `!@<domain>` line: people with an address at this domain may author commits (identity_domains). It takes nothing
-# back from file contents or messages, and a listed word or config value still wins over it.
-IDENTITY_DOMAIN = re.compile(r"@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# A `!=<address>` line: this exact address is public and may author commits (identity_addresses), although a private
+# word is part of its local part or its domain is not a public mail provider. There is no line for a whole domain: a
+# domain's next address may be private. It takes nothing back from file contents or messages.
+IDENTITY_ADDRESS = re.compile(r"=\s*([^\s@<>]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 # How a hit names a config key. Schema keys are snake_case words; any other key (provisioning_profiles is keyed by
 # bundle ids), or one that is itself a private value, shows as `*`: the report never carries a value.
 KEY_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -287,11 +288,11 @@ def word_list():
                         if WAIVABLE.fullmatch(word):
                             waived.add(word.lower())
                             continue
-                        if IDENTITY_DOMAIN.fullmatch(word):
+                        if IDENTITY_ADDRESS.fullmatch(word):
                             continue
                         # The line number only: the value may be private.
-                        print("privacy_check: %s:%d: a `!` line only takes back a config value made of ASCII letters; "
-                              "searched as written instead" % (name, n), file=sys.stderr)
+                        print("privacy_check: %s:%d: a `!` line only takes back a config value made of ASCII letters, "
+                              "or accepts one commit identity (!=<address>); searched as written instead" % (name, n), file=sys.stderr)
                     out.setdefault(line, set()).add("private-words.txt")
         except OSError:
             pass
@@ -303,14 +304,14 @@ def word_list():
     return out, waived
 
 
-def identity_domains():
-    """The mail domains `!@<domain>` lines of private-words.txt allow in commit identities (lowercase)."""
+def identity_addresses():
+    """The addresses `!=<address>` lines of private-words.txt accept as commit identities (lowercase)."""
     out = set()
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
     for brand in ("persona", "jarvis"):
         try:
             with open(os.path.join(base, brand, "private-words.txt"), encoding="utf-8") as source:
-                found = (IDENTITY_DOMAIN.fullmatch(line.strip()[1:].strip()) for line in source
+                found = (IDENTITY_ADDRESS.fullmatch(line.strip()[1:].strip()) for line in source
                          if line.strip().startswith("!"))
                 out.update(m.group(1).lower() for m in found if m)
         except OSError:
@@ -434,7 +435,7 @@ def regular_governance_files(head=None):
     """A symlink's target is not governance prose, even if its text equals an approved reference."""
     args = ["ls-tree", "-z", head] if head else ["ls-files", "--stage", "-z"]
     records = subprocess.run(["git", "-C", ROOT, *args, "--", *PUBLIC_ADMIN_LINES],
-                             capture_output=True, check=True, timeout=10).stdout.split(b"\0")
+                             capture_output=True, check=True, timeout=10, env=git_env()).stdout.split(b"\0")
     return {record.split(b"\t", 1)[1].decode("utf-8") for record in records
             if b"\t" in record and record.split(b" ", 1)[0] in (b"100644", b"100755")}
 
@@ -446,7 +447,7 @@ def public_admin_lines():
     """Exact published references by path; missing/unreadable evidence grants no exception."""
     try:
         base = subprocess.run(["git", "-C", ROOT, "rev-parse", "--verify", "origin/main^{commit}"],
-                              capture_output=True, check=True, encoding="utf-8", timeout=10).stdout.strip()
+                              capture_output=True, check=True, encoding="utf-8", timeout=10, env=git_env()).stdout.strip()
         regular = regular_governance_files(base)
         published = git_file_data(list(regular), base + ":")
         # The reference line sits among .github/CODEOWNERS's generated owner block, so only a whole line is
@@ -680,9 +681,6 @@ def is_test_or_doc_path(path):
 
 def problems_for_path(path, text, words, emails=True, allow_metadata=False, *, banned_names=True, private_ips=True):
     norm = path.replace("\\", "/")
-    # Never self-flag comment lines inside scripts/privacy_check.py itself (#36698).
-    if norm == "scripts/privacy_check.py" and text.lstrip().startswith("#"):
-        return []
     exempt_examples = is_test_or_doc_path(norm)
     return problems(
         text,
@@ -831,8 +829,13 @@ def npm_lock_problems(text):
         return [(1, INVALID_NPM_LOCK)]
 
 
+def git_env():
+    """Git reads the objects a push sends: neither a replacement ref nor a graft stands in for one of them."""
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.path.join(os.devnull, "none")}
+
+
 def git(*args):
-    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, check=True, env=git_env()).stdout
 
 
 # Git's exit status for an option it does not know (parse-options' usage error).
@@ -852,7 +855,7 @@ def git_batch(names, prefix):
             tf.seek(0)
             try:
                 return subprocess.run(["git", "-C", ROOT, "cat-file", "--batch", *(["-z"] if z else [])],
-                                      stdin=tf, capture_output=True, check=True, timeout=120).stdout
+                                      stdin=tf, capture_output=True, check=True, timeout=120, env=git_env()).stdout
             except subprocess.CalledProcessError as e:
                 if not z or e.returncode != GIT_USAGE_ERROR:
                     raise
@@ -1095,39 +1098,63 @@ def is_extension_commit_path(path):
     return any(path == p or (p.endswith("/") and path.startswith(p)) for p in EXTENSION_COMMIT_PATHS)
 
 
-def extension_only_commits(base, head):
-    """Commits in base..head whose touched paths are non-empty and lie strictly inside EXTENSION_COMMIT_PATHS.
+def range_commits(base, head):
+    """Every commit in base..head (every one reachable from head when base is the empty tree), newest first."""
+    commits = git("rev-list", head if base in EMPTY_TREE.values() else base + ".." + head).split()
+    if not all(GIT_OID.fullmatch(commit) for commit in commits):
+        raise ValueError("unexpected git rev-list output")
+    return commits
+
+
+def extension_only_commits(commits):
+    """The commits whose touched paths are non-empty and lie strictly inside EXTENSION_COMMIT_PATHS.
 
     Uses `-m` so merge commits are checked against every parent and never treated as empty-path matches."""
-    commits = head if base in EMPTY_TREE.values() else base + ".." + head
-    raw = git("log", "-m", "-z", "--no-show-signature", "--no-renames", "--name-only", "--format=%x1e%H%x00", commits)
-    touched = {}
-    for chunk in raw.split(b"\x1e"):
-        if not chunk:
+    fields = raw_git("diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "-z",
+                     stdin=b"".join(c + b"\n" for c in commits)).split(b"\0")
+    touched, commit, i = {}, None, 0
+    while i < len(fields) - 1:
+        if GIT_OID.fullmatch(fields[i]):
+            commit, i = fields[i].decode(), i + 1
             continue
-        fields = [f.strip(b"\n") for f in chunk.split(b"\0") if f.strip(b"\n")]
-        if not fields:
-            continue
-        oid_raw = fields[0]
-        if not GIT_OID.fullmatch(oid_raw):
-            continue
-        oid = oid_raw.decode()
-        paths = touched.setdefault(oid, set())
-        for item in fields[1:]:
-            paths.add(item.decode("utf-8", "replace"))
-    return {oid for oid, paths in touched.items() if paths and all(is_extension_commit_path(p) for p in paths)}
+        if commit is None or not fields[i].startswith(b":"):
+            raise ValueError("unexpected git diff-tree output")
+        touched.setdefault(commit, set()).add(fields[i + 1].decode("utf-8", "replace"))
+        i += 2
+    return {oid for oid, paths in touched.items() if all(is_extension_commit_path(p) for p in paths)}
 
 
-def commit_messages(base, head):
-    """(commit, message) of every commit in base..head (every commit reachable from head when base is the empty tree),
-    newest first, from one `git log` instead of one per commit (a long range spent most of its time starting git). Git
-    ends %B at a NUL byte, so NULs only separate the fields; no signature check output, which log.showSignature would
-    mix into the messages."""
-    commits = head if base in EMPTY_TREE.values() else base + ".." + head
-    parts = git("log", "-z", "--no-show-signature", "--format=%H%x00%B", commits).split(b"\0")
-    if len(parts) % 2 != 1 or parts[-1] or not all(GIT_OID.fullmatch(c) for c in parts[0:-1:2]):
-        raise ValueError("unexpected git log output")
-    return [(parts[i].decode(), parts[i + 1].decode("utf-8", "replace")) for i in range(0, len(parts) - 1, 2)]
+def message_texts(data):
+    """The texts a raw commit object publishes beside its identities, as (what, text): its message, and in a merge of a
+    signed tag that tag's message. A message that declares another encoding is also read in that encoding."""
+    header, _, body = data.partition(b"\n\n")
+    texts = [("message", body.decode("utf-8", "replace"))]
+    kept, field, signature = [], b"", False
+    for line in header.split(b"\n"):
+        if not line.startswith(b" "):
+            field = line.partition(b" ")[0]
+        if field == b"encoding" and not line.startswith(b" "):
+            try:
+                read = body.decode(line.partition(b" ")[2].decode("ascii").strip(), "replace")
+            except (LookupError, ValueError):
+                read = texts[0][1]
+            if read != texts[0][1]:
+                texts.append(("message", read))
+        # A signature is base64: a short word can turn up in it by chance.
+        signature = field == b"mergetag" and (signature or line.startswith(b" -----BEGIN ")) and \
+            not line.startswith(b" -----END ")
+        kept.append(line[1:] if field == b"mergetag" and line.startswith(b" ") and not signature and
+                    IDENTITY.fullmatch(line) is None else b"")
+    if any(kept):
+        texts.append(("merged tag", b"\n".join(kept).decode("utf-8", "replace")))
+    return texts
+
+
+def commit_messages(commits):
+    """Yield (commit, what, text) for the message_texts of every commit."""
+    for oid, data in raw_objects(commits, b"commit"):
+        for what, text in message_texts(data):
+            yield oid.decode(), what, text
 
 
 def commit_range(spec):
@@ -1141,7 +1168,7 @@ def commit_range(spec):
         base = git("rev-parse", "--verify", base + "^{commit}").decode().strip()
     except subprocess.CalledProcessError:
         sys.exit("privacy_check: --range %s does not name two commits; scan did not complete" % spec)
-    fork = subprocess.run(["git", "-C", ROOT, "merge-base", base, head], capture_output=True)
+    fork = subprocess.run(["git", "-C", ROOT, "merge-base", base, head], capture_output=True, env=git_env())
     if fork.returncode == 1 and not fork.stdout:  # no common ancestor
         return EMPTY_TREE[len(head)], head
     if fork.returncode:
@@ -1234,13 +1261,13 @@ def staged_head():
         return empty.stdout.decode().strip()
 
 
-MAIN_REFS = ("refs/heads/main", "refs/heads/master", "refs/remotes/origin/HEAD",
-             "refs/remotes/origin/main", "refs/remotes/origin/master")
+# What the remote is known to hold. A local main or master is no evidence: it can hold commits nobody pushed.
+MAIN_REFS = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master")
 
 
 def is_ancestor(ancestor, descendant):
     result = subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", ancestor, descendant],
-                            capture_output=True)
+                            capture_output=True, env=git_env())
     if result.returncode == 0:
         return True
     if result.returncode == 1:
@@ -1249,13 +1276,13 @@ def is_ancestor(ancestor, descendant):
 
 
 def main_ref_tips(head):
-    """Local/default-branch tips that do not already contain head. A tip containing head includes this very range,
+    """The remote main tips that do not already contain head. A tip containing head includes this very range,
     so ancestry through it cannot show which merge parent was the public main side (a direct topic-to-main merge
     would otherwise certify the newly merged topic)."""
     tips = set()
     for ref in MAIN_REFS:
         result = subprocess.run(["git", "-C", ROOT, "rev-parse", "--verify", "-q", ref + "^{commit}"],
-                                capture_output=True)
+                                capture_output=True, env=git_env())
         if result.returncode == 1:
             continue
         if result.returncode:
@@ -1439,8 +1466,6 @@ def _scan_one_file(f, ctx):
     for w in (problems(f, words, emails=not ext_file, allow_metadata=True,
                        banned_names=not ext_file, private_ips=not ext_file) if new_path else ()):
         record("path", w)
-    if f in SKIP_FILES:
-        return file_bad, file_hits
     path = os.path.join(root, f)
     try:
         if f in from_git:
@@ -1600,12 +1625,12 @@ def warm_page_cache(files):
 
 
 def raw_git(*args, stdin=b""):
-    """git over the objects a push sends: a local replacement ref never stands in for one of them."""
+    """git() with standard input."""
     with tempfile.TemporaryFile() as requests:  # seekable, so long requests and long answers cannot block each other
         requests.write(stdin)
         requests.seek(0)
-        return subprocess.run(["git", "-C", ROOT, "--no-replace-objects", *args], stdin=requests, capture_output=True,
-                              check=True).stdout
+        return subprocess.run(["git", "-C", ROOT, *args], stdin=requests, capture_output=True, check=True,
+                              env=git_env()).stdout
 
 
 def raw_objects(oids, kind):
@@ -1614,8 +1639,8 @@ def raw_objects(oids, kind):
     with tempfile.TemporaryFile() as requests:
         requests.write(b"".join(oid + b"\n" for oid in oids))
         requests.seek(0)
-        with subprocess.Popen(["git", "-C", ROOT, "--no-replace-objects", "cat-file", "--batch"], stdin=requests,
-                              stdout=subprocess.PIPE) as process:
+        with subprocess.Popen(["git", "-C", ROOT, "cat-file", "--batch"], stdin=requests, stdout=subprocess.PIPE,
+                              env=git_env()) as process:
             for oid in oids:
                 fields = process.stdout.readline().split()
                 if len(fields) != 3 or fields[0] != oid or fields[1] != kind:
@@ -1646,21 +1671,24 @@ def commit_identities(data):
         yield (found.group(1).decode().strip(), name.decode("utf-8", "replace"), email.decode("utf-8", "replace"))
 
 
-def identity_problems(commits, words, domains):
+def identity_problems(commits, words, accepted):
     """(commit, "author email", value) for each private name or address the commits record. Unlike an address in a
     file, which may be a made-up fixture, an identity's address is somebody's: any domain outside the public mail
-    providers and the ones this machine allows (`!@<domain>`) is refused, and so is a bare host name."""
+    providers is refused, and so is a bare host name. An address this machine accepts (`!=<address>`) passes as that
+    whole address only, and never when its domain holds a private word: a company's domain stays refused."""
     found = []
     for oid, data in raw_objects([c.encode() for c in commits], b"commit"):
         for role, name, email in commit_identities(data):
             for w in problems(name, words):
                 found.append((oid.decode(), role + " name", w))
-            hits = problems(email, words, emails=False)
             local, at, domain = email.rpartition("@")
             domain = domain.strip().lower()
-            if (at and email.strip().lower() != GITHUB_COMMITTER and domain not in domains and
-                    not OK_EMAIL_DOMAINS.search(domain)):
-                hits.append(local + at + domain)
+            if email.strip().lower() in accepted:
+                hits = problems(at + domain, words, emails=False)
+            else:
+                hits = problems(email, words, emails=False)
+                if at and email.strip().lower() != GITHUB_COMMITTER and not OK_EMAIL_DOMAINS.search(domain):
+                    hits.append(local + at + domain)
             for w in hits:
                 found.append((oid.decode(), role + " email", w))
     return found
@@ -1695,7 +1723,7 @@ def commit_changes(commits):
 def path_rules(path):
     """The part of a path the content rules depend on: equal for two paths, a blob gives the same findings at both."""
     name = os.path.basename(path)
-    if (path in SKIP_FILES or path in PUBLIC_ADMIN_LINES or path in PUBLIC_SITE_DOCS or
+    if (path in PUBLIC_ADMIN_LINES or path in PUBLIC_SITE_DOCS or
             path.startswith(PUBLIC_ATTRIBUTION_ROOT) or path == PUBLIC_ATTRIBUTION_HTML):
         return path
     return (path.startswith(PUBLIC_DIRS), path.startswith(EXTENSION_DIRS), is_test_or_doc_path(path),
@@ -1785,7 +1813,7 @@ def history_problems(commits, base, ctx, reported):
     for commit, path, parents, mode, blob, new_path in commit_changes(commits):
         if new_path:
             paths.setdefault(path, commit)
-        if mode == GITLINK or path in SKIP_FILES:
+        if mode == GITLINK:
             continue
         key = (blob, path_rules(path))
         items.setdefault(key, (blob, path))
@@ -1892,10 +1920,10 @@ def main():
         files = git("ls-files", "-z").decode().split("\0")
     files = list(filter(None, files))
     if staged or span:
-        from_git = [name for name in files if name not in SKIP_FILES]
+        from_git = list(files)
     else:
         # Tracked files the worktree lacks (sparse checkout, skip-worktree, deleted but not staged): the index's copy.
-        from_git = [name for name in files if name not in SKIP_FILES and not os.path.lexists(os.path.join(ROOT, name))]
+        from_git = [name for name in files if not os.path.lexists(os.path.join(ROOT, name))]
     snapshots = {}
     if from_git:
         try:
@@ -1951,21 +1979,25 @@ def main():
         bad.append((f, where, private_kind(w, sources)))
     if span:
         try:
-            messages = commit_messages(*span)
-            ext_commits = extension_only_commits(*span)
-        except (ValueError, subprocess.CalledProcessError):
+            published = range_commits(*span)
+            messages = list(commit_messages(published))
+            ext_commits = extension_only_commits(published)
+        except (ValueError, OSError, subprocess.SubprocessError):
             sys.exit("privacy_check: cannot read commit messages; scan did not complete")
-        for c, body in messages:
+        told = set()
+        for c, what, body in messages:
             ext_only = c in ext_commits
             for n, line in enumerate(body.splitlines(), 1):
                 for w in problems(line, words, emails=not ext_only, allow_metadata=True,
                                   banned_names=not ext_only, private_ips=not ext_only):
-                    report("commit " + c[:9] + " message", n, w)
+                    if (c, what, n, w) not in told:  # the same words, read in two encodings
+                        told.add((c, what, n, w))
+                        report("commit %s %s" % (c[:9], what), n, w)
         try:
             # The range's own base, not only the fork point: neither end of a criss-cross merge is new.
             start = git("rev-parse", "--verify", option("--range").partition("..")[0] + "^{commit}").decode().strip()
             commits = raw_git("rev-list", "--reverse", "--topo-order", span[1], "^" + start).decode().split()
-            identities = identity_problems(commits, [w for w in words if w not in public_words], identity_domains())
+            identities = identity_problems(commits, [w for w in words if w not in public_words], identity_addresses())
             # A commit an independent main ref already holds is not this branch's (public_main_parents).
             known = set(raw_git("rev-list", "^" + start, *main_ref_tips(span[1])).decode().split())
             history = history_problems([c for c in commits if c not in known], span[0], scan_ctx, head_lines(bad, snapshots))
@@ -2001,8 +2033,8 @@ def main():
             print("privacy_check: what a commit records stays in the history after a later commit removes it. Rewrite the "
                   "named commits before pushing (docs/operations/testing.md, \"Privacy scan\").", file=sys.stderr)
         if span and identities:
-            print("privacy_check: a mail domain whose addresses may be published as commit identities goes in "
-                  "private-words.txt as a !@<domain> line.", file=sys.stderr)
+            print("privacy_check: an address that is already public and may be published as a commit identity goes in "
+                  "private-words.txt as a !=<address> line, one for each address.", file=sys.stderr)
         sys.exit(1)
     print("privacy_check: clean (%d values checked)" % len(words))
 

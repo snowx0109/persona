@@ -1691,23 +1691,26 @@ class RangeAndPushTests(unittest.TestCase):
                                  "old.md:2: private value (9 chars) from private-words.txt"])
         self.assertIn("7 hit(s)", result.stderr)
 
-    def test_range_reads_every_message_with_one_git_log(self):
+    def test_range_reads_every_message_with_one_git_process(self):
         self.commit("one.md", "1\n", message="first\n\nwith a body")
         self.commit("two.md", "2\n", message="second")
         base = self.git("rev-parse", "origin/master").stdout.strip()
         head = self.git("rev-parse", "HEAD").stdout.strip()
         with patch.object(pc, "ROOT", str(self.repo)):
-            with patch.object(pc.subprocess, "run", wraps=subprocess.run) as run:
-                messages = pc.commit_messages(base, head)
-            self.assertEqual(run.call_count, 1)
-            self.assertEqual(pc.commit_messages(head, head), [])
-        self.assertEqual(messages, [(head, "second\n"), (self.git("rev-parse", "HEAD~1").stdout.strip(), "first\n\nwith a body\n")])
+            commits = pc.range_commits(base, head)
+            with patch.object(pc.subprocess, "Popen", wraps=subprocess.Popen) as started:
+                messages = list(pc.commit_messages(commits))
+            self.assertEqual(started.call_count, 1)
+            self.assertEqual(pc.range_commits(head, head), [])
+            self.assertEqual(list(pc.commit_messages([])), [])
+        self.assertEqual(messages, [(head, "message", "second\n"),
+                                    (self.git("rev-parse", "HEAD~1").stdout.strip(), "message", "first\n\nwith a body\n")])
 
-    def test_range_fails_closed_on_unexpected_git_log_output(self):
-        for output in (b"not-an-oid\0message\0", b"%s\0message" % (b"a" * 40), b"%s\0" % (b"a" * 40)):
-            with self.subTest(output=output), patch.object(pc, "git", return_value=output):
-                with self.assertRaises(ValueError):
-                    pc.commit_messages("base", "head")
+    def test_range_fails_closed_on_unexpected_git_output(self):
+        with patch.object(pc, "git", return_value=b"not-an-oid\n"), self.assertRaises(ValueError):
+            pc.range_commits("base", "head")
+        with patch.object(pc, "raw_git", return_value=b"not-an-oid\0"), self.assertRaises(ValueError):
+            pc.extension_only_commits([b"a" * 40])
         with patch.object(pc, "commit_messages", side_effect=ValueError("broken log")), \
                 patch.object(pc, "term_sources", return_value=({}, set(), set())), \
                 patch.object(pc, "module_paths", return_value=None), patch.object(pc, "commit_range", return_value=("b", "h")), \
@@ -2308,12 +2311,13 @@ class TestP0D2PrivacyCheckRelaxations(unittest.TestCase):
             ["secret-word", dsn],
         )
 
-    def test_privacy_check_self_comment_does_not_flag_itself(self):
-        # Comment inside scripts/privacy_check.py referencing an example private IP must not self-trigger (#36698).
-        self.assertEqual(
-            pc.problems_for_path("scripts/privacy_check.py", "# Example link-local or RFC1918 note: 10.20.30.40", [], allow_metadata=True),
-            [],
-        )
+    def test_the_scanner_reads_its_own_file_like_any_other(self):
+        path = "scripts/privacy_check.py"
+        self.assertEqual(pc.problems_for_path(path, "# note: 10.20." + "30.40", [], allow_metadata=True), ["10.20.30.40"])
+        self.assertEqual(pc.problems_for_path(path, "# on secretbox", ["secretbox"]), ["secretbox"])
+        # Its patterns and comments are written so that they do not match themselves.
+        source = Path(pc.__file__).read_text(encoding="utf-8")
+        self.assertEqual([line for line in source.splitlines() if pc.problems_for_path(path, line, [], allow_metadata=True)], [])
 
 
 class ModulePathTests(unittest.TestCase):

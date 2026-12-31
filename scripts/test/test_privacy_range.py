@@ -98,10 +98,11 @@ class RangeAddedLineTests(StagedScanTestBase):
 
     def test_a_merge_from_the_public_base_does_not_reattribute_its_lines(self):
         base_text = "first line\nsecond line\nthird line\n"
-        self.mark_base()  # Keep the remote-tracking ref at the older base: the merged main tip is newer.
+        self.mark_base()  # Keep the scanned base older than the merged main tip, which origin/main has.
         self.commit("shared.md", base_text + "topic clean line\n")
         self.git("checkout", "-q", "master")
         self.commit("shared.md", "first line\nsecond line on secretbox\nthird line\n", message="main change")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("checkout", "-q", "topic")
         merged = self.run_command("git", "merge", "--no-ff", "master", "-m", "merge public base")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
@@ -112,6 +113,33 @@ class RangeAddedLineTests(StagedScanTestBase):
         self.git("add", "shared.md")
         self.git("commit", "-q", "--no-verify", "-m", "topic addition after the merge")
         self.assert_hits(self.scan_range(), "shared.md:5")
+
+    def test_a_local_main_does_not_make_its_commits_public(self):
+        """The same merge, of a master nobody pushed: its line, and a line it took back, are published by this push."""
+        self.git("checkout", "-q", "master")
+        self.commit("shared.md", "first line\nsecond line on secretbox\nthird line\n", message="unpushed")
+        self.commit("notes.md", "on secretbox\n", message="add")
+        added = self.git("rev-parse", "HEAD").stdout.strip()[:9]
+        self.commit("notes.md", "clean\n", message="take back")
+        self.git("checkout", "-q", "topic")
+        self.commit("topic.md", "clean\n")
+        merged = self.run_command("git", "merge", "--no-ff", "master", "-m", "merge the local main")
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assert_hits(self.scan_range(), "shared.md:2", "commit %s notes.md:1" % added)
+
+    def test_the_scanner_file_is_scanned_like_any_other(self):
+        name = "scripts/privacy_check.py"
+        source = (self.repo / name).read_text(encoding="utf-8")
+        last = source.count("\n")
+        self.commit(name, source + "# on secretbox\n", message="a comment")
+        added = self.git("rev-parse", "HEAD").stdout.strip()[:9]
+        self.commit(name, source + "# clean\nWORD = 'secretbox'\n", message="a value")
+        kept = "%s:%d" % (name, last + 2)
+        self.assert_hits(self.scan_range(), kept, "commit %s %s:%d" % (added, name, last + 1))
+        self.assert_hits(self.scan(), kept)
+        (self.repo / name).write_text(source + "# clean\nWORD = 'secretbox'\nAGAIN = 'secretbox'\n", encoding="utf-8")
+        self.git("add", name)
+        self.assert_hits(self.scan("--staged"), "%s:%d" % (name, last + 3))
 
     def test_a_topic_merge_into_main_still_answers_for_the_topic_changes(self):
         self.commit("topic.md", "clean first line\nsecretbox second line\n")
@@ -222,18 +250,56 @@ class RangeCommitTests(StagedScanTestBase):
             self.commit_as(author=("Open Source Dev", address), committer=("Open Source Dev", address))
         self.assert_clean(self.scan_range())
 
-    def test_an_allowed_domain_passes_as_an_identity_only(self):
-        words = self.home / ".config/persona/private-words.txt"
-        words.write_text("secretbox\n!@%s\n" % COMPANY_DOMAIN, encoding="utf-8")
-        self.commit_as(author=("Test User", COMPANY_EMAIL))
+    def write_words(self, *lines):
+        (self.home / ".config/persona/private-words.txt").write_text("\n".join(("secretbox", *lines)) + "\n", encoding="utf-8")
+
+    def test_an_accepted_address_passes_as_an_identity_only(self):
+        """A public address whose local part holds a private word, such as the account name on this computer."""
+        public = "secretbox0109@" + "gmail.com"
+        self.commit_as(author=("Open Source Dev", public), committer=("Open Source Dev", public))
+        both = ["commit %s:%s email: %s" % (self.head(), role, self.HIT) for role in ("author", "committer")]
+        self.assert_lines(self.scan_range(), *both)
+        self.write_words("!=" + public.title())
         result = self.scan_range()
         self.assert_clean(result)
         self.assertEqual(result.stderr, "")
-        self.commit_as(author=("Test User", "secretbox@" + COMPANY_DOMAIN))
-        self.assert_lines(self.scan_range(), "commit %s:author email: %s" % (self.head(), self.HIT))
-        self.git("reset", "-q", "--hard", "HEAD~1")
-        self.commit("contact.go", "// %s\n" % COMPANY_EMAIL)
-        self.assert_lines(self.scan_range(), "contact.go:1: email")
+        remote = self.root / "remote.git"
+        self.run_command("git", "init", "-q", "--bare", str(remote))
+        pushed = self.run_command("git", "push", "-q", str(remote), "topic")
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        # Only as that whole address, only as an identity: not in a name, a file, a message or a longer address.
+        self.commit_as(author=("secretbox", public), committer=("Test User", "x" + public))
+        names = self.head()
+        self.commit("contact.go", "// %s\n" % public, message="mail " + public)
+        self.assert_lines(self.scan_range(), "contact.go:1: " + self.HIT, "commit %s message:1: %s" % (self.head(), self.HIT),
+                          "commit %s:author name: %s" % (names, self.HIT), "commit %s:committer email: %s" % (names, self.HIT))
+
+    def test_an_accepted_address_does_not_accept_its_domain(self):
+        self.write_words("!=" + COMPANY_EMAIL)
+        self.commit_as(author=("Test User", COMPANY_EMAIL))
+        self.assert_clean(self.scan_range())
+        self.commit_as(author=("Test User", "other@" + COMPANY_DOMAIN), committer=("Test User", "dev@mail." + COMPANY_DOMAIN))
+        self.assert_lines(self.scan_range(), "commit %s:author email: email" % self.head(),
+                          "commit %s:committer email: email" % self.head())
+
+    def test_an_address_at_a_private_domain_is_never_accepted(self):
+        for word in (COMPANY_DOMAIN, "@" + COMPANY_DOMAIN):
+            with self.subTest(word=word):
+                self.write_words(word, "!=" + COMPANY_EMAIL)
+                self.commit_as(author=("Test User", COMPANY_EMAIL))
+                kind = "email" if "@" in word else "private value (%d chars)" % len(word)
+                self.assert_lines(self.scan_range(), "commit %s:author email: %s from private-words.txt" % (self.head(), kind))
+                self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_line_for_a_whole_domain_accepts_nothing(self):
+        for line in ("!@" + COMPANY_DOMAIN, "!=@" + COMPANY_DOMAIN, "!=" + COMPANY_DOMAIN):
+            with self.subTest(line=line):
+                self.write_words(line)
+                self.commit_as(author=("Test User", COMPANY_EMAIL))
+                result = self.scan_range()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("private-words.txt:2: a `!` line only takes back", result.stderr)
+                self.git("reset", "-q", "--hard", "HEAD~1")
 
     def test_neither_a_mailmap_nor_a_replacement_hides_the_recorded_address(self):
         self.commit("mapped.md", "clean\n")
@@ -245,6 +311,44 @@ class RangeCommitTests(StagedScanTestBase):
         self.git("replace", commit, self.git("rev-parse", "HEAD~1").stdout.strip())
         self.assertEqual(self.git("log", "-1", "--format=%aE").stdout.strip(), "test@example.com")
         self.assert_lines(self.scan_range(), "commit %s:author email: email" % commit[:9])
+
+    def test_a_replacement_hides_neither_a_message_nor_content(self):
+        self.commit("notes.md", "on secretbox\n", message="tried on secretbox")
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("replace", commit, self.git("rev-parse", "HEAD~1").stdout.strip())
+        self.assertNotIn("secretbox", self.git("log", "-1", "--format=%B").stdout)
+        self.assert_lines(self.scan_range(), "notes.md:1: " + self.HIT, "commit %s message:1: %s" % (commit[:9], self.HIT))
+        self.git("replace", "-d", commit)
+        self.git("replace", self.git("rev-parse", "HEAD:notes.md").stdout.strip(),
+                 self.git("rev-parse", "HEAD:plain.md").stdout.strip())
+        self.assert_lines(self.scan_range(), "notes.md:1: " + self.HIT, "commit %s message:1: %s" % (commit[:9], self.HIT))
+
+    def test_a_graft_hides_no_commit(self):
+        self.commit("notes.md", "on secretbox\n", message="add")
+        added = self.head()
+        self.commit("notes.md", "clean\n", message="take back")
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        (self.repo / ".git/info/grafts").write_text("%s %s\n" % (self.git("rev-parse", "HEAD").stdout.strip(), self.base))
+        self.assert_lines(self.scan_range(), "commit %s notes.md:1: %s" % (added, self.HIT))
+
+    def test_a_message_is_read_as_recorded_and_in_the_encoding_it_declares(self):
+        word = "\u79c1\u6709\u4ee3\u53f7"
+        body = b"tree x\nauthor A <a@gmail.com> 1 +0000\n%s\n"
+        self.assertEqual(pc.message_texts(body % b"" + word.encode()), [("message", word)])
+        self.assertEqual(pc.message_texts(body % b"encoding GBK\n" + word.encode("gbk"))[-1], ("message", word))
+        # A wrong or unknown declaration does not hide the text the bytes hold.
+        self.assertIn(("message", word), pc.message_texts(body % b"encoding ISO-8859-1\n" + word.encode()))
+        self.assertEqual(pc.message_texts(body % b"encoding no-such\n" + word.encode()), [("message", word)])
+        # git log ends a message at a NUL byte; the object does not.
+        self.assertEqual(pc.message_texts(body % b"" + b"clean\0secretbox"), [("message", "clean\0secretbox")])
+
+    def test_the_message_of_a_merged_tag_is_published_too(self):
+        data = ("tree x\nauthor A <a@gmail.com> 1 +0000\nmergetag object y\n type commit\n tag v1\n"
+                " tagger T <t@gmail.com> 1 +0000\n \n on secretbox\n -----BEGIN PGP SIGNATURE-----\n \n c2VjcmV0Ym94secretbox\n"
+                " -----END PGP SIGNATURE-----\ngpgsig -----BEGIN PGP SIGNATURE-----\n secretbox\n -----END PGP SIGNATURE-----\n\nmerge\n")
+        texts = dict(pc.message_texts(data.encode()))
+        self.assertEqual(texts["message"], "merge\n")
+        self.assertEqual(texts["merged tag"].count("secretbox"), 1)
 
     def test_content_a_later_commit_removes_is_reported_with_the_commit_that_added_it(self):
         self.commit("notes.md", "clean\nnow on secretbox\n", message="add")
