@@ -24,6 +24,14 @@ import (
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
+// equivalentSourceHistoryStore is the optional narrow hook a store may implement to record
+// an equivalent transport-only source history token without rotating the logical
+// conversation's history. Stores without it simply ignore the equivalent observation on
+// the read path; the authoritative sweep still updates the literal token later.
+type equivalentSourceHistoryStore interface {
+	ObserveConversationSourceEquivalent(ctx context.Context, machine, session, history string) error
+}
+
 // ReadConversation reads the authorized conversation's usual window or its persisted history.
 // Put the search notice first in the budgeted header. Keep segment metadata separate from paging.
 func (s *Component) ReadConversation(ctx context.Context, c proto.Session, turns int, includeSegments bool, segment, query string) (items []proto.Item, notice, segments string, err error) {
@@ -120,14 +128,6 @@ func HistorySegments(c *db.LogicalConversation, includeBeforeClear bool) []logwi
 		segs = slices.DeleteFunc(segs, func(seg logwire.Segment) bool { return seg.Ordinal < c.ClearFloorOrdinal })
 	}
 	return segs
-}
-
-// equivalentSourceHistoryStore is the optional narrow hook a store may implement to record
-// an equivalent transport-only source history token without rotating the logical
-// conversation's history. Stores without it simply ignore the equivalent observation on
-// the read path; the authoritative sweep still updates the literal token later.
-type equivalentSourceHistoryStore interface {
-	ObserveConversationSourceEquivalent(ctx context.Context, machine, session, history string) error
 }
 
 // ObserveReadSource records a newly discovered source history generation during a read path.

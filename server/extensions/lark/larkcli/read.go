@@ -14,6 +14,9 @@ import (
 
 var botOpenIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^ou_[A-Za-z0-9_-]+$`) })
 
+// commentableDocTypes are the drive search types `drive +list-comments` accepts (lark-cli 1.0.99).
+const commentableDocTypes = "doc,docx,sheet,bitable,file,slides,wiki"
+
 // BotOpenID resolves the bound bot's stable identity. Search mentions use its
 // app ID, but thread-history and raw message reads can use this open ID instead.
 func (r *Runner) BotOpenID(ctx context.Context) (string, error) {
@@ -272,9 +275,6 @@ func (r *Runner) OwnedDocuments(ctx context.Context, pageToken string) (docs []O
 	}
 	return docs, next, nil
 }
-
-// commentableDocTypes are the drive search types `drive +list-comments` accepts (lark-cli 1.0.99).
-const commentableDocTypes = "doc,docx,sheet,bitable,file,slides,wiki"
 
 // stripHighlight drops the search's <em> marks from a title.
 func stripHighlight(s string) string {

@@ -37,7 +37,7 @@ func newMachineRig(t *testing.T, conversations ...string) *machineRig {
 	t.Helper()
 	r := &machineRig{now: time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC), complete: true,
 		readErr: fmt.Errorf("%w %q", assistantwire.ErrNoDevice, "box"), online: map[string]bool{}, reads: map[string]int{}}
-	var list []proto.Session
+	list := []proto.Session(nil)
 	for _, c := range conversations {
 		machine, id, _ := strings.Cut(c, "/")
 		list = append(list, proto.Session{MachineID: machine, SessionID: id, Assistant: true, Rev: 1})
@@ -222,7 +222,7 @@ func TestOfflineMachineWaitsLongerUpToACap(t *testing.T) {
 	r := newMachineRig(t, "laptop/a", "laptop/b", "laptop/c")
 	r.readErr = apierr.ErrOffline
 	r.machine("laptop", false)
-	var tries []time.Time
+	tries := []time.Time(nil)
 	for end := r.now.Add(24 * time.Hour); r.now.Before(end); r.now = r.now.Add(searchIdle) {
 		before := r.reads["laptop/a"]
 		r.searchSweep(t.Context())
@@ -230,7 +230,7 @@ func TestOfflineMachineWaitsLongerUpToACap(t *testing.T) {
 			tries = append(tries, r.now)
 		}
 	}
-	var gaps []time.Duration
+	gaps := []time.Duration(nil)
 	for i := 1; i < len(tries); i++ {
 		gaps = append(gaps, tries[i].Sub(tries[i-1]))
 	}
@@ -413,7 +413,7 @@ func TestOwnershipRefusalOfASegmentAsksAboutItsMachine(t *testing.T) {
 	r.machine("laptop", false)
 	r.span("desk/trip", "desk", "laptop")
 	r.sweeps(t, time.Hour)
-	var asked []string
+	asked := []string(nil)
 	r.RetryOwnershipRefusals(func(machine string) bool {
 		asked = append(asked, machine)
 		return machine == "desk"

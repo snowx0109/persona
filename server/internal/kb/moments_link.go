@@ -32,6 +32,10 @@ const (
 	momentsMaxAge     = 365 * 24 * time.Hour
 )
 
+// seedKeywordsFile marks SeedKeywords done in the projects' directory. No .json suffix: entityIDs would list it as a
+// project.
+const seedKeywordsFile = ".keywords-seeded"
+
 // cleanKeywords keeps keywords long enough to mean something: two characters of CJK, three of anything else ("MA"
 // matches half the archive).
 func cleanKeywords(in []string) []string {
@@ -269,10 +273,6 @@ func (e *Engine) projectMomentsForPrompt(p *Project, n int) []prompts.KBMoment {
 	}
 	return out
 }
-
-// seedKeywordsFile marks SeedKeywords done in the projects' directory. No .json suffix: entityIDs would list it as a
-// project.
-const seedKeywordsFile = ".keywords-seeded"
 
 // SeedKeywords marks the live projects without keywords that changed within recent dirty, so the next rewrites give
 // them keywords (projects from before keywords existed). Returns how many. It is a one-time migration: once it ran, a

@@ -61,8 +61,7 @@ func (d *DB) KBEntityTimes(ctx context.Context, kinds []string) (map[string]map[
 	defer rows.Close()
 	out := map[string]map[string]time.Time{}
 	for rows.Next() {
-		var kind, id string
-		var at *time.Time
+		kind, id, at := "", "", (*time.Time)(nil)
 		if err := rows.Scan(&kind, &id, &at); err != nil {
 			return nil, err
 		}

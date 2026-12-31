@@ -553,9 +553,7 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 			hadError = true
 			break
 		}
-		var failClass int
-		var failRefusal string
-		var away bool
+		failClass, failRefusal, away := conversationhistory.ReadFailureTransient, "", false
 		failedOn, spans := "", s.spans(owners, k)
 		if err != nil && !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) {
 			failClass, failRefusal = conversationhistory.ClassifyReadFailure(err)

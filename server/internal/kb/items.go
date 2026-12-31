@@ -32,6 +32,56 @@ type ingestItemsResult struct {
 	Skipped int // items not written: idempotent unchanged, a selection/ownership gate, a stale revision or an expired document
 }
 
+type itemTags struct {
+	Items []struct {
+		ID         string          `json:"id"`
+		Importance modelImportance `json:"importance"`
+		Relevance  modelScore      `json:"relevance"`
+		Tags       []string        `json:"tags"`
+		Project    string          `json:"project"`
+		Note       string          `json:"note"`
+	} `json:"items"`
+}
+
+// tagItemsBatch is how many items one tagging call reads.
+const tagItemsBatch = 20
+
+// Defined in the contract package kbwire (docs/server/architecture.md "Contract packages"); the old names stay.
+type (
+	Entry = kbwire.Entry
+	Hit   = kbwire.Hit
+)
+
+// extraDirWalkHook, when set by a test, observes each external-directory walk entry before cancellation is checked.
+var extraDirWalkHook func(path string)
+
+// searcher gathers the hits of Search and SearchKind: the lines with every word of the query, at most limit.
+type searcher struct {
+	e         *Engine
+	stats     *searchRunStats
+	match     func(string) bool
+	ws        []string
+	gen       uint64
+	recording *recordingSearchCache
+	limit     int
+	hits      []Hit
+	skip      []func(line string) bool // lines never to give (Search's skip)
+	skipPath  func(rel string) bool    // archive-relative paths skipped before reading
+	folded    func(rel string) bool    // a folded meeting's item, which List leaves out (foldedMeetingFiles)
+	// filter is the search index asked this query (search_index.go); nil without one, and every file is read.
+	filter *searchFilter
+	ctx    context.Context // cancellation between files; nil means background
+}
+
+// clip cuts s to its first n runes plus an ellipsis (textfmt.Clip).
+var clip = textfmt.Clip
+
+type promptSnapshot struct {
+	projects, chats int
+	language, text  string
+	expires         time.Time
+}
+
 // IngestItems is the single ingestion core for every connector item. The items.list pull (CollectItems) fetches the
 // batch through the connector's ItemSource and the connector.items.put push hands the batch straight in; both call
 // this with the trusted source id, so deduplication, canonical alignment, Selection gates, ownership checks and
@@ -465,20 +515,6 @@ func (e *Engine) itemSource(it *Item) string {
 	return ""
 }
 
-type itemTags struct {
-	Items []struct {
-		ID         string          `json:"id"`
-		Importance modelImportance `json:"importance"`
-		Relevance  modelScore      `json:"relevance"`
-		Tags       []string        `json:"tags"`
-		Project    string          `json:"project"`
-		Note       string          `json:"note"`
-	} `json:"items"`
-}
-
-// tagItemsBatch is how many items one tagging call reads.
-const tagItemsBatch = 20
-
 // TagItems tags documents, meetings and events that are new or changed, tagItemsBatch per call and at most max calls
 // per run; more reports that untagged ones are left for the next round: the cap was reached, the connection is paused or
 // the run ended (not when no model is set up: the next collection asks again). The items of a batch whose call failed,
@@ -631,21 +667,12 @@ func itemAbout(it *Item) string {
 
 // --- reading ---
 
-// Defined in the contract package kbwire (docs/server/architecture.md "Contract packages"); the old names stay.
-type (
-	Entry = kbwire.Entry
-	Hit   = kbwire.Hit
-)
-
 // SearchFiltered is Search with an optional path predicate; files for which skipPath returns true are skipped before
 // being read and never consume limit.
 func (e *Engine) SearchFiltered(query string, messages bool, limit int, skipPath func(rel string) bool, skip ...func(line string) bool) []Hit {
 	hits, _ := e.SearchFilteredContext(context.Background(), query, messages, limit, skipPath, skip...)
 	return hits
 }
-
-// extraDirWalkHook, when set by a test, observes each external-directory walk entry before cancellation is checked.
-var extraDirWalkHook func(path string)
 
 // SearchFilteredContext is SearchFiltered with foreground admission and cancellation. A canceled scan returns the
 // hits gathered before the next file boundary and no error; only a context that ends while waiting for a scan slot
@@ -937,24 +964,6 @@ func (e *Engine) SearchKind(query, kind string, messages bool, limit int, skip .
 	return e.SearchKindFiltered(query, kind, messages, limit, nil, skip...)
 }
 
-// searcher gathers the hits of Search and SearchKind: the lines with every word of the query, at most limit.
-type searcher struct {
-	e         *Engine
-	stats     *searchRunStats
-	match     func(string) bool
-	ws        []string
-	gen       uint64
-	recording *recordingSearchCache
-	limit     int
-	hits      []Hit
-	skip      []func(line string) bool // lines never to give (Search's skip)
-	skipPath  func(rel string) bool    // archive-relative paths skipped before reading
-	folded    func(rel string) bool    // a folded meeting's item, which List leaves out (foldedMeetingFiles)
-	// filter is the search index asked this query (search_index.go); nil without one, and every file is read.
-	filter *searchFilter
-	ctx    context.Context // cancellation between files; nil means background
-}
-
 // newSearcher starts a search with no cancellation.
 func (e *Engine) newSearcher(query string, limit int, recordings bool) *searcher {
 	return e.newSearcherContext(context.Background(), query, limit, recordings)
@@ -1109,9 +1118,6 @@ func (s *searcher) skipped(l string) bool {
 	}
 	return false
 }
-
-// clip cuts s to its first n runes plus an ellipsis (textfmt.Clip).
-var clip = textfmt.Clip
 
 // Rank orders by importance, then relevance, then recency.
 func Rank(list []Entry) {
@@ -1416,12 +1422,6 @@ func (e *Engine) Prompt(projects, chats int) string {
 // One slot per store covers the last limits and language. In-process writes
 // replace the generation. External edits become visible after the short TTL.
 func (s *Store) invalidatePrompt() { s.prompt.Store(&promptSnapshot{}) }
-
-type promptSnapshot struct {
-	projects, chats int
-	language, text  string
-	expires         time.Time
-}
 
 // PromptContext ranks on metadata alone. Only selected projects need evidence,
 // and the digest never needs a catalog of source links.

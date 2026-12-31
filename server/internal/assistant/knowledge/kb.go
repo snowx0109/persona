@@ -122,6 +122,29 @@ type kbIndex interface {
 	DeleteKBEntities(ctx context.Context, kind string, ids []string) error
 }
 
+// Rounds is when the archive lane last did what it does less often than every run (only that lane touches it).
+type Rounds struct {
+	items, prune       time.Time
+	itemListing        pullRetry
+	itemFailures       pullFailures
+	lark               time.Time // the Lark minutes and documents import (kb_lark.go)
+	tagMore            bool      // item tagging stopped at its cap with untagged items left
+	maintenanceAt      time.Time // when non-urgent archive maintenance last ran (kb_archive_maintenance.go)
+	maintenanceMode    string    // last logged PERSONA_KB_ARCHIVE_MAINTENANCE mode
+	maintenanceInvalid string    // last logged invalid PERSONA_KB_ARCHIVE_MAINTENANCE value
+}
+
+// kbScans is when a lane's steps that look at every chat or project last ran, and whether they stopped at a cap with
+// work left: they run again at the first round kbScanEvery after the last run, or at the next round when work was
+// left (an import's catch-up is not slowed down). The zero value runs at once.
+type kbScans struct {
+	last time.Time
+	more bool
+	// state is what other lanes read of it (the organize lane asks whether the topics lane has work left, kb_organize.go),
+	// so it alone is atomic: 0 no run yet, 1 the last run left no work, 2 it stopped at its cap with work left.
+	state atomic.Int32
+}
+
 // Settings is manager.json's kb section, laid over the hub's hello (ownconfig.go); nil before the first hello.
 func (c *Component) Settings(ctx context.Context) *assistantwire.KBSettings {
 	if c.kb.dir == "" {
@@ -572,29 +595,6 @@ func (c *Component) loop(ctx context.Context) {
 			lanes.tick()
 		}
 	}
-}
-
-// Rounds is when the archive lane last did what it does less often than every run (only that lane touches it).
-type Rounds struct {
-	items, prune       time.Time
-	itemListing        pullRetry
-	itemFailures       pullFailures
-	lark               time.Time // the Lark minutes and documents import (kb_lark.go)
-	tagMore            bool      // item tagging stopped at its cap with untagged items left
-	maintenanceAt      time.Time // when non-urgent archive maintenance last ran (kb_archive_maintenance.go)
-	maintenanceMode    string    // last logged PERSONA_KB_ARCHIVE_MAINTENANCE mode
-	maintenanceInvalid string    // last logged invalid PERSONA_KB_ARCHIVE_MAINTENANCE value
-}
-
-// kbScans is when a lane's steps that look at every chat or project last ran, and whether they stopped at a cap with
-// work left: they run again at the first round kbScanEvery after the last run, or at the next round when work was
-// left (an import's catch-up is not slowed down). The zero value runs at once.
-type kbScans struct {
-	last time.Time
-	more bool
-	// state is what other lanes read of it (the organize lane asks whether the topics lane has work left, kb_organize.go),
-	// so it alone is atomic: 0 no run yet, 1 the last run left no work, 2 it stopped at its cap with work left.
-	state atomic.Int32
 }
 
 // due reports whether the steps run in a round at now.

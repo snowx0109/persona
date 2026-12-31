@@ -50,10 +50,6 @@ var (
 // invalidError is a request the caller can correct; its text says what is wrong.
 type invalidError struct{ reason string }
 
-func (e invalidError) Error() string { return e.reason }
-
-func invalid(format string, args ...any) error { return invalidError{fmt.Sprintf(format, args...)} }
-
 // folderEdit and projectEdit are partial: a nil field stays as it is. Position is the place among the siblings after
 // the edit; without one a new or moved item goes last.
 type folderEdit struct {
@@ -88,6 +84,10 @@ type taskMetaEdit struct {
 	StartDate *string `json:"start_date"`
 	DueDate   *string `json:"due_date"`
 }
+
+func (e invalidError) Error() string { return e.reason }
+
+func invalid(format string, args ...any) error { return invalidError{fmt.Sprintf(format, args...)} }
 
 func (st *state) addFolder(id string, in folderEdit, now string) error {
 	if len(st.Folders) >= maxFolders {

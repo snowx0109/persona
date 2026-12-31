@@ -43,6 +43,13 @@ type Connector struct {
 	pending *adapter.LoginProcess
 }
 
+var _ connectorwire.TrustedInboxSource = (*Connector)(nil)
+var _ connectorwire.InboxSourceRules = (*Connector)(nil)
+
+// LoginValueExtraScopes is the optional LoginStep start value carrying
+// comma-separated allowlisted incremental scopes (such as im:message.send_as_user).
+const LoginValueExtraScopes = "extra_scopes"
+
 // New creates the built-in connector from the configured CLI runner.
 func New(cfg adapter.Config) *Connector {
 	return newConnector(adapter.New(cfg), nil, cfg)
@@ -131,9 +138,6 @@ func (c *Connector) InboxCurrentMessages(context string, at time.Time) []string 
 func (c *Connector) InboxCurrentContext(context string) string {
 	return formats.CurrentContext(context)
 }
-
-var _ connectorwire.TrustedInboxSource = (*Connector)(nil)
-var _ connectorwire.InboxSourceRules = (*Connector)(nil)
 
 func (c *Connector) Manifest() connectorwire.Manifest {
 	return connectorwire.Manifest{
@@ -332,7 +336,7 @@ func (c *Connector) statusForError(ctx context.Context, st connectorwire.Status,
 }
 
 func (c *Connector) statusError(ctx context.Context, st connectorwire.Status, err error, kind adapter.ErrorKind) connectorwire.Status {
-	var failure *adapter.Error
+	failure := (*adapter.Error)(nil)
 	if errors.As(err, &failure) {
 		switch kind {
 		case adapter.KindMissingPermission:
@@ -397,10 +401,6 @@ func permissionURL(appID, brand string) string {
 	}
 	return "https://open." + domain + "/app/" + appID + "/auth"
 }
-
-// LoginValueExtraScopes is the optional LoginStep start value carrying
-// comma-separated allowlisted incremental scopes (such as im:message.send_as_user).
-const LoginValueExtraScopes = "extra_scopes"
 
 // LoginStep starts and polls lark-cli's blocking device login. The process is
 // kept independently of the HTTP request so the app can poll after the start

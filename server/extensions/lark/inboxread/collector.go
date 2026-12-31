@@ -91,6 +91,26 @@ type inboxGroup struct {
 	replied   bool
 }
 
+type partnerInfo struct {
+	ID         string
+	IDType     string
+	OpenID     string
+	AppID      string
+	SenderType string
+	Name       string
+}
+
+// atAll is an @all written in the content: lark-cli lists only people in mentions, so an @all reaches the Inbox as
+// "@_all" in a text message and as <at user_id="all"> in a post.
+var atAll = lazy(`(?:^|\s)@_all(?:\s|$)|<at\s+user_id="all"`)
+
+// The marks after a sender that say whom a message @'s, as the tier criteria read them (prompts/inbox/tiers.md): there a
+// Lark group message without them did not @ the owner.
+const (
+	MarkOwner = "（@了我）"  // i18n-ignore: the tier criteria's mark, read by the model
+	MarkAll   = "（@所有人）" // i18n-ignore: the tier criteria's mark, read by the model
+)
+
 // SetInboxSource configures coexistence with the Lark gateway. The callback is
 // evaluated at collection time because an extension can appear, disappear, or
 // lose its login after the connector is constructed.
@@ -502,7 +522,7 @@ func pollFailure(err error) string {
 	}
 	command, code, exited, ok := cli.FailedCommand(err)
 	if !ok {
-		var failure cli.Failure
+		failure := cli.Failure(nil)
 		if !errors.As(err, &failure) {
 			return "the Inbox state could not be read or saved"
 		}
@@ -1157,15 +1177,6 @@ func p2pTitle(group *inboxGroup, contextMessages []cli.Message, me string) strin
 	return group.chatID
 }
 
-type partnerInfo struct {
-	ID         string
-	IDType     string
-	OpenID     string
-	AppID      string
-	SenderType string
-	Name       string
-}
-
 // chatPartner normalizes the small partner object emitted by different
 // lark-cli releases. Keeping Message.ChatPartner raw lets older contracts pass
 // through unchanged while still making direct-chat titles useful when the
@@ -1310,10 +1321,6 @@ func messageKey(message cli.Message) string {
 	return message.ChatID
 }
 
-// atAll is an @all written in the content: lark-cli lists only people in mentions, so an @all reaches the Inbox as
-// "@_all" in a text message and as <at user_id="all"> in a post.
-var atAll = lazy(`(?:^|\s)@_all(?:\s|$)|<at\s+user_id="all"`)
-
 func messageMentions(message cli.Message, me string) bool {
 	return mentionsOwner(message, me) || mentionsAll(message)
 }
@@ -1440,13 +1447,6 @@ func MessageText(message cli.Message, lang string) string {
 }
 
 func RawText(raw json.RawMessage) string { return formats.ExtractMessageText(raw) }
-
-// The marks after a sender that say whom a message @'s, as the tier criteria read them (prompts/inbox/tiers.md): there a
-// Lark group message without them did not @ the owner.
-const (
-	MarkOwner = "（@了我）"  // i18n-ignore: the tier criteria's mark, read by the model
-	MarkAll   = "（@所有人）" // i18n-ignore: the tier criteria's mark, read by the model
-)
 
 // contextFor renders the incoming batch and bounded background, each in time order.
 func (c *Collector) contextFor(current, history []cli.Message, me string) string {

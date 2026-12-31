@@ -132,7 +132,7 @@ func (r *recentRig) recent(t testing.TB, query string) (body, ids string) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("%s: %d %s", query, w.Code, w.Body)
 	}
-	var out assistantwire.KBRecentResponse
+	out := assistantwire.KBRecentResponse{}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,7 @@ func TestKBRecentAfterARestartDoesNotTrustTheIndexAlone(t *testing.T) {
 // files, through the index, and through the index when every file was rewritten just now, which is as slow as the files
 // once; for a process that has read nothing yet and for one that has. The index is in memory: a real one adds its query.
 func BenchmarkKBRecentPeople(b *testing.B) {
-	const people, recent = 8000, 40
+	people, recent := 8000, 40
 	dir, st := b.TempDir(), newTimesStore()
 	open := func(b *testing.B) *Component {
 		f := newFakeHub()

@@ -17,6 +17,28 @@ var (
 	conventionalCommitRe = lazyre.New(`(?i)^(?:feat|fix|chore|refactor|test|docs|ci|build|perf|style|revert)(?:\([^)]+\))?!?:\s+`)
 )
 
+// ProjectLookup is the projects read once, for many lookups in a row: Store.Projects reads and parses every project's
+// meta.json, and a caller resolving one name per to-do read them all once per to-do (#15539). It does not see writes
+// made after it was taken.
+type ProjectLookup struct {
+	projects []lookupProject
+	byID     map[string]*Project
+}
+
+type lookupProject struct {
+	p       *Project
+	name    string
+	aliases []string
+}
+
+// trailingGroupRe is one bracket group at the end of a name: 「（…）」 or 「(...)」.
+var trailingGroupRe = lazyre.New(`\s*[（(][^（()）]*[)）]\s*$`)
+
+// maxProjectAliases bounds the aliases a project collects on its own (compression, dedupe): past it new ones are
+// dropped. Aliases added by hand (kb_update) are not bounded. Before the bound a week of compression left active
+// projects with 90-145 aliases each, among them the names of other active projects (#2546).
+const maxProjectAliases = 12
+
 func isCasualChat(c *Chat) bool {
 	if c == nil {
 		return false
@@ -76,20 +98,6 @@ func (e *Engine) FindProject(name string) *Project {
 	return e.ProjectLookup().Find(name)
 }
 
-// ProjectLookup is the projects read once, for many lookups in a row: Store.Projects reads and parses every project's
-// meta.json, and a caller resolving one name per to-do read them all once per to-do (#15539). It does not see writes
-// made after it was taken.
-type ProjectLookup struct {
-	projects []lookupProject
-	byID     map[string]*Project
-}
-
-type lookupProject struct {
-	p       *Project
-	name    string
-	aliases []string
-}
-
 // ProjectLookup reads the projects now.
 func (e *Engine) ProjectLookup() *ProjectLookup {
 	lookup, _ := e.projectLookup(false)
@@ -147,9 +155,6 @@ func (l *ProjectLookup) Find(name string) *Project {
 	}
 	return nil
 }
-
-// trailingGroupRe is one bracket group at the end of a name: 「（…）」 or 「(...)」.
-var trailingGroupRe = lazyre.New(`\s*[（(][^（()）]*[)）]\s*$`)
 
 // displayBases are the shorter names a project name in the shown form may stand for, longest first: without the
 // one line after 「：」, then without one trailing bracket group at a time. 2026-11-06 a knowledge base got projects
@@ -327,11 +332,6 @@ func preferProject(cur, p *Project) *Project {
 	}
 	return cur
 }
-
-// maxProjectAliases bounds the aliases a project collects on its own (compression, dedupe): past it new ones are
-// dropped. Aliases added by hand (kb_update) are not bounded. Before the bound a week of compression left active
-// projects with 90-145 aliases each, among them the names of other active projects (#2546).
-const maxProjectAliases = 12
 
 // takenProjectNames are the normalized names, slugs and aliases of the live projects other than skip: an alias that
 // is one of them belongs to another project and would make mentions of it land here.

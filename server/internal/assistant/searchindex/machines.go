@@ -27,6 +27,13 @@ type machineInventory struct {
 	complete bool            // the list is every machine there is: an id not known is gone
 }
 
+// machineList is the hub's answer the inventory is made of.
+type machineList struct {
+	Devices  []assistantwire.Device `json:"devices"`
+	Complete bool                   `json:"complete"`
+	Others   []string               `json:"others"`
+}
+
 // machineWait is how long the reads of a machine that is away wait.
 type machineWait struct {
 	until   time.Time
@@ -44,11 +51,7 @@ func (inv *machineInventory) removed(machine string) bool {
 func (c *Component) readInventory(ctx context.Context) *machineInventory {
 	callCtx, cancel := context.WithTimeout(ctx, searchCallTimeout)
 	defer cancel()
-	var res struct {
-		Devices  []assistantwire.Device `json:"devices"`
-		Complete bool                   `json:"complete"`
-		Others   []string               `json:"others"`
-	}
+	res := machineList{}
 	if err := c.host.Call(WithBackgroundCall(callCtx), assistantwire.DeviceAll, assistantwire.DeviceDevicesList, map[string]any{}, &res); err != nil {
 		return nil
 	}
@@ -194,6 +197,6 @@ func isMachineAwayError(err error) bool {
 	if errors.Is(err, assistantwire.ErrNoDevice) || errors.Is(err, apierr.ErrOffline) {
 		return true
 	}
-	var re *rpc.Error
+	re := (*rpc.Error)(nil)
 	return errors.As(err, &re) && (re.Code == assistantwire.CodeNoDevice || re.Code == assistantwire.CodeMachineOffline)
 }

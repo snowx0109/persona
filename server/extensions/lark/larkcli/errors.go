@@ -34,6 +34,13 @@ type commandFailure struct {
 	exit    int
 }
 
+// Error is a failure without the CLI's output, which can hold message bodies, account data or tokens.
+type Error struct {
+	kind   ErrorKind
+	scopes []string
+	cause  error
+}
+
 // KindOf returns the category of err, or KindOther for an unknown error.
 func KindOf(err error) ErrorKind {
 	kind, _ := failureOf(err)
@@ -80,13 +87,6 @@ func FailureOf(err error, match func(ErrorKind) bool) error {
 	return nil
 }
 
-// Error is a failure without the CLI's output, which can hold message bodies, account data or tokens.
-type Error struct {
-	kind   ErrorKind
-	scopes []string
-	cause  error
-}
-
 func NewError(kind ErrorKind, scopes []string, cause error) *Error {
 	return &Error{kind: kind, scopes: scopes, cause: cause}
 }
@@ -116,7 +116,7 @@ func failedCommand(args []string, exit int, err error) error {
 // FailedCommand names the command err is of, without its flags and values, and tells its exit code. exited is false for
 // one that did not end by itself (it timed out, was killed or never started); ok is false when err is of no command.
 func FailedCommand(err error) (command string, code int, exited, ok bool) {
-	var failure *commandFailure
+	failure := (*commandFailure)(nil)
 	if !errors.As(err, &failure) {
 		return "", 0, false, false
 	}
@@ -134,7 +134,7 @@ func commandName(args []string) string {
 	if len(args) > 1 && strings.HasPrefix(args[1], "+") {
 		depth = 2 // a shortcut: its service and its own name
 	}
-	var words []string
+	words := []string(nil)
 	for _, arg := range args[:min(depth, len(args))] {
 		if !commandWord().MatchString(arg) {
 			break
@@ -145,7 +145,7 @@ func commandName(args []string) string {
 }
 
 func exitCode(err error) int {
-	var exit *exec.ExitError
+	exit := (*exec.ExitError)(nil)
 	if errors.As(err, &exit) {
 		return exit.ExitCode() // -1 for one a signal ended
 	}

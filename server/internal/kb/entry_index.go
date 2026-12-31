@@ -61,6 +61,21 @@ type entryFile struct {
 	dir   bool
 }
 
+type entryVisibility struct {
+	sensitive bool
+	category  string
+}
+
+// Only the last filter is retained. The index has one fixed sort order;
+// body state and untitled options only affect non-indexed kinds.
+type entrySelection struct {
+	tag             string
+	since, observed time.Time
+	hidden          map[entryVisibility]bool
+	rows            []*Entry
+	tags            []string
+}
+
 func (idx *entryIndex) configureFromEnv() {
 	idx.maxBytes.Store(itemMetaEnvLimit(entryIndexEnvBytes, defaultEntryIndexCacheBytes))
 }
@@ -570,21 +585,6 @@ func (e *Engine) copyIndexedEntries(ctx context.Context, kind string, has func([
 		}
 	}
 	return out, nil
-}
-
-type entryVisibility struct {
-	sensitive bool
-	category  string
-}
-
-// Only the last filter is retained. The index has one fixed sort order;
-// body state and untitled options only affect non-indexed kinds.
-type entrySelection struct {
-	tag             string
-	since, observed time.Time
-	hidden          map[entryVisibility]bool
-	rows            []*Entry
-	tags            []string
 }
 
 func (v *entrySelection) matches(tag string, since, observed time.Time, hide func(bool, string) bool) bool {

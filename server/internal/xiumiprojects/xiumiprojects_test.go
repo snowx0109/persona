@@ -462,7 +462,7 @@ func TestOfTwoListEditsMadeFromTheSameListsOneIsRefused(t *testing.T) {
 			own := []string{list.a, list.b}
 			replies := make([]*httptest.ResponseRecorder, len(own))
 			start := make(chan struct{})
-			var wg sync.WaitGroup
+			wg := &sync.WaitGroup{}
 			for i := range own {
 				replies[i] = httptest.NewRecorder()
 				wg.Go(func() {
@@ -477,7 +477,7 @@ func TestOfTwoListEditsMadeFromTheSameListsOneIsRefused(t *testing.T) {
 				t.Fatalf("both were refused: %s, %s", replies[0].Body, replies[1].Body)
 			}
 			lost := 1 - won
-			var no answer
+			no := answer{}
 			if err := json.Unmarshal(replies[lost].Body.Bytes(), &no); err != nil || replies[lost].Code != http.StatusConflict || no.Code != "project_changed" {
 				t.Fatalf("the other got %d %s, want 409 project_changed", replies[lost].Code, replies[lost].Body)
 			}

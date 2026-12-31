@@ -112,8 +112,7 @@ func startWatch(t *testing.T, reader *watchReader) (c *Collector, lines *watchLo
 	c.logf = lines.logf
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	var mu sync.Mutex
-	changed := 0
+	mu, changed := &sync.Mutex{}, 0
 	go func() {
 		done <- c.Watch(ctx, func() {
 			mu.Lock()
@@ -177,7 +176,7 @@ func TestWatchRecoversFromOneFailedPoll(t *testing.T) {
 // first good round reads from where the last good one would have.
 func TestWatchContinuesThroughALastingFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const broken = 12
+		broken := 12
 		reader := &watchReader{fail: func(search int) error {
 			if search <= broken {
 				return cli.NewError(cli.KindTimeout, nil, nil)

@@ -23,6 +23,45 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+const DeviceSessionItems = assistantwire.DeviceSessionItems
+
+type pageAnswer func(context.Context, json.RawMessage) (any, error)
+
+type pageHub struct {
+	mu      sync.Mutex
+	answers map[string]pageAnswer
+}
+
+type pageHost struct {
+	fakeHost
+	hub *pageHub
+}
+
+type Store = ports.LogicalConversationStore
+
+type Options struct {
+	Hub   *pageHub
+	Store func() Store
+	Logf  func(format string, args ...any)
+}
+
+type Service struct {
+	history *Component
+	store   Store
+}
+
+type memLogicalStore struct {
+	ports.LogicalConversationStore
+	mu    sync.Mutex
+	convs map[[2]string]*db.LogicalConversation
+}
+
+type trackingLogicalStore struct {
+	*memLogicalStore
+	mu       sync.Mutex
+	observed []string
+}
+
 func TestFullItemRetiredSegmentNotFound(t *testing.T) {
 	conv := &db.LogicalConversation{Segments: []logwire.Segment{
 		{ID: "two", Ordinal: 2, State: "retired", SessionID: "old", SourceHistory: "h2", FrozenEnd: new(5)},
@@ -485,15 +524,6 @@ func TestPageFailureNamesTheSegmentsMachine(t *testing.T) {
 // The root suite's narrow harness: a node-read function, the logical-conversation rows the page store needs, and the
 // real history Component. It deliberately contains no assistant Service or fleet state machine.
 
-const DeviceSessionItems = assistantwire.DeviceSessionItems
-
-type pageAnswer func(context.Context, json.RawMessage) (any, error)
-
-type pageHub struct {
-	mu      sync.Mutex
-	answers map[string]pageAnswer
-}
-
 func newFakeHub() *pageHub { return &pageHub{answers: map[string]pageAnswer{}} }
 
 func (h *pageHub) withMachine() *pageHub { return h }
@@ -504,11 +534,6 @@ func (h *pageHub) answerNode(method string, fn func(_ string, raw json.RawMessag
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.answers[method] = func(_ context.Context, raw json.RawMessage) (any, error) { return fn(method, raw) }
-}
-
-type pageHost struct {
-	fakeHost
-	hub *pageHub
 }
 
 func (h pageHost) ReadPhysical(ctx context.Context, _ string, method string, params any) (json.RawMessage, error) {
@@ -529,19 +554,6 @@ func (h pageHost) ReadPhysical(ctx context.Context, _ string, method string, par
 	return json.Marshal(out)
 }
 
-type Store = ports.LogicalConversationStore
-
-type Options struct {
-	Hub   *pageHub
-	Store func() Store
-	Logf  func(format string, args ...any)
-}
-
-type Service struct {
-	history *Component
-	store   Store
-}
-
 func newPageService(o Options) *Service {
 	base := &platformtest.FakeBase{}
 	var st Store
@@ -560,12 +572,6 @@ func withSettings(_ *testing.T, _ *pageHub, s *Service) *Service { return s }
 func testLogf(t *testing.T) func(string, ...any) { return t.Logf }
 
 func (s *Service) logicalHistory() *Component { return s.history }
-
-type memLogicalStore struct {
-	ports.LogicalConversationStore
-	mu    sync.Mutex
-	convs map[[2]string]*db.LogicalConversation
-}
 
 func (m *memLogicalStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
 	m.mu.Lock()
@@ -593,12 +599,6 @@ func (m *memLogicalStore) LogicalConversations(context.Context) ([]db.LogicalCon
 
 func (m *memLogicalStore) ObserveConversationSource(context.Context, string, string, string) error {
 	return nil
-}
-
-type trackingLogicalStore struct {
-	*memLogicalStore
-	mu       sync.Mutex
-	observed []string
 }
 
 func (m *trackingLogicalStore) ObserveConversationSource(_ context.Context, _, _, history string) error {
