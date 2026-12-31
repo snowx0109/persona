@@ -18,6 +18,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+type runtimeCheckoutPlace struct {
+	n  *Node
+	rt *runtimeConn
+}
+
+type terminalCheckoutPlace struct {
+	n *Node
+	h host.Host
+}
+
 func (n *Node) worktreeAdd(ctx context.Context, kind, cwd, branch, nameHint string) (proto.WorktreeAdded, error) {
 	var res proto.WorktreeAdded
 	// On an engine runtime (Paseo) the runtime makes it, as a workspace of its own its start then finds
@@ -157,11 +167,6 @@ func (n *Node) workspaceAgent(dir string) (string, string, string) {
 	return "", "", ""
 }
 
-type runtimeCheckoutPlace struct {
-	n  *Node
-	rt *runtimeConn
-}
-
 func (p runtimeCheckoutPlace) Checkouts(ctx context.Context, repo localws.Repo) string {
 	return p.n.runtimeCheckoutsOf(ctx, p.rt, repo.Root())
 }
@@ -172,11 +177,6 @@ func (p runtimeCheckoutPlace) Checkouts(ctx context.Context, repo localws.Repo) 
 func (p runtimeCheckoutPlace) Made(_ context.Context, st proto.WorktreeStatus) bool {
 	_, ok := p.rt.ownedWorktreeAt(st.Path)
 	return ok
-}
-
-type terminalCheckoutPlace struct {
-	n *Node
-	h host.Host
 }
 
 func (p terminalCheckoutPlace) Checkouts(ctx context.Context, repo localws.Repo) string {

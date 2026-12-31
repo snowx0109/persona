@@ -19,6 +19,21 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
+var processCwdsIn = localws.ProcessCwdInside
+
+// worktreeReclaimParams is worktree.reclaim's request: the worktree's folder and the branch it must be on.
+type worktreeReclaimParams struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
+}
+
+type localWorkspaceHost struct{ n *Node }
+
+type launchInventory struct {
+	n    *Node
+	root string
+}
+
 func init() {
 	nodeRPC(repository.MethodReclaimSharedStore, localRPC((*localws.Service).ReclaimSharedStorage))
 	nodeRPC(repository.MethodReclaimOwnedWorktree, localRPC((*localws.Service).ReclaimOwnedWorktree))
@@ -37,14 +52,6 @@ func localRPC[P, R any](call func(*localws.Service, context.Context, P) (R, erro
 	return func(n *Node, ctx context.Context, p P) (R, error) { return call(n.localWorkspace(), ctx, p) }
 }
 
-var processCwdsIn = localws.ProcessCwdInside
-
-// worktreeReclaimParams is worktree.reclaim's request: the worktree's folder and the branch it must be on.
-type worktreeReclaimParams struct {
-	Path   string `json:"path"`
-	Branch string `json:"branch"`
-}
-
 func (n *Node) WorktreeReclaimRPC(ctx context.Context, p worktreeReclaimParams) (proto.WorktreeReclaimed, error) {
 	return n.localWorkspace().WorktreeReclaim(ctx, p.Path, p.Branch)
 }
@@ -52,8 +59,6 @@ func (n *Node) WorktreeReclaimRPC(ctx context.Context, p worktreeReclaimParams) 
 func (n *Node) localWorkspace() *localws.Service {
 	return localws.New(&n.workspaceState, n.home, n.dir, n.logger, n.sessionScope != nil, localWorkspaceHost{n})
 }
-
-type localWorkspaceHost struct{ n *Node }
 
 func (h localWorkspaceHost) RealPath(path string) (string, error) { return h.n.realPath(path) }
 func (h localWorkspaceHost) VisiblePath(path string) string       { return h.n.visiblePath(path) }
@@ -171,11 +176,6 @@ func (n *Node) restoreBackendOrcaStarts(sessions map[string]sessionState) {
 			sessions[id] = state
 		}
 	}
-}
-
-type launchInventory struct {
-	n    *Node
-	root string
 }
 
 func (n *Node) workspaceLaunchStopped(ctx context.Context, root, id string, confirmedStarted, releasingTask bool) bool {

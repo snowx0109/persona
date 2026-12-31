@@ -37,6 +37,36 @@ type turnCollector struct {
 // toolCallKey is one tool call of one ACP session.
 type toolCallKey struct{ session, call string }
 
+type agyACPConfigChoice struct {
+	Value   string               `json:"value"`
+	ID      string               `json:"id"`
+	Options []agyACPConfigChoice `json:"options"`
+}
+
+type agyACPConfigOption struct {
+	ID           string               `json:"id"`
+	Category     string               `json:"category"`
+	CurrentValue string               `json:"currentValue"`
+	Options      []agyACPConfigChoice `json:"options"`
+}
+
+type agyConfigOptionsInfo struct {
+	model         string
+	effort        string
+	present       bool
+	hasThoughtOpt bool
+	thoughtValues []string
+}
+
+type agyACPUsage struct {
+	InputTokens       int `json:"inputTokens"`
+	OutputTokens      int `json:"outputTokens"`
+	CachedReadTokens  int `json:"cachedReadTokens"`
+	CachedWriteTokens int `json:"cachedWriteTokens"`
+	CacheReadTokens   int `json:"cacheReadTokens"`
+	CacheWriteTokens  int `json:"cacheWriteTokens"`
+}
+
 func newTurnCollector() *turnCollector {
 	return &turnCollector{violationCh: make(chan struct{})}
 }
@@ -158,27 +188,6 @@ func (c *turnCollector) securityErr() error {
 	return c.violation
 }
 
-type agyACPConfigChoice struct {
-	Value   string               `json:"value"`
-	ID      string               `json:"id"`
-	Options []agyACPConfigChoice `json:"options"`
-}
-
-type agyACPConfigOption struct {
-	ID           string               `json:"id"`
-	Category     string               `json:"category"`
-	CurrentValue string               `json:"currentValue"`
-	Options      []agyACPConfigChoice `json:"options"`
-}
-
-type agyConfigOptionsInfo struct {
-	model         string
-	effort        string
-	present       bool
-	hasThoughtOpt bool
-	thoughtValues []string
-}
-
 func collectAgyConfigChoiceValues(choices []agyACPConfigChoice, out []string) []string {
 	for _, ch := range choices {
 		if v := strings.TrimSpace(cmp.Or(ch.Value, ch.ID)); v != "" {
@@ -210,15 +219,6 @@ func extractAgyConfigOptions(opts []agyACPConfigOption) agyConfigOptionsInfo {
 		}
 	}
 	return info
-}
-
-type agyACPUsage struct {
-	InputTokens       int `json:"inputTokens"`
-	OutputTokens      int `json:"outputTokens"`
-	CachedReadTokens  int `json:"cachedReadTokens"`
-	CachedWriteTokens int `json:"cachedWriteTokens"`
-	CacheReadTokens   int `json:"cacheReadTokens"`
-	CacheWriteTokens  int `json:"cacheWriteTokens"`
 }
 
 func mapAgyACPUsage(u *agyACPUsage) aiwire.Usage {

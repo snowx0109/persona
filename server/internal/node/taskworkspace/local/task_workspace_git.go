@@ -14,6 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
+// WorkspaceWorktreeAdded runs between `git worktree add` and its verification;
+// tests use it to make the verification fail.
+var WorkspaceWorktreeAdded = func(*taskworkspace.Instance) {}
+
 func (e *Executor) materialize(ctx context.Context, r *taskworkspace.Instance) string {
 	if !e.owned(e.journal.Plan.RootPath) || !e.sameGitDir(r) {
 		return "identity_mismatch"
@@ -112,10 +116,6 @@ func (e *Executor) checkoutFailure(r *taskworkspace.Instance, fallback string) s
 	}
 	return fallback
 }
-
-// WorkspaceWorktreeAdded runs between `git worktree add` and its verification;
-// tests use it to make the verification fail.
-var WorkspaceWorktreeAdded = func(*taskworkspace.Instance) {}
 
 func (e *Executor) verifyAddedWorktree(ctx context.Context, r *taskworkspace.Instance) string {
 	if code := e.clearBareWorktreeConfig(ctx, r); code != "" {
@@ -384,7 +384,7 @@ func (e *Executor) cleanup(ctx context.Context, req taskworkspace.Request) taskw
 						return code
 					}
 				}
-				var err error
+				err := error(nil)
 				if req.Force {
 					err = managedworkspace.ForceRemoveCheckout(ctx, r.CommonDir, r.Path, e.git)
 				} else {

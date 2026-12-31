@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
+type testHost struct{ Host }
+
 func workspaceGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -91,8 +93,6 @@ func testRepoIdentity(t *testing.T, name string) repository.Identity {
 	}
 	return id
 }
-
-type testHost struct{ Host }
 
 func (testHost) RealPath(path string) (string, error)         { return realPath(path), nil }
 func (testHost) OffLimits(string) error                       { return nil }

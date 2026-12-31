@@ -33,17 +33,17 @@ type lateHost struct {
 	write func()
 }
 
+// movedBusyHost sees a process only once the checkout has left its path.
+type movedBusyHost struct {
+	reclaimHost
+	checkout string
+}
+
 func (h *lateHost) ProcessBusy(context.Context, string) (bool, error) {
 	if h.calls++; h.calls == h.at {
 		h.write()
 	}
 	return false, nil
-}
-
-// movedBusyHost sees a process only once the checkout has left its path.
-type movedBusyHost struct {
-	reclaimHost
-	checkout string
 }
 
 func (h *movedBusyHost) ProcessBusy(_ context.Context, path string) (bool, error) {

@@ -57,66 +57,12 @@ type OutputSanitizer interface {
 
 type defaultOutputSanitizer struct{}
 
-func (defaultOutputSanitizer) SummarizeOutput(s string) string {
-	return textfmt.LauncherErrorSummary(textfmt.StripTerminalEscapes(s), 400)
-}
-
-func (defaultOutputSanitizer) RedactAndClip(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) > n {
-		r = r[:n]
-	}
-	return string(r)
-}
-
 // RPCError is a JSON-RPC error returned by the agy process. All fields are
 // unexported; construct with NewRPCError and read via accessors.
 type RPCError struct {
 	code    int
 	message string
 	data    json.RawMessage
-}
-
-// NewRPCError builds an RPCError.
-func NewRPCError(code int, message string, data json.RawMessage) *RPCError {
-	return &RPCError{code: code, message: message, data: data}
-}
-
-// Code is the JSON-RPC error code.
-func (e *RPCError) Code() int {
-	if e == nil {
-		return 0
-	}
-	return e.code
-}
-
-// Message is the JSON-RPC error message.
-func (e *RPCError) Message() string {
-	if e == nil {
-		return ""
-	}
-	return e.message
-}
-
-// Data is the raw JSON-RPC error data payload.
-func (e *RPCError) Data() json.RawMessage {
-	if e == nil {
-		return nil
-	}
-	return e.data
-}
-
-func (e *RPCError) Error() string {
-	if e == nil {
-		return ""
-	}
-	if e.message != "" {
-		return e.message
-	}
-	return fmt.Sprintf("ACP error %d", e.code)
 }
 
 // rpcErrorWire is the JSON decode shape for an ACP error. RPCError's fields are
@@ -126,13 +72,6 @@ type rpcErrorWire struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-func (w *rpcErrorWire) toRPCError() *RPCError {
-	if w == nil {
-		return nil
-	}
-	return NewRPCError(w.Code, w.Message, w.Data)
 }
 
 type rpcResponse struct {
@@ -197,6 +136,75 @@ type AgyWorker struct {
 
 // AgyWorkerOption configures an AgyWorker at construction.
 type AgyWorkerOption func(*AgyWorker)
+
+// agyTextBlock is the one content block of a message chunk.
+type agyTextBlock struct {
+	Text string `json:"text"`
+}
+
+// ErrAgyWarmAborted is returned when a call is aborted by the startup-auth channel.
+var ErrAgyWarmAborted = errors.New("agy acp call aborted")
+
+func (defaultOutputSanitizer) SummarizeOutput(s string) string {
+	return textfmt.LauncherErrorSummary(textfmt.StripTerminalEscapes(s), 400)
+}
+
+func (defaultOutputSanitizer) RedactAndClip(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) > n {
+		r = r[:n]
+	}
+	return string(r)
+}
+
+// NewRPCError builds an RPCError.
+func NewRPCError(code int, message string, data json.RawMessage) *RPCError {
+	return &RPCError{code: code, message: message, data: data}
+}
+
+// Code is the JSON-RPC error code.
+func (e *RPCError) Code() int {
+	if e == nil {
+		return 0
+	}
+	return e.code
+}
+
+// Message is the JSON-RPC error message.
+func (e *RPCError) Message() string {
+	if e == nil {
+		return ""
+	}
+	return e.message
+}
+
+// Data is the raw JSON-RPC error data payload.
+func (e *RPCError) Data() json.RawMessage {
+	if e == nil {
+		return nil
+	}
+	return e.data
+}
+
+func (e *RPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.message != "" {
+		return e.message
+	}
+	return fmt.Sprintf("ACP error %d", e.code)
+}
+
+func (w *rpcErrorWire) toRPCError() *RPCError {
+	if w == nil {
+		return nil
+	}
+	return NewRPCError(w.Code, w.Message, w.Data)
+}
 
 // WithAgyDirs records the worker, workspace, isolated HOME and isolated data dirs.
 func WithAgyDirs(workerDir, wsDir, isoHome, isoData string) AgyWorkerOption {
@@ -596,9 +604,6 @@ func (w *AgyWorker) Call(ctx context.Context, method string, params any, abortCh
 	return resp.Result, nil, nil
 }
 
-// ErrAgyWarmAborted is returned when a call is aborted by the startup-auth channel.
-var ErrAgyWarmAborted = errors.New("agy acp call aborted")
-
 func (w *AgyWorker) readStdoutLoop() {
 	defer close(w.stdoutDone)
 	defer func() {
@@ -774,9 +779,7 @@ func (w *AgyWorker) handleSessionUpdate(raw json.RawMessage) {
 		// Explicitly ignored: never surfaced in ModelRunAnswer.Text.
 
 	case "agent_message_chunk":
-		var block struct {
-			Text string `json:"text"`
-		}
+		block := agyTextBlock{}
 		if json.Unmarshal(env.Update.Content, &block) == nil && block.Text != "" {
 			w.mu.Lock()
 			turn := w.turn

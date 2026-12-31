@@ -21,6 +21,17 @@ type GitOutput struct {
 	overflow bool
 }
 
+var errOutputLimit = errors.New("output limit")
+
+// Git -z records may span writes. Bound a single path record, never the
+// listing, and drain stdout even after finding a blocker so Git can exit.
+type gitRecords struct {
+	check    func(string) string
+	record   []byte
+	problem  string
+	overflow bool
+}
+
 func (b *GitOutput) Write(p []byte) (int, error) {
 	n := len(p)
 	left := (1 << 20) - b.buf.Len()
@@ -45,8 +56,6 @@ func ReadGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), err
 }
 
-var errOutputLimit = errors.New("output limit")
-
 func runInspection(ctx context.Context, timeout time.Duration, dir string, out io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -60,15 +69,6 @@ func runInspection(ctx context.Context, timeout time.Duration, dir string, out i
 		return ctx.Err()
 	}
 	return err
-}
-
-// Git -z records may span writes. Bound a single path record, never the
-// listing, and drain stdout even after finding a blocker so Git can exit.
-type gitRecords struct {
-	check    func(string) string
-	record   []byte
-	problem  string
-	overflow bool
 }
 
 func (g *gitRecords) Write(p []byte) (int, error) {

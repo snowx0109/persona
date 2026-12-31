@@ -71,6 +71,14 @@ type Service struct {
 	host          Host
 }
 
+type refusalData struct {
+	Delivered string  `json:"delivered"`
+	Branch    *string `json:"branch,omitempty"`
+	Want      string  `json:"want,omitempty"`
+	Removed   bool    `json:"removed,omitempty"`
+	Error     string  `json:"error,omitempty"`
+}
+
 func New(state *State, home, dir string, logger *log.Logger, sessionScoped bool, host Host) *Service {
 	return &Service{state, home, dir, logger, sessionScoped, host}
 }
@@ -99,14 +107,6 @@ func writeFileAtomic(path string, data []byte) error {
 
 func branchCheckedOutAt(ctx context.Context, dir, branch string) (string, error) {
 	return managedworkspace.BranchCheckedOutAt(ctx, dir, branch, Git)
-}
-
-type refusalData struct {
-	Delivered string  `json:"delivered"`
-	Branch    *string `json:"branch,omitempty"`
-	Want      string  `json:"want,omitempty"`
-	Removed   bool    `json:"removed,omitempty"`
-	Error     string  `json:"error,omitempty"`
 }
 
 func worktreeRefusal(code, message string, data refusalData) error {

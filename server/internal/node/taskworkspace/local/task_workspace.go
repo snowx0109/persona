@@ -49,6 +49,16 @@ type Executor struct {
 	lastPreflightCoalesced bool
 }
 
+const (
+	workspaceStderrCaptureLimit = 4 << 10
+	workspaceStderrLogLimit     = 512
+)
+
+type workspaceStderr struct {
+	buf   []byte
+	limit int
+}
+
 func WriteReceipt(path string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -183,16 +193,6 @@ func (e *Executor) workspaceGitCommand(ctx context.Context, dir string, args ...
 	stopGitTransportOnCancel(cmd, args)
 	workspaceInheritLocks(cmd, e.locks)
 	return cmd
-}
-
-const (
-	workspaceStderrCaptureLimit = 4 << 10
-	workspaceStderrLogLimit     = 512
-)
-
-type workspaceStderr struct {
-	buf   []byte
-	limit int
 }
 
 func (b *workspaceStderr) Write(p []byte) (int, error) {

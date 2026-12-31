@@ -51,6 +51,9 @@ type orcaIso struct {
 	h *orcaHost
 }
 
+// isoAgyConversation is the conversation the agy test holds open: a placeholder, not one agy made.
+const isoAgyConversation = "5d0c4f3e-8a2b-4c1d-9e7f-6a5b4c3d2e1f"
+
 func startOrcaIso(t *testing.T) *orcaIso {
 	t.Helper()
 	isolated := orcaisotest.Start(t)
@@ -431,9 +434,6 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 		}
 	}
 }
-
-// isoAgyConversation is the conversation the agy test holds open: a placeholder, not one agy made.
-const isoAgyConversation = "5d0c4f3e-8a2b-4c1d-9e7f-6a5b4c3d2e1f"
 
 // node is a node whose only engine is the isolated Orca and whose home, so its Antigravity data directory, is the
 // temporary HOME, beside a stand-in for the Antigravity companion that lists the sessions given (it has no peer: a call

@@ -174,10 +174,11 @@ func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, d
 		}
 	}
 	if !force && rescan == nil {
-		var code string
-		if rescan, code = managedworkspace.UnchangedSince(ctx, st.Path); code != "" {
+		unchanged, code := managedworkspace.UnchangedSince(ctx, st.Path)
+		if code != "" {
 			return res, worktreeRefusal("worktree_failed", "the worktree has changes or could not be inspected ("+code+")", refusalData{})
 		}
+		rescan = unchanged
 	}
 	n.HarvestWorktreeTargetCache(ctx, st.Path)
 	commonDir, _, _ := ResolveWorktreeGitInfo(ctx, st.Path)
@@ -214,7 +215,7 @@ func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, d
 		}
 		return run()
 	}
-	var err error
+	err := error(nil)
 	if force {
 		err = remove(ctx, st.Path)
 	} else {
@@ -222,7 +223,7 @@ func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, d
 	}
 	if err != nil {
 		message := GitFailure(err)
-		var stranded *managedworkspace.StrandedCheckoutError
+		stranded := (*managedworkspace.StrandedCheckoutError)(nil)
 		if errors.As(err, &stranded) {
 			message = stranded.Error()
 		}

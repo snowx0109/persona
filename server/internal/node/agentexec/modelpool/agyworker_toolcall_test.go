@@ -9,6 +9,33 @@ import (
 	"pgregory.net/rapid"
 )
 
+type oracleToolKey struct {
+	session string
+	call    string
+}
+
+type toolGateOracle struct {
+	activeSession string
+	admitted      map[oracleToolKey]bool
+	refused       bool
+	refusalKind   string // "unreadable" or "unexpected"
+	refusalTool   string
+	text          strings.Builder
+}
+
+type generatedSessionEvent struct {
+	raw           []byte
+	sessionID     string
+	sessionUpdate string
+	toolCallID    string
+	metaToolName  string
+	hasMetaName   bool
+	name          string
+	title         string
+	chunkText     string
+	malformedKind string
+}
+
 // toolGuard feeds session updates to a worker in the middle of a turn of session s1 and returns the turn's refusal.
 func toolGuard(updates ...string) error {
 	turn := newTurnCollector()
@@ -37,7 +64,7 @@ func wantToolGuard(t *testing.T, err error, refused string) {
 // ACP gives a message chunk one content block and a tool call an array of them: a tool call is refused whatever its
 // content looks like, and in a shape that does not decode too.
 func TestAgyToolCallIsRefusedInEveryShape(t *testing.T) {
-	const call = `{"sessionUpdate":"tool_call","toolCallId":"c1","_meta":{"toolName":"run_command"}`
+	call := `{"sessionUpdate":"tool_call","toolCallId":"c1","_meta":{"toolName":"run_command"}`
 	for name, tc := range map[string]struct{ update, refused string }{
 		"no content":           {call + `}`, "run_command"},
 		"empty content":        {call + `,"content":[]}`, "run_command"},
@@ -53,10 +80,8 @@ func TestAgyToolCallIsRefusedInEveryShape(t *testing.T) {
 
 // manage_task is agy's own bookkeeping and tolerated. Its updates may leave the name out; nothing else may.
 func TestAgyManageTaskUpdatesNeedNoName(t *testing.T) {
-	const (
-		task   = `{"sessionUpdate":"tool_call","toolCallId":"c1","_meta":{"toolName":"manage_task"},"content":[]}`
-		update = `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`
-	)
+	task := `{"sessionUpdate":"tool_call","toolCallId":"c1","_meta":{"toolName":"manage_task"},"content":[]}`
+	update := `{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}`
 	for name, tc := range map[string]struct {
 		updates []string
 		refused string
@@ -73,38 +98,11 @@ func TestAgyManageTaskUpdatesNeedNoName(t *testing.T) {
 	}
 }
 
-type oracleToolKey struct {
-	session string
-	call    string
-}
-
-type toolGateOracle struct {
-	activeSession string
-	admitted      map[oracleToolKey]bool
-	refused       bool
-	refusalKind   string // "unreadable" or "unexpected"
-	refusalTool   string
-	text          strings.Builder
-}
-
 func newToolGateOracle(activeSession string) *toolGateOracle {
 	return &toolGateOracle{
 		activeSession: activeSession,
 		admitted:      map[oracleToolKey]bool{},
 	}
-}
-
-type generatedSessionEvent struct {
-	raw           []byte
-	sessionID     string
-	sessionUpdate string
-	toolCallID    string
-	metaToolName  string
-	hasMetaName   bool
-	name          string
-	title         string
-	chunkText     string
-	malformedKind string
 }
 
 func (o *toolGateOracle) step(ev generatedSessionEvent) {
@@ -263,8 +261,7 @@ func drawSessionEvent(rt *rapid.T, idx int, biasTolerated bool) generatedSession
 		update["toolCallId"] = toolCallID
 	}
 
-	var metaToolName string
-	var hasMetaName bool
+	metaToolName, hasMetaName := "", false
 	metaKind := rapid.SampledFrom([]string{"absent", "null", "empty_obj", "named"}).Draw(rt, prefix+"metaKind")
 	switch metaKind {
 	case "null":
@@ -380,7 +377,7 @@ func TestRapidAgySessionUpdateToolGate(t *testing.T) {
 			commandsReady: make(chan struct{}),
 		}
 		oracle := newToolGateOracle(activeSession)
-		var firstObservedErr string
+		firstObservedErr := ""
 		biasTolerated := rapid.Bool().Draw(rt, "biasTolerated")
 
 		steps := rapid.IntRange(1, 24).Draw(rt, "steps")
@@ -390,7 +387,7 @@ func TestRapidAgySessionUpdateToolGate(t *testing.T) {
 			w.handleSessionUpdate(ev.raw)
 
 			gotErr := turn.securityErr()
-			var chClosed bool
+			chClosed := false
 			select {
 			case <-turn.violationCh:
 				chClosed = true

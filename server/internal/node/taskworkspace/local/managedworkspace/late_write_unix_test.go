@@ -60,7 +60,7 @@ func wantOnlyRegistered(t *testing.T, repo, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var linked []string
+	linked := []string(nil)
 	for line := range strings.SplitSeq(out, "\n") {
 		if at, ok := strings.CutPrefix(line, "worktree "); ok && at != repo {
 			linked = append(linked, at)
@@ -109,7 +109,7 @@ func TestRemoveCheckoutRefusesEveryKindOfLateChange(t *testing.T) {
 			rescan := unchangedSince(t, checkout)
 			putFile(t, filepath.Join(checkout, tt.file), "late work\n")
 			err := RemoveCheckout(t.Context(), common, checkout, rescan, lateGit)
-			var changed *ChangedCheckoutError
+			changed := (*ChangedCheckoutError)(nil)
 			if !errors.As(err, &changed) || changed.code != tt.code {
 				t.Fatalf("err = %v, want %s", err, tt.code)
 			}
@@ -172,7 +172,7 @@ func TestKeptCheckoutWhoseOriginalPathWasRecreated(t *testing.T) {
 				}
 				return "worktree_dirty"
 			}, lateGit)
-			var stranded *StrandedCheckoutError
+			stranded := (*StrandedCheckoutError)(nil)
 			if !errors.As(err, new(*ChangedCheckoutError)) || errors.As(err, &stranded) == tt.empty {
 				t.Fatal(err)
 			}

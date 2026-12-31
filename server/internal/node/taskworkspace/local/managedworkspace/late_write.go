@@ -46,10 +46,6 @@ type Rescan func(ctx context.Context, checkout string) string
 // allowed it.
 type ChangedCheckoutError struct{ code string }
 
-func (e *ChangedCheckoutError) Error() string {
-	return "the checkout changed while it was being removed (" + e.code + ")"
-}
-
 // StrandedCheckoutError says that a kept checkout could not return to its path,
 // mostly because something else is there now. Nothing was deleted at either
 // place, and the registration stays for RestoreInterruptedRemoval.
@@ -57,12 +53,6 @@ type StrandedCheckoutError struct {
 	path string
 	err  error
 }
-
-func (e *StrandedCheckoutError) Error() string {
-	return "the checkout stays at " + e.path + ": " + e.err.Error()
-}
-
-func (e *StrandedCheckoutError) Unwrap() error { return e.err }
 
 // checkoutLink is the pair of files that tie a linked worktree to its repository:
 // the administration directory the checkout names, and the .git path recorded there.
@@ -73,6 +63,16 @@ type hiddenFile struct {
 	mtime int64
 	kind  fs.FileMode
 }
+
+func (e *ChangedCheckoutError) Error() string {
+	return "the checkout changed while it was being removed (" + e.code + ")"
+}
+
+func (e *StrandedCheckoutError) Error() string {
+	return "the checkout stays at " + e.path + ": " + e.err.Error()
+}
+
+func (e *StrandedCheckoutError) Unwrap() error { return e.err }
 
 // RemoveAside is the protection every unforced removal of a checkout shares.
 // A scan followed by a deletion loses what is written in between, so the

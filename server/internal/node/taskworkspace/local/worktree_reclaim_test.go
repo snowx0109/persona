@@ -23,6 +23,13 @@ type worktreeReclaimTestHost struct {
 	processBusy func(context.Context, string) (bool, error)
 }
 
+type worktreeReclaimFixture struct {
+	svc  *Service
+	host *worktreeReclaimTestHost
+	home string
+	repo string
+}
+
 func (h *worktreeReclaimTestHost) AgentRunningIn(dir string) (string, string, bool) {
 	if h.agentCwd != "" && Within(realPath(filepath.Clean(h.agentCwd)), realPath(filepath.Clean(dir))) {
 		return "live", h.agentCwd, true
@@ -66,13 +73,6 @@ func (h *worktreeReclaimTestHost) RemoveWorktree(ctx context.Context, path strin
 		return proto.WorktreeRemoved{}, err
 	}
 	return h.svc.RemoveCheckout(ctx, st, false, false, rescan, nil)
-}
-
-type worktreeReclaimFixture struct {
-	svc  *Service
-	host *worktreeReclaimTestHost
-	home string
-	repo string
 }
 
 // reclaimFixture is a local worktree service whose repository has a pushed main branch (origin, a bare repository),
