@@ -4,6 +4,8 @@
 // TODO_PUSH_MIN_GAP apart: a hub pushing about once a second had one tab read the whole list (megabytes) 50–60
 // times a minute. The first change after a quiet spell still reads after the short settle; the page's own changes
 // never wait (store.ts refreshTodos).
+// An unchanged revision that does not cover the whole list (personal items) still owes a complete read, but only
+// TODO_PUSH_UNCHANGED_GAP after the last one; a read put off this way runs when the gap ends, without another push.
 import type { api } from "./api";
 
 type Hooks = [
@@ -20,7 +22,7 @@ type Hooks = [
   /**
    * Whether the revision validator covers the whole merged list. The legacy `/todos/revision` does; the strict
    * `/tasks/revision` covers only the Core snapshot, so a 304 there must still take the coarse merged refresh
-   * (which re-reads the personal domain). Defaults to true (legacy behavior).
+   * (which re-reads the personal domain), at most once per TODO_PUSH_UNCHANGED_GAP. Defaults to true (legacy behavior).
    */
   revisionCoversWholeList?: () => boolean,
   /** Optional jittered backoff cooldown (ms) after recent timeout or transient list failures. */
@@ -29,20 +31,29 @@ type Hooks = [
 
 const TODO_PUSH_SETTLE = 200;
 const TODO_PUSH_MIN_GAP = 2000;
+const TODO_PUSH_UNCHANGED_GAP = 12_000;
 let hooks: Hooks | undefined;
 let lastPushedRead = -Infinity; // when a push last started a complete read
+let lastPutOff = -Infinity; // when an unchanged revision last put one off
 let pushedRead = false;
 let pushedAgain = false;
 let pushedHidden = false;
 let pushedTimer: ReturnType<typeof setTimeout> | undefined;
+let putOffTimer: ReturnType<typeof setTimeout> | undefined;
 let pushedEpoch = 0;
+
+function readAll(h: Hooks) {
+  lastPushedRead = Date.now();
+  clearTimeout(putOffTimer);
+  putOffTimer = undefined;
+  return h[1]();
+}
 
 async function refreshPushedTodos(epoch: number) {
   const h = hooks!;
   const revision = h[0]();
   if (!revision) {
-    lastPushedRead = Date.now();
-    await h[1]();
+    await readAll(h);
     return;
   }
   let status = 0;
@@ -53,10 +64,21 @@ async function refreshPushedTodos(epoch: number) {
     });
     if (epoch !== pushedEpoch) return;
     // A Core 304 says nothing about personal items. The merged refresh below already invalidates
-    // open details, so only notify them here when the revision lets us skip the list entirely.
-    if (status === 304 && h[6]?.() !== false) {
-      h[4]();
-      return;
+    // open details, so only notify them here when the list is skipped or its read put off.
+    if (status === 304) {
+      const wait = lastPushedRead + TODO_PUSH_UNCHANGED_GAP - Date.now();
+      const whole = h[6]?.() !== false;
+      if (!whole && wait > 0) {
+        lastPutOff = Date.now();
+        putOffTimer ??= setTimeout(() => {
+          putOffTimer = undefined;
+          run();
+        }, wait);
+      }
+      if (whole || wait > 0) {
+        h[4]();
+        return;
+      }
     }
   } catch {
     // A manager can become old or unavailable between hello and this request. The original full read is the fallback
@@ -67,8 +89,7 @@ async function refreshPushedTodos(epoch: number) {
     pushedHidden = true;
     return;
   }
-  lastPushedRead = Date.now();
-  await h[1]();
+  await readAll(h);
 }
 
 function run() {
@@ -100,7 +121,7 @@ function run() {
       pushedHidden = false;
       run();
     });
-  }, Math.max(TODO_PUSH_SETTLE, lastPushedRead + TODO_PUSH_MIN_GAP - Date.now(), h[7]?.() ?? 0));
+  }, Math.max(TODO_PUSH_SETTLE, Math.max(lastPushedRead, lastPutOff) + TODO_PUSH_MIN_GAP - Date.now(), h[7]?.() ?? 0));
 }
 
 export function push(h: Hooks) {
@@ -112,11 +133,12 @@ export function push(h: Hooks) {
 export function reset() {
   pushedEpoch++;
   clearTimeout(pushedTimer);
-  pushedTimer = undefined;
+  clearTimeout(putOffTimer);
+  pushedTimer = putOffTimer = undefined;
   pushedRead = false;
   pushedAgain = false;
   pushedHidden = false;
-  lastPushedRead = -Infinity;
+  lastPushedRead = lastPutOff = -Infinity;
 }
 
 if (typeof document !== "undefined") {

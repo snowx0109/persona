@@ -3720,7 +3720,7 @@ export function todosPushed() {
       },
       // A push-triggered full read follows an external change (e.g. another device deferred/resumed or dismissed a
       // decision). Those projections live outside the task row and do not move `updated_at`, so drop the enriched
-      // detail cache before reading; the push loop's 200ms settle + 2s gap still bounds the fan-out (#38691 P2).
+      // detail cache before reading; the push loop's 200ms settle and read gaps still bound the fan-out (#38691 P2).
       () => refreshTodos({ invalidateDetails: true }),
       pageInFront,
       api,

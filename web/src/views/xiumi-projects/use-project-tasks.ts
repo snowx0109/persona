@@ -130,7 +130,11 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
 
     void guarded(first);
     const timer = setInterval(() => void poll(), POLL_MS);
-    const off = onTodoReadsChanged(() => void guarded(settled ? refresh : first));
+    // "detail" says the task list's revision did not move, so the rows here are current; the list's own reads, which
+    // lib/todo-pushes.ts spaces out, set the pace for the rest.
+    const off = onTodoReadsChanged((change) => {
+      if (change !== "detail") void guarded(settled ? refresh : first);
+    });
     return () => {
       stop.abort();
       clearInterval(timer);
