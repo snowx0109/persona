@@ -97,3 +97,16 @@ func TestDedupeSkipsShownFormPairs(t *testing.T) {
 		}
 	}
 }
+
+// Every step that writes a project tells the index its new time: the recent list looks there first.
+func TestEvolveProjectIndexesWhatItWrites(t *testing.T) {
+	e := testEngine(t, nil)
+	_ = e.Store.PutProject(&Project{Slug: "alpha", Name: "Alpha", Status: "active"})
+	indexed := map[string]time.Time{}
+	e.Index = func(kind, id, _ string, _ Tagging, _ string, updated time.Time) { indexed[kind+"/"+id] = updated }
+	now := time.Now().UTC()
+	e.evolveProject("Alpha", "short", nil, "", &Chat{ID: "c1", Kind: "group", Name: "Group"}, true, "progress", now, now)
+	if p, ok := e.Store.Project("alpha"); !ok || !indexed["projects/alpha"].Equal(p.Updated) {
+		t.Fatalf("indexed %v, the file says %v", indexed, p.Updated)
+	}
+}

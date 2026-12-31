@@ -575,6 +575,7 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 				n := len(p.Items)
 				if p.Items = addUnique(p.Items, projKey); len(p.Items) != n {
 					_ = e.Store.PutProject(p)
+					e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 				}
 			}
 			_ = e.Store.PutItem(it)
@@ -1192,11 +1193,7 @@ func (e *Engine) listForToolContext(ctx context.Context, kind, tag string, inclu
 		}
 		for _, c := range chats {
 			if has(c.Tags) {
-				en := Entry{Kind: kind, ID: c.ID, Name: c.Name, OneLine: c.OneLine, Importance: c.Importance,
-					Relevance: c.Relevance, Tags: c.Tags, Updated: c.LastAt, Extra: c.Kind, Source: c.Source}
-				sens, cat := SensitivityOfTagging(c.Tagging)
-				applyEntrySensitivity(&en, sens, cat)
-				out = append(out, en)
+				out = append(out, chatEntry(c))
 			}
 		}
 	case KindPerson:

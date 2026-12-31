@@ -407,9 +407,7 @@ func (e *Engine) entryRanking(ctx context.Context, kind string) ([]*Entry, *atom
 		row := &indexedEntry{files: []entryFile{{path: path, stamp: entryStamp(path)}}}
 		if kind == KindPerson {
 			if p, ok := s.Person(id); ok && p.Status != "ignored" {
-				row.entry = Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance, Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen}
-				sens, cat := SensitivityOfTagging(p.Tagging)
-				applyEntrySensitivity(&row.entry, sens, cat)
+				row.entry = personEntry(p)
 			}
 		} else if p, ok := s.Project(id); ok && p.Live() {
 			s.projectInputs(row, p)

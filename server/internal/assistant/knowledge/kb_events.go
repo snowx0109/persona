@@ -148,6 +148,7 @@ type kbEventQueue struct {
 const kbEventLimit = 512
 
 func (c *Component) kbChanged(change kb.Change) {
+	c.kb.fileTimes.changed(change.Kind, change.ID)
 	c.kbQueueEvent(kbNotice{event: assistantwire.EventKBChanged,
 		changed: assistantwire.KBChanged{Kind: change.Kind, ID: change.ID, What: change.What}})
 }

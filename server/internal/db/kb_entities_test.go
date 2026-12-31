@@ -50,3 +50,26 @@ func TestPutKBEntityUnchangedIsNotRewritten(t *testing.T) {
 		}
 	}
 }
+
+// The times are those of the kinds asked for, and an entity without one is there too: it has a row.
+func TestKBEntityTimes(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 123456000, time.UTC)
+	for _, e := range []struct {
+		kind, id string
+		at       time.Time
+	}{{"people", "a", at}, {"people", "b", time.Time{}}, {"chats", "a", at.Add(time.Hour)}, {"docs", "a", at}} {
+		if err := d.PutKBEntity(ctx, e.kind, e.id, "N", "", 0, nil, "", e.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	times, err := d.KBEntityTimes(ctx, []string{"people", "chats", "topics"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, ok := times["people"]["b"]
+	if len(times) != 2 || len(times["people"]) != 2 || !times["people"]["a"].Equal(at) || !ok || !b.IsZero() ||
+		!times["chats"]["a"].Equal(at.Add(time.Hour)) {
+		t.Fatalf("times %v", times)
+	}
+}

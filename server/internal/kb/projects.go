@@ -580,6 +580,7 @@ func (e *Engine) evolveProjectLocked(name, kind string, aliases []string, myRole
 			if err := e.Store.PutProject(p); err != nil {
 				e.logf("project %s: %v", p.Slug, err)
 			}
+			e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 		}
 		return p.Slug, nil
 	}
@@ -609,6 +610,7 @@ func (e *Engine) evolveProjectLocked(name, kind string, aliases []string, myRole
 		}
 	}
 	_ = e.Store.PutProject(p)
+	e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 	var linkedPeople []string
 	for _, pid := range people {
 		_, written, _ := e.Store.updatePerson(pid, false, nil, func(per *Person) bool {

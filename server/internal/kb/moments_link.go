@@ -247,6 +247,7 @@ func (e *Engine) judgeMoments(ctx context.Context, p *Project, cands []*MomentPo
 	if err := e.Store.PutProject(cur); err != nil {
 		return 0, err
 	}
+	e.index(KindProject, cur.Slug, cur.Name, cur.Tagging, cur.OneLine, cur.Updated)
 	return len(added), nil
 }
 

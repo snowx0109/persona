@@ -51,6 +51,32 @@ func (d *DB) DeleteKBEntities(ctx context.Context, kind string, ids []string) er
 	return err
 }
 
+// KBEntityTimes are the update times of every indexed entity of kinds, by kind and id; the zero time for one without.
+// No index covers updated_at, and none is wanted: the caller also needs the ids that have no row, so it reads them all.
+func (d *DB) KBEntityTimes(ctx context.Context, kinds []string) (map[string]map[string]time.Time, error) {
+	rows, err := d.pool.Query(ctx, `SELECT kind, id, updated_at FROM kb_entities WHERE kind = ANY($1)`, kinds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]time.Time{}
+	for rows.Next() {
+		var kind, id string
+		var at *time.Time
+		if err := rows.Scan(&kind, &id, &at); err != nil {
+			return nil, err
+		}
+		if out[kind] == nil {
+			out[kind] = map[string]time.Time{}
+		}
+		out[kind][id] = time.Time{}
+		if at != nil {
+			out[kind][id] = *at
+		}
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) HasKBEntities(ctx context.Context, kind string, ids []string) (bool, error) {
 	var remains bool
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kb_entities WHERE kind=$1 AND id=ANY($2))`, kind, ids).Scan(&remains)

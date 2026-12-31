@@ -27,7 +27,8 @@ var defaultKBRecentKinds = []string{
 
 // kbRecentRoutes registers GET /api/v1/kb/recent?since=<RFC3339>&limit=<n>&kinds=<csv>,
 // returning the count and newest entries updated at or after since across the requested kinds
-// without enriching full list payloads or recomputing tag clouds.
+// without enriching full list payloads or recomputing tag clouds. Projects, topics, chats and people are found through
+// the entity index when it can answer (kb_recent_index.go).
 func (c *Component) kbRecentRoutes(
 	engine func(http.ResponseWriter, *http.Request) *kb.Engine,
 	kinds map[string]bool,
@@ -56,8 +57,9 @@ func (c *Component) kbRecentRoutes(
 		}
 		hideEntry, _ := extHide(r, e)
 		var matched []assistantwire.KBRecentItem
+		indexed := c.kbIndexedTimes(r.Context(), requested)
 		for _, kind := range requested {
-			all, listErr := e.ListContext(r.Context(), kind, "")
+			all, listErr := c.kbUpdatedEntries(r.Context(), e, kind, since, indexed[kind])
 			if listErr != nil {
 				if !kb.IsCanceled(listErr) {
 					apierr.Write(w, http.StatusServiceUnavailable, listErr)
