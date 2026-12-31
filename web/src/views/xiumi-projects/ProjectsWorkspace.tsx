@@ -93,7 +93,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
     for (const [mid, list] of Object.entries(sessions)) for (const s of list) if (s.model) out.set(sessionKey(mid, s.session_id), s.model);
     return out;
   }, [sessions]);
-  // `details` is a new map after each read; how many are in tells the rows apart
+  // `details` is a new map after each read; how many are in, awaited and out of date tells the rows apart
   const rows = useMemo(
     () =>
       here.map((row): Row => {
@@ -104,7 +104,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
         return machine || model ? { ...row, machine, model } : detailed && !found ? { ...row, unread: true } : row;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-    [here, details.size, read1.left, detailed, models],
+    [here, details.size, read1.left, read1.stale, detailed, models],
   );
 
   const machineName = useCallback((mid: string) => machines.find((m) => m.id === mid)?.name ?? mid, [machines]);
@@ -184,10 +184,10 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
             { id: "activity" as const, label: t("xiumi-projects.tab_activity") },
           ]}
         />
-        {read.error && (
+        {(read.error || read.stale) && (
           <div role="alert" className="xp-notice">
-            <span>{read.error}</span>
-            <Button icon="retry" onClick={reload}>{t("xiumi-projects.retry")}</Button>
+            <span>{[read.stale && t("xiumi-projects.stale"), read.error].filter(Boolean).join(" ")}</span>
+            {read.error && <Button icon="retry" onClick={reload}>{t("xiumi-projects.retry")}</Button>}
           </div>
         )}
         {(read.filling || read.partial) && !read.loading && !read.error && <p role="status" className="xp-notice">{t(read.filling ? "xiumi-projects.filling" : "xiumi-projects.partial")}</p>}
@@ -199,7 +199,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           ) : shownTab === "activity" ? (
             <ProjectActivity key={place} rows={here} />
           ) : (
-            <ProjectIssues key={place} place={place} rows={rows} reading={read1.left} failed={read1.failed} skipped={read1.skipped} />
+            <ProjectIssues key={place} place={place} rows={rows} reading={read1.left} failed={read1.failed} stale={read1.stale} skipped={read1.skipped} />
           )}
         </TabPanel>
       </div>

@@ -276,6 +276,27 @@ describe("the other views", () => {
     expect(text(".xp-lane-name")).toEqual(["m11", `${t("xiumi-projects.no_machine")}199`, `${t("xiumi-projects.machine_unread")}3`]);
   });
 
+  it("says that what it shows may be out of date while it cannot be read, and takes it back after", async () => {
+    const hub = await open({ state: state({ view_prefs: { layout: "table" } }), tasks: [task("t1", { title: "Alpha" })] });
+    for (let i = 0; i < 4; i++) await flush();
+    hub.refuse = (a) => (a.path.startsWith("/api/v1/tasks/t") ? { status: 503, body: { error: "down" } } : undefined);
+    hub.tasks = [task("t1", { title: "Beta", updated_at: "2026-03-06T09:00:00Z" })];
+    for (let i = 0; i < 4; i++) await flush(i ? 0 : 20_000);
+    expect(titles()).toEqual(["Beta"]);
+    expect(text(".xp-toolbar [role=status]")).toEqual([t("xiumi-projects.details_stale", { count: 1 })]);
+    hub.refuse = (a) => (a.path === "/api/v1/tasks" ? { status: 503, body: { error: "down" } } : undefined);
+    hub.tasks = [task("t1", { title: "Gamma", updated_at: "2026-03-07T09:00:00Z" })];
+    for (let i = 0; i < 4; i++) await flush(i ? 0 : 20_000);
+    expect(titles()).toEqual(["Beta"]);
+    expect(text(".xp-toolbar [role=status]")).toEqual([]);
+    expect($("[role=alert]")?.textContent).toContain(t("xiumi-projects.stale"));
+    hub.refuse = undefined;
+    await click(named(t("xiumi-projects.retry")));
+    for (let i = 0; i < 4; i++) await flush();
+    expect(titles()).toEqual(["Gamma"]);
+    expect(text("[role=alert]")).toEqual([]);
+  });
+
   it("draws lanes by priority or parent", async () => {
     await open({ state: state({ view_prefs: { layout: "swimlane" } }), tasks });
     const cells = (phase: string) => all(`[data-phase="${phase}"]`).map((e) => e.textContent);

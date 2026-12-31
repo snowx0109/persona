@@ -15,7 +15,7 @@ import { ALL, GROUPS, LANES, LAYOUTS, SCALES, SORTS, UNFILED } from "./types";
 import { MAX_DETAILS } from "./use-project-tasks";
 import { useView } from "./view";
 
-export function ProjectIssues({ place, rows, reading, failed, skipped }: { place: string; rows: readonly Row[]; reading: number; failed: number; skipped: number }) {
+export function ProjectIssues({ place, rows, reading, failed, stale, skipped }: { place: string; rows: readonly Row[]; reading: number; failed: number; stale: number; skipped: number }) {
   const { prefs, span, machineName } = useView();
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const layout = prefs.layout ?? "board";
@@ -54,6 +54,7 @@ export function ProjectIssues({ place, rows, reading, failed, skipped }: { place
         {layout === "gantt" && <Segmented value={scale} label={t("xiumi-projects.scale")} options={SCALES.map((v) => ({ v, label: t(`xiumi-projects.scale_${v}`) }))} onChange={(v) => setPrefs({ scale: v })} />}
         {reading > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.reading_details", { count: reading })}</span>}
         {!reading && failed > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_failed", { count: failed })}</span>}
+        {!reading && stale > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_stale", { count: stale })}</span>}
         {skipped > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_skipped", { count: skipped, most: MAX_DETAILS })}</span>}
       </div>
       {!found.length && layout !== "board" ? (

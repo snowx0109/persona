@@ -37,7 +37,7 @@ export interface FakeHub {
   refuse?: (asked: Asked) => { status: number; body: unknown } | undefined;
 }
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 /** What the hub sends back for stored view choices: Go leaves empty ones out, a chosen sort direction never. */
 const sentPrefs = (prefs: ViewPrefs): ViewPrefs =>
   Object.fromEntries(Object.entries(prefs).filter(([key, value]) => key === "sort_desc" || (Array.isArray(value) ? value.length : value)));
@@ -48,8 +48,15 @@ const PROJECTS = "/api/v1/xiumi/projects";
 const WORKFLOWS = "/api/v1/xiumi/workflows";
 
 export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
+  const revisions: string[] = [];
+  /** The revision of the task list: another one for every other content. */
+  const revision = () => {
+    const now = JSON.stringify(hub.tasks);
+    if (!revisions.includes(now)) revisions.push(now);
+    return `W/"tr-${revisions.indexOf(now)}"`;
+  };
   const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, deliveries: {}, runs: {}, items: {}, asked: [], ...over };
-  const answer = (path: string, query: URLSearchParams, method: string, body?: Record<string, unknown>) => {
+  const answer = (path: string, query: URLSearchParams, method: string, body?: Record<string, unknown>, held?: string | null) => {
     if (path.startsWith(PROJECTS)) {
       if (method === "GET") return json({ state: hub.state });
       const next = structuredClone(hub.state);
@@ -82,10 +89,14 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       return json(hub.runs[flow[1]] ?? notStarted({ task_id: flow[1] }));
     }
     if (/^\/api\/v1\/(tasks|todos)\/[^/]+\/pipeline\//.test(path)) return json({ pipeline: { stages: [] } });
-    if (path === "/api/v1/tasks/revision") return json({ revision: "1" });
+    if (path === "/api/v1/tasks/revision") {
+      const now = revision();
+      const headers = { ETag: now, "X-Persona-Tasks-Revision": now };
+      return held === now ? new Response(null, { status: 304, headers }) : json({ revision: now }, 200, headers);
+    }
     if (path === "/api/v1/tasks") {
       const closed = query.get("filter") === "closed";
-      return json({ tasks: hub.tasks.filter((x) => (x.phase === "done" || x.phase === "cancelled") === closed), total: hub.tasks.length });
+      return json({ tasks: hub.tasks.filter((x) => (x.phase === "done" || x.phase === "cancelled") === closed), total: hub.tasks.length }, 200, { "X-Persona-Tasks-Revision": revision() });
     }
     const delivered = /^\/api\/v1\/xiumi\/tasks\/([^/]+)\/delivery$/.exec(path)?.[1];
     if (delivered) {
@@ -123,7 +134,7 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
     const asked: Asked = { method: init?.method ?? "GET", path: url.pathname, ...(url.search && { query: url.search }), ...(typeof init?.body === "string" && { body: JSON.parse(init.body) as Record<string, unknown> }) };
     hub.asked.push(asked);
     const no = hub.refuse?.(asked);
-    const reply = no ? json(no.body, no.status) : answer(asked.path, url.searchParams, asked.method, asked.body);
+    const reply = no ? json(no.body, no.status) : answer(asked.path, url.searchParams, asked.method, asked.body, new Headers(init?.headers).get("If-None-Match"));
     await hub.hold?.(asked);
     return reply;
   });
