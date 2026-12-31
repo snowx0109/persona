@@ -188,3 +188,97 @@ describe("a reconnect that lost events while an opened conversation's read is ou
     }
   });
 });
+
+describe("an account changed while a reconnect's reads fill every slot", () => {
+  type Read = { account: string; conversation: string; answer: () => void; fail: () => void };
+  let account = "";
+  let reads: Read[];
+  const use = (token: string) => {
+    account = token;
+    setPairedToken(token);
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  /** The account on screen has these conversations open when its socket comes back without the events it missed. */
+  const reconnect = (count: number) => {
+    credentialOwner();
+    const ids = Array.from({ length: count }, (_, n) => `${account}-${n}`);
+    Object.assign(getFeedState(), { feeds: Object.fromEntries(ids.map((id) => [id, []])), trays: {} });
+    handlers.get("hello")!({});
+    return ids;
+  };
+  const of = (token: string) => reads.filter((read) => read.account === token);
+  const conversations = (token: string) => of(token).map((read) => read.conversation);
+  /** Answers the account's reads as they come and reports the most that were ever out together. */
+  const drain = async (token: string, from = 0) => {
+    let most = 0;
+    for (let done = from; done < of(token).length;) {
+      most = Math.max(most, of(token).length - done);
+      of(token)[done++].answer();
+      await settle();
+    }
+    return most;
+  };
+
+  beforeEach(() => {
+    reads = [];
+    vi.stubGlobal("fetch", (url: string) => new Promise<Response>((resolve, reject) => {
+      reads.push({
+        account,
+        conversation: /conversations\/([^/]+)\/feed/.exec(String(url))?.[1] ?? "",
+        answer: () => resolve(Response.json({ items: [], tray: tray(2) })),
+        fail: () => reject(new TypeError("Failed to fetch")),
+      });
+    }));
+    use("before");
+  });
+  afterEach(() => {
+    setToken("");
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["answer", "fail"] as const)("reads every conversation of the new account when the old reads %s late", async (end) => {
+    reconnect(6);
+    await vi.waitFor(() => expect(of("before")).toHaveLength(4));
+    use("after");
+    const ids = reconnect(6);
+    await settle();
+    // the old account's reads hold none of the new one's slots
+    expect(of("after")).toHaveLength(4);
+    for (const read of of("before")) read[end]();
+    await settle();
+    // nor do they give any back that they never took from it
+    expect(of("after")).toHaveLength(4);
+    expect(await drain("after")).toBe(4);
+    expect(conversations("after").sort()).toEqual(ids);
+    expect(of("before")).toHaveLength(4);
+    // the next reconnect still runs four at a time
+    reconnect(6);
+    await settle();
+    expect(of("after")).toHaveLength(10);
+    expect(await drain("after", 6)).toBe(4);
+    expect(of("after")).toHaveLength(12);
+  });
+
+  it("starts over when the first account comes back while its earlier reads are still out", async () => {
+    reconnect(6);
+    await vi.waitFor(() => expect(of("before")).toHaveLength(4));
+    use("after");
+    reconnect(5);
+    await settle();
+    expect(of("after")).toHaveLength(4);
+    use("before");
+    const ids = reconnect(6);
+    await settle();
+    expect(of("before")).toHaveLength(8);
+    of("before")[0].answer();
+    of("before")[1].fail();
+    of("before")[2].answer();
+    of("before")[3].fail();
+    of("after").forEach((read, n) => (n % 2 ? read.fail() : read.answer()));
+    await settle();
+    expect(of("before")).toHaveLength(8);
+    expect(of("after")).toHaveLength(4);
+    expect(await drain("before", 4)).toBe(4);
+    expect(conversations("before").slice(4).sort()).toEqual(ids);
+  });
+});

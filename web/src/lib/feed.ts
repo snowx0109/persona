@@ -2618,30 +2618,34 @@ onHubEvent("assistant_feed", (m) => {
     received([it]);
   }
 });
-const reconnectFeeds = new Map<string, number>();
-let reconnectReaders = 0;
+/** What a reconnect has yet to read, and how many readers are at it. Each login gets its own, so a reader still out from
+ *  an earlier one neither empties the queue nor holds or frees a slot of the one on screen. */
+const newReconnect = () => ({ feeds: new Map<string, number>(), readers: 0 });
+let reconnect = newReconnect();
 
 async function refreshReconnectFeeds() {
-  reconnectReaders++;
-  const epoch = feedGeneration();
+  const epoch = feedGeneration(), own = reconnect;
+  own.readers++;
   try {
-    for (const [conversation, scope] of reconnectFeeds) {
-      reconnectFeeds.delete(conversation);
-      if (epoch === feedEpoch && scope === conversationDeletionScope()) await loadFeed(conversation, { lostEvents: true });
+    for (const [conversation, scope] of own.feeds) {
+      if (epoch !== feedGeneration()) return;
+      own.feeds.delete(conversation);
+      if (scope === conversationDeletionScope()) await loadFeed(conversation, { lostEvents: true });
     }
   } finally {
-    reconnectReaders--;
+    own.readers--;
   }
 }
 
 // A connection that did not resume missed events: the conversations open here read their feed (and cards) again.
 onHubEvent("hello", (m) => {
   if (isResumed(m)) return;
+  feedGeneration(); // another tab may have changed the login: what is open here is then not its own
   // The hub sends a tray only when it changes, and nothing reads the feed of a conversation not opened here: its tray
   // may list tasks that ended meanwhile. The to-dos and the direction tree, both read again, still show the live ones.
   set({ trays: Object.fromEntries(Object.entries(st.trays).filter(([id]) => st.feeds[id])) });
-  for (const conversation of Object.keys(st.feeds)) reconnectFeeds.set(conversation, conversationDeletionScope());
-  while (reconnectReaders < 4 && reconnectFeeds.size) void refreshReconnectFeeds();
+  for (const conversation of Object.keys(st.feeds)) reconnect.feeds.set(conversation, conversationDeletionScope());
+  while (reconnect.readers < 4 && reconnect.feeds.size) void refreshReconnectFeeds();
 });
 onHubEvent("task_plan", (m) => {
   const p = m.plan as TaskPlan | undefined;
@@ -3311,7 +3315,7 @@ function clearConversationFeed(sid: string) {
   feedBranchRewinds.delete(sid); rewindWindowCaches.delete(sid); deferredRewindCards.delete(sid); branchRewriteBumps.delete(sid); settledFallbacks.delete(sid); clearBoundaries.delete(sid);
   feedReads.delete(sid);
   loading.delete(sid); again.delete(sid); earlierFeedSince.delete(sid); queuedFeedManagers.delete(sid);
-  todayAsked.delete(sid); reconnectFeeds.delete(sid);
+  todayAsked.delete(sid); reconnect.feeds.delete(sid);
   feedChars.delete(`after:${sid}`); feedChars.delete(`before:${sid}`);
   for (const key of itemRevisions.keys()) if (key.startsWith(`${sid}/`)) itemRevisions.delete(key);
   const plans = Object.fromEntries(Object.entries(st.plans).filter(([id, plan]) => {
@@ -3326,7 +3330,8 @@ onEphemeralSessionChange(clearConversationFeed);
 
 function resetFeedState() {
   st = emptyFeedState();
-  for (const memory of [feedReads, clearFloors, clearFloorSeqs, clearFences, clearFenceProvisional, causalHighWater, causalGenerations, causalLoadedEpoch, liveOnlyFeedCardIds, feedBranchRewinds, rewindWindowCaches, deferredRewindCards, branchRewriteBumps, settledFallbacks, clearBoundaries, feedChars, itemRevisions, planRevisions, loading, again, earlierFeedSince, queuedFeedManagers, todayAsked, reconnectFeeds]) memory.clear();
+  for (const memory of [feedReads, clearFloors, clearFloorSeqs, clearFences, clearFenceProvisional, causalHighWater, causalGenerations, causalLoadedEpoch, liveOnlyFeedCardIds, feedBranchRewinds, rewindWindowCaches, deferredRewindCards, branchRewriteBumps, settledFallbacks, clearBoundaries, feedChars, itemRevisions, planRevisions, loading, again, earlierFeedSince, queuedFeedManagers, todayAsked]) memory.clear();
+  reconnect = newReconnect();
   feedMounts = new MountReferences();
   draftOwners = new WeakMap();
   feedEpoch++;
