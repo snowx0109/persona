@@ -58,3 +58,22 @@ func TestSupervisionRepublishesEvenWithIdenticalCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationWithNothingMovingStaysIdle(t *testing.T) {
+	hosts := map[string]assistantwire.SessionView{"parent": {MachineID: "host"}}
+	for name, work := range map[string]map[string]proto.WorkState{
+		"no work":            nil,
+		"counts, no phase":   {"parent": {DoneRecent: 1}},
+		"another's work":     {"other": {Phase: proto.WorkWorking, Running: 1}},
+		"own work ran out":   {"parent": {}},
+		"finished work only": {"parent": {Phase: proto.WorkDone}},
+	} {
+		for _, state := range []string{proto.StateIdle, proto.StateUnread} {
+			rows := []proto.Session{{Assistant: true, MachineID: "host", SessionID: "parent", Status: proto.StatusDone, State: state}}
+			fleetinventory.ProjectSupervision(rows, work, hosts)
+			if rows[0].State != state || rows[0].BackgroundWorking || rows[0].BackgroundWaiting {
+				t.Errorf("%s: state %s became %s, background %v, waiting %v", name, state, rows[0].State, rows[0].BackgroundWorking, rows[0].BackgroundWaiting)
+			}
+		}
+	}
+}

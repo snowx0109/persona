@@ -224,3 +224,48 @@ func TestStartActivitySurvivesOverlappingReleases(t *testing.T) {
 		t.Fatal("the last plan release left an in-flight start")
 	}
 }
+
+func TestUnderwayListsStartsInFlightAndInLine(t *testing.T) {
+	b := NewStartClaims()
+	underway := func() map[string]bool {
+		ids := map[string]bool{}
+		if changes := b.Underway(ids); changes != b.Changes() {
+			t.Fatalf("read at change %d, now %d", changes, b.Changes())
+		}
+		return ids
+	}
+	// step runs change and wants its to-do listed or not, with the count moved.
+	step := func(name, id string, listed bool, change func()) {
+		t.Helper()
+		before := b.Changes()
+		change()
+		if underway()[id] != listed || b.Changes() == before {
+			t.Fatalf("%s: listed %v, changes %d -> %d", name, underway()[id], before, b.Changes())
+		}
+	}
+	var claim, plan, admission StartClaim
+	step("claimed", "a", true, func() { claim, _ = b.Claim("a") })
+	step("claim finished", "a", false, func() { b.Finish(claim, proto.Session{}, false) })
+	step("plan start", "b", true, func() { plan = b.TrackPlan("b", StartClaim{}, false, false) })
+	step("plan start waits in line", "b", true, func() { b.NoteQueued("b", true) })
+	step("plan start released, still in line", "b", true, func() { b.Finish(plan, proto.Session{}, false) })
+	step("left the line", "b", false, func() { b.NoteQueued("b", false) })
+	step("admission", "c", true, func() { admission = b.TrackAdmission("c") })
+	step("admission finished", "c", false, func() { b.Finish(admission, proto.Session{}, false) })
+
+	step("restored after a restart", "d", true, func() { b.SyncQueued(map[string]bool{"d": true}, time.Now()) })
+	same := b.Changes()
+	b.SyncQueued(map[string]bool{"d": true}, time.Now())
+	b.NoteQueued("d", true)
+	b.NoteQueued("", true)
+	if b.Changes() != same {
+		t.Fatal("a line that stayed the same counted as a change")
+	}
+	step("left the line unseen", "d", false, func() { b.SyncQueued(nil, time.Now().Add(time.Second)) })
+	readAt := time.Now()
+	b.NoteQueued("e", true)
+	b.SyncQueued(nil, readAt)
+	if !underway()["e"] {
+		t.Fatal("a start queued after the plans were read was dropped")
+	}
+}

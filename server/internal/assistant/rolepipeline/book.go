@@ -2,6 +2,7 @@ package rolepipeline
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -22,6 +23,8 @@ type Book struct {
 	mu       sync.Mutex
 	byTodo   map[string]*assistantwire.RolePipeline
 	starting map[parallelStart]bool
+	// startChanges moves, under mu and after the change, with starting.
+	startChanges atomic.Uint64
 	// polling holds the pipeline/run keys whose periodic reconciliation is in flight, across ticks.
 	polling map[string]struct{}
 }
@@ -95,6 +98,7 @@ func (b *Book) tryStart(key parallelStart) bool {
 		return false
 	}
 	b.starting[key] = true
+	b.startChanges.Add(1)
 	return true
 }
 
@@ -102,6 +106,7 @@ func (b *Book) tryStart(key parallelStart) bool {
 func (b *Book) endStart(key parallelStart) {
 	b.mu.Lock()
 	delete(b.starting, key)
+	b.startChanges.Add(1)
 	b.mu.Unlock()
 }
 
@@ -134,6 +139,19 @@ func (b *Book) StartingFor(todoID string) bool {
 		}
 	}
 	return false
+}
+
+// StartChanges moves whenever Underway may answer differently.
+func (b *Book) StartChanges() uint64 { return b.startChanges.Load() }
+
+// Underway adds to ids the to-dos with a parallel-dispatch start in flight, and returns the StartChanges they are of.
+func (b *Book) Underway(ids map[string]bool) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.starting {
+		ids[key.TodoID] = true
+	}
+	return b.startChanges.Load()
 }
 
 // Outstanding snapshots unresolved deliveries and active missing-receipt watchers while the cache lock is held.

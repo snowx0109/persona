@@ -594,7 +594,7 @@ func TestReportOnlyStopDedupesWithoutMarkingHooks(t *testing.T) {
 }
 func TestDecorateTodosConversationWork(t *testing.T) {
 	s := &Service{}
-	s.accept, s.todos.todos = newAcceptance(s), map[string]*Todo{"t1": {Origin: "conv"}}
+	s.accept, s.todos.todos = newAcceptance(s), map[string]*Todo{"t1": {Origin: "conv", Agents: []TodoAgent{{MachineID: "machine", SessionID: "worker"}}}}
 	rows := []proto.Session{{SessionID: "conv", Subagents: []proto.Subagent{{Running: true}}}}
 	s.decorateTodos("machine", rows)
 	s.decorateConversationWork("machine", rows)
@@ -605,7 +605,7 @@ func TestDecorateTodosConversationWork(t *testing.T) {
 func TestTodosChangedPublishesOriginWork(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
-	putTodo(s, Todo{ID: "todo-origin", Origin: "space-conv"})
+	putTodo(s, Todo{ID: "todo-origin", Origin: "space-conv", Agents: []TodoAgent{{MachineID: "machine", SessionID: "worker"}}})
 	s.todosChanged(context.Background())
 	r := &s.fleet.rep
 	r.mu.RLock()

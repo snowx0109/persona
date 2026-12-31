@@ -2,7 +2,9 @@ package taskapp
 
 import (
 	"fmt"
+	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
@@ -19,12 +21,17 @@ type StartClaims struct {
 	active            map[string]*startResult
 	reserved          map[string]*startResult
 	plans, admissions map[string]int
+	// queued are the to-dos whose approved start waits in line, and since when this service knows. The plans keep the
+	// line itself; SyncQueued takes it from them.
+	queued map[string]time.Time
+	// changes moves, under mu and after the change, whenever Underway may answer differently.
+	changes atomic.Uint64
 }
 
 func NewStartClaims() StartClaims {
 	return StartClaims{
 		active: make(map[string]*startResult), reserved: make(map[string]*startResult),
-		plans: make(map[string]int), admissions: make(map[string]int),
+		plans: make(map[string]int), admissions: make(map[string]int), queued: make(map[string]time.Time),
 	}
 }
 
@@ -58,6 +65,7 @@ func (b *StartClaims) Claim(id string) (StartClaim, bool) {
 func (b *StartClaims) begin(id string) *startResult {
 	r := &startResult{done: make(chan struct{})}
 	b.active[id] = r
+	b.changes.Add(1)
 	return r
 }
 
@@ -120,6 +128,7 @@ func (b *StartClaims) drop(c StartClaim) {
 		releaseSlot(b.admissions, c.id)
 		c.result.admission = false
 	}
+	b.changes.Add(1)
 }
 
 func releaseSlot(slots map[string]int, id string) {
@@ -218,6 +227,7 @@ func (b *StartClaims) TrackPlan(id string, c StartClaim, retryOrReuse, gated boo
 	}
 	b.plans[id]++
 	c.result.plan, c.result.retryOrReuse, c.result.gated = true, retryOrReuse, gated
+	b.changes.Add(1)
 	return c
 }
 
@@ -226,5 +236,64 @@ func (b *StartClaims) TrackAdmission(id string) StartClaim {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.admissions[id]++
+	b.changes.Add(1)
 	return StartClaim{id, &startResult{admission: true}}
+}
+
+// NoteQueued records that to-do id's approved start waits in line, or no longer does.
+func (b *StartClaims) NoteQueued(id string, waits bool) {
+	if id == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, known := b.queued[id]; known == waits {
+		return
+	}
+	if waits {
+		b.queued[id] = time.Now()
+	} else {
+		delete(b.queued, id)
+	}
+	b.changes.Add(1)
+}
+
+// SyncQueued takes ids, read from the plans at or after readAt, as the whole line: it restores the line after a restart
+// and drops starts that left it unseen. One noted since readAt stays, as the read may have missed it.
+func (b *StartClaims) SyncQueued(ids map[string]bool, readAt time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	before := len(b.queued)
+	maps.DeleteFunc(b.queued, func(id string, since time.Time) bool { return !ids[id] && since.Before(readAt) })
+	changed := len(b.queued) != before
+	for id := range ids {
+		if _, known := b.queued[id]; !known {
+			b.queued[id], changed = readAt, true
+		}
+	}
+	if changed {
+		b.changes.Add(1)
+	}
+}
+
+// Changes moves whenever Underway may answer differently.
+func (b *StartClaims) Changes() uint64 { return b.changes.Load() }
+
+// Underway adds to ids the to-dos with a start in flight or in line, and returns the Changes they are of.
+func (b *StartClaims) Underway(ids map[string]bool) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id := range b.active {
+		ids[id] = true
+	}
+	for id := range b.plans {
+		ids[id] = true
+	}
+	for id := range b.admissions {
+		ids[id] = true
+	}
+	for id := range b.queued {
+		ids[id] = true
+	}
+	return b.changes.Load()
 }

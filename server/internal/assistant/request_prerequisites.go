@@ -192,6 +192,9 @@ func replaceTaskQueueStatus(ctx context.Context, s *Service, task PlanTask, next
 		s.logf("task %s: compare task queue: %v", task.TodoID, err)
 		return false, err
 	}
+	if changed {
+		s.tasks.starts.NoteQueued(task.TodoID, next != nil)
+	}
 	return changed, nil
 }
 

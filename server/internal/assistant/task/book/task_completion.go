@@ -100,6 +100,24 @@ func TodoHasActiveAgent(t Todo) bool {
 	return slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.Active() })
 }
 
+// AtRest says nothing moves open to-do t: no Agent is on it, no review, decision or park holds it, no failed start waits
+// for a remedy and no outside run is active. A phase of working or done is an Agent's own word and says nothing once no
+// Agent is left (an ended wait also leaves working behind); preparing, waiting and reviewing go on without one. A start
+// still on its way is not in the row: the caller has to know of it.
+func (t *Todo) AtRest() bool {
+	if t.DoneAt != nil || t.Cancelled() || t.StartError != "" || TodoHasActiveAgent(*t) || t.Supervision.StateOf(*t) != "" {
+		return false
+	}
+	if r := t.ExternalRun; r != nil && (r.Status == assistantwire.TodoExternalRunStatusRunning || r.Status == assistantwire.TodoExternalRunStatusWaiting) {
+		return false
+	}
+	switch t.Phase {
+	case assistantwire.TaskPhasePreparing, assistantwire.TaskPhaseWaiting, assistantwire.TaskPhaseReviewing:
+		return false
+	}
+	return true
+}
+
 // TodoObservedPRState finds the latest observed PR status for url on to-do t, matching exact or normalized URLs.
 func TodoObservedPRState(t Todo, url string) (stages.TodoPRStatus, bool) {
 	if f := PrFacts(t, url); f != nil {

@@ -47,6 +47,11 @@ func TestSupervisedConversationTurn(t *testing.T) {
 		{"finished", []fact{completed, canceled}, "done", false},
 		{"all canceled", []fact{canceled}, "done", false},
 		{"plain todo", []fact{{origin: "parent"}}, "done", false},
+		{"never started", []fact{{origin: "parent", supervisor: "parent", atRest: true}}, "done", false},
+		{"at rest after its wait ended", []fact{{origin: "parent", supervisor: "parent", phase: assistantwire.TaskPhaseWorking, atRest: true}}, "done", false},
+		{"never started beside active", []fact{{origin: "parent", supervisor: "parent", atRest: true}, active}, "working", false},
+		{"never started beside parked", []fact{{origin: "parent", supervisor: "parent", supervision: "parked"}, {origin: "parent", supervisor: "parent", atRest: true}}, "working", true},
+		{"never started beside failed launch", []fact{failed, {origin: "parent", supervisor: "parent", atRest: true}}, "working", true},
 		{"handed off", []fact{{origin: "parent", supervisor: "another"}}, "done", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

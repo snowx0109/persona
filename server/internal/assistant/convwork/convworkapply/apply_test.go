@@ -21,6 +21,7 @@ type fact struct {
 	supervision string
 	held        bool
 	heldUntil   time.Time
+	atRest      bool
 }
 
 func decorate(t *testing.T, sessions []proto.Session, facts []fact, now time.Time) {
@@ -32,7 +33,7 @@ func decorateDedup(t *testing.T, sessions []proto.Session, facts []fact, now tim
 	t.Helper()
 	convworkapply.DecorateAt(sessions, now, func(yield convworkapply.TodoYield) {
 		for _, f := range facts {
-			yield(f.supervisor, f.origin, f.doneAt, f.startError, f.waitState, f.doneBy, f.cancelledAt, f.phase, f.supervision, f.held, f.heldUntil)
+			yield(f.supervisor, f.origin, f.doneAt, f.startError, f.waitState, f.doneBy, f.cancelledAt, f.phase, f.supervision, f.held, f.heldUntil, f.atRest)
 		}
 	}, dedup)
 }
@@ -121,6 +122,10 @@ func TestTodoSupervisionAndWaitingPhase(t *testing.T) {
 		{"held decision keeps running agent", fact{origin: "c", supervision: "needs_user", phase: assistantwire.TaskPhaseWorking, held: true}, 1, 0, false},
 		{"supervision user check", fact{origin: "c", supervision: "user_check"}, 0, 1, false},
 		{"parked", fact{origin: "c", supervision: "parked"}, 0, 0, true},
+		{"start on its way", fact{origin: "c"}, 1, 0, false},
+		{"never started", fact{origin: "c", atRest: true}, 0, 0, true},
+		{"never started, supervised", fact{origin: "c", supervisor: "c", atRest: true}, 0, 0, true},
+		{"at rest after its wait ended", fact{origin: "c", phase: assistantwire.TaskPhaseWorking, atRest: true}, 0, 0, true},
 		{"supervision cancelled", fact{origin: "c", supervision: "cancelled"}, 0, 0, true},
 		{"stale wait outside waiting phase", fact{origin: "c", phase: assistantwire.TaskPhaseWorking, waitState: waitUser}, 1, 0, false},
 		{"waiting on user", fact{origin: "c", phase: assistantwire.TaskPhaseWaiting, waitState: waitUser}, 0, 1, false},

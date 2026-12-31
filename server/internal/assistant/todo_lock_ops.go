@@ -19,6 +19,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// todoStarts tells of the starts on their way: launches in flight and approved starts waiting in line. changes moves
+// after every change; underway is the to-dos with one and the changes it is of. Both are asked before mu is taken.
+type todoStarts interface {
+	changes() uint64
+	underway() (ids map[string]bool, changes uint64)
+}
+
+// serviceStarts are the starts service s has on their way.
+type serviceStarts struct{ s *Service }
+
 // The to-do book's operations for the features outside the work domain: Agents and computers, conversations and
 // directions, channels, code hosts and the self-check. Each takes mu itself, once, and answers with values of its own:
 // no row, index or lock leaves it, and no code of the feature that asks runs under it.
@@ -477,30 +487,63 @@ func (b *todoBook) supersededCutoffs(now time.Time) map[[2]string]time.Time {
 type briefingHolds func() func(todo string) (held bool, until time.Time)
 
 func (b *todoBook) originWork(now time.Time, holds briefingHolds) map[string]proto.WorkState {
-	return b.workCache.TodoWorkCached(now, b.gen.Load(), b.workSource(holds))
+	return b.workCache.TodoWorkCached(now, b.workGen(b.startChanges()), b.workSource(holds))
 }
 
 // decorateWork writes the to-do work each listed conversation opened; linked are the children the fold already counts.
 func (b *todoBook) decorateWork(list []proto.Session, now time.Time, holds briefingHolds, linked map[string]proto.SessionChildren) {
-	b.workCache.DecorateCached(list, now, b.gen.Load(), b.workSource(holds), linked)
+	b.workCache.DecorateCached(list, now, b.workGen(b.startChanges()), b.workSource(holds), linked)
 }
 
 func (b *todoBook) supervises(session string, holds briefingHolds) bool {
-	return b.workCache.Supervising(session, b.gen.Load(), b.workSource(holds))
+	return b.workCache.Supervising(session, b.workGen(b.startChanges()), b.workSource(holds))
+}
+
+func (h serviceStarts) changes() uint64 {
+	return h.s.tasks.starts.Changes() + h.s.rolePipelines.StartChanges()
+}
+
+func (h serviceStarts) underway() (map[string]bool, uint64) {
+	ids := map[string]bool{}
+	changes := h.s.tasks.starts.Underway(ids)
+	return ids, changes + h.s.rolePipelines.Underway(ids)
+}
+
+func (b *todoBook) startChanges() uint64 {
+	if b.starts == nil {
+		return 0
+	}
+	return b.starts.changes()
+}
+
+// workGen is the generation of the conversations' work: the book's and the starts'. Neither ever goes back, so their sum
+// stands still only while both do. 0, a book nobody counts, stays 0.
+func (b *todoBook) workGen(starts uint64) uint64 {
+	gen := b.gen.Load()
+	if gen == 0 {
+		return 0
+	}
+	return gen + starts
 }
 
 func (b *todoBook) workSource(holds briefingHolds) func(func(uint64, convworkapply.TodoSource)) {
 	return func(fill func(uint64, convworkapply.TodoSource)) {
 		held := holds()
+		var underway map[string]bool
+		var starts uint64
+		if b.starts != nil {
+			underway, starts = b.starts.underway()
+		}
 		b.mu.RLock()
 		defer b.mu.RUnlock()
-		fill(b.gen.Load(), func(yield convworkapply.TodoYield) {
+		fill(b.workGen(starts), func(yield convworkapply.TodoYield) {
 			for _, t := range b.todos {
 				if t == nil {
 					continue
 				}
 				h, until := held(t.ID)
-				yield(supervisorOf(*t), t.Origin, t.DoneAt, t.StartError, t.WaitState, t.DoneBy, t.CancelledAt, t.Phase, t.Supervision.StateOf(*t), h, until)
+				yield(supervisorOf(*t), t.Origin, t.DoneAt, t.StartError, t.WaitState, t.DoneBy, t.CancelledAt, t.Phase, t.Supervision.StateOf(*t), h, until,
+					t.AtRest() && !underway[t.ID])
 			}
 		})
 	}

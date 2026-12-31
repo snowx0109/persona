@@ -245,9 +245,7 @@ func (s *Service) askChanged(ctx context.Context) {
 	s.todosPushSoon() // with the rest of the write that changed it
 	s.boardChanged()
 	s.directionTreeSoon()
-	if s.todosLoaded() && s.originWorkChanged() {
-		s.publish(context.WithoutCancel(ctx))
-	}
+	s.publishOriginWork(ctx)
 }
 
 // pushDecisionErr submits the decision and its recommended option for the current round. A receipt ends the

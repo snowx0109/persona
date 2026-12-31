@@ -684,6 +684,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	var queuedRecheck []managedworkspace.Directory
 	for i := range p.Tasks {
 		if task := p.Tasks[i]; !opts.excluded[i] && !task.Skipped && task.TodoID != "" && task.Error == "" {
+			s.tasks.starts.NoteQueued(task.TodoID, task.Queue != nil)
 			if task.Queue != nil && task.Placement != nil {
 				s.savePlacement(ctx, task.Placement)
 			}
@@ -724,6 +725,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		s.reconcileOpenPlansForTodo(ctx, created)
 	}
 	s.scheduleOpenPlanSuspectedRefresh(p.Conversation)
+	s.publishOriginWork(ctx) // a start that waits in line links no Agent that would
 	return p, nil
 }
 
@@ -1371,6 +1373,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		s.tasks.starts.Finish(t.startClaim, proto.Session{}, false)
 	})
 	defer release()
+	s.publishOriginWork(ctx)
 	if t.RequestGate != "" {
 		queued := t.Queue
 		if !s.claimRequestStart(ctx, &t) {

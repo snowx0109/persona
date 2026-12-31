@@ -793,8 +793,12 @@ type planTaskPatch struct {
 }
 
 func (e *planTaskPatch) apply(task *PlanTask) error {
+	queued := task.Queue != nil
 	if err := e.change(task); err != nil {
 		return err
+	}
+	if waits := task.Queue != nil; waits || queued {
+		e.s.tasks.starts.NoteQueued(task.TodoID, waits)
 	}
 	e.s.todos.confirmedPlacements.InvalidateIfPending(task.TodoID, task.Placement != nil && task.Placement.isPending())
 	return nil

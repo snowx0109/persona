@@ -15,9 +15,11 @@ import (
 const recentWindow = 24 * time.Hour
 
 // TodoYield is one todo fact: current supervisor, origin, completion/start evidence, phase and wait, cancellation, supervision,
-// whether its owner decision is held for the next briefing and the finite SLA deadline that ends the hold.
+// whether its owner decision is held for the next briefing and the finite SLA deadline that ends the hold, and atRest:
+// it is open but nobody works on it and nothing is about to, so it is neither running nor followed up. The phase alone
+// cannot tell: a start on its way has none yet, and an ended wait can leave "working" behind.
 type TodoYield func(supervisor, origin string, doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
-	doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held bool, heldUntil time.Time)
+	doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held bool, heldUntil time.Time, atRest bool)
 
 // TodoSource calls yield once for each todo while the caller holds its lock.
 type TodoSource func(TodoYield)
@@ -263,10 +265,10 @@ func streamOriginTotals(now time.Time, todos TodoSource) (originWork, time.Time)
 	var byOrigin originWork
 	var validUntil time.Time
 	todos(func(supervisor, origin string, doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
-		doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held bool, heldUntil time.Time) {
+		doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held bool, heldUntil time.Time, atRest bool) {
 		// A worker report still needs review. A failed launch stores done_at but
 		// stays with the supervisor for remedy or cancellation (Todo.closedForGood).
-		if supervisor != "" && (doneAt == nil || startError != "") && cancelledAt == nil && doneBy != "cancelled" &&
+		if supervisor != "" && !atRest && (doneAt == nil || startError != "") && cancelledAt == nil && doneBy != "cancelled" &&
 			supervision != "cancelled" && supervision != "accepted" {
 			if byOrigin == nil {
 				byOrigin = originWork{}
@@ -284,7 +286,7 @@ func streamOriginTotals(now time.Time, todos TodoSource) (originWork, time.Time)
 		if origin == "" {
 			return
 		}
-		b, ok := todoBucket(doneAt, startError, waitState, doneBy, cancelledAt, phase, supervision, held, now)
+		b, ok := todoBucket(doneAt, startError, waitState, doneBy, cancelledAt, phase, supervision, held, atRest, now)
 		if held && !heldUntil.IsZero() {
 			// Projection releases a held decision at its SLA deadline, while validLocked keeps an inclusive validUntil.
 			exp := heldUntil.Add(-time.Nanosecond)
@@ -317,10 +319,10 @@ func noBucket() (convwork.Bucket, bool) {
 	return b, false
 }
 
-// todoBucket classifies one todo, or returns false for work that contributes no count (cancelled, parked externally
-// or older than the recent window).
+// todoBucket classifies one todo, or returns false for work that contributes no count (cancelled, parked externally,
+// at rest or older than the recent window).
 func todoBucket(doneAt *time.Time, startError string, waitState *assistantwire.TaskWaitState,
-	doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held bool, now time.Time) (convwork.Bucket, bool) {
+	doneBy string, cancelledAt *time.Time, phase assistantwire.TaskPhase, supervision string, held, atRest bool, now time.Time) (convwork.Bucket, bool) {
 	if cancelledAt != nil || doneBy == "cancelled" || supervision == "cancelled" {
 		return noBucket()
 	}
@@ -335,6 +337,9 @@ func todoBucket(doneAt *time.Time, startError string, waitState *assistantwire.T
 	}
 	if startError != "" {
 		return convwork.BucketFailed(), true
+	}
+	if atRest {
+		return noBucket()
 	}
 	if held {
 		// A briefing-held decision is not an owner wait in conversation work; live work keeps running.

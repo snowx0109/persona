@@ -751,6 +751,14 @@ func (s *Service) originWorkChanged() bool {
 	return !fleetinventory.SameOriginWork(old, next)
 }
 
+// publishOriginWork publishes when the conversations' to-do work changed by something no to-do row records, such as a
+// start on its way.
+func (s *Service) publishOriginWork(ctx context.Context) {
+	if s.todosLoaded() && s.originWorkChanged() {
+		s.publish(context.WithoutCancel(ctx))
+	}
+}
+
 // quietSessionsLocked are quiet tasks' agents (#1731, done ones within quietKeep) kept out of pushes and badges,
 // spared when working for a non-quiet todo; the main conversation is never quiet. s.todos.mu is held (read).
 func (s *Service) quietSessionsLocked(now time.Time) map[[2]string]bool {

@@ -291,7 +291,12 @@ func (s *Service) sweepAdmissionQueueDue(ctx context.Context) time.Time {
 		todo Todo
 	}
 	var entries []queuedEntry
-	for _, p := range s.queueCandidatePlans(listCtx) {
+	inLine := map[string]bool{}
+	plans, err := s.readQueueCandidatePlans(listCtx)
+	if err != nil {
+		s.logf("admission queue: list plans: %v", err)
+	}
+	for _, p := range plans {
 		if p.State != planStarted {
 			continue
 		}
@@ -299,8 +304,13 @@ func (s *Service) sweepAdmissionQueueDue(ctx context.Context) time.Time {
 			if p.Tasks[i].Queue != nil {
 				td, _ := s.todoNow(p.Tasks[i].TodoID)
 				entries = append(entries, queuedEntry{plan: p, idx: i, pt: p.Tasks[i], todo: td})
+				inLine[p.Tasks[i].TodoID] = true
 			}
 		}
+	}
+	if err == nil {
+		s.tasks.starts.SyncQueued(inLine, now)
+		s.publishOriginWork(listCtx)
 	}
 	listCancel()
 	if boostOn && len(entries) > 1 {

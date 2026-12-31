@@ -191,6 +191,7 @@ type todoBook struct {
 	loaded           bool
 	gen              atomic.Uint64
 	workCache        convworkapply.Cache
+	starts           todoStarts // the starts on their way, which no row says; nil knows of none
 	indexCache       fleetinventory.TodoIndexCache
 	cutoffs          fleetstate.CutoffIndex[Todo] // supersededCutoffs, between changes
 	marks            taskapp.SomedayMarks         // when each Someday mark was last written (todo_marks.go)
