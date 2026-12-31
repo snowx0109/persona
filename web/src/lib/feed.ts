@@ -2635,6 +2635,9 @@ async function refreshReconnectFeeds() {
 // A connection that did not resume missed events: the conversations open here read their feed (and cards) again.
 onHubEvent("hello", (m) => {
   if (isResumed(m)) return;
+  // The hub sends a tray only when it changes, and nothing reads the feed of a conversation not opened here: its tray
+  // may list tasks that ended meanwhile. The to-dos and the direction tree, both read again, still show the live ones.
+  set({ trays: Object.fromEntries(Object.entries(st.trays).filter(([id]) => st.feeds[id])) });
   for (const conversation of Object.keys(st.feeds)) reconnectFeeds.set(conversation, conversationDeletionScope());
   while (reconnectReaders < 4 && reconnectFeeds.size) void refreshReconnectFeeds();
 });
