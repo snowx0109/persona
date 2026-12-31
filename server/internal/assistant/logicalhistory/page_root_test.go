@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -450,6 +453,32 @@ func TestLogicalHistoryProjectsCommittedToSeqAcrossGraduationAndRewind(t *testin
 	}
 	if rewoundPage.CommittedToSeq != nil || rewoundPage.ToSeq == nil || *rewoundPage.ToSeq != 9 || *rewoundPage.ToSeq >= prevCommitted {
 		t.Fatalf("expected no committed_to_seq and to_seq=9 < %d on rewind, got %v, %v", prevCommitted, rewoundPage.CommittedToSeq, rewoundPage.ToSeq)
+	}
+}
+
+// A read of a conversation over two computers says which one failed: it is listed on one that may be well.
+func TestPageFailureNamesTheSegmentsMachine(t *testing.T) {
+	hub, frozen := newFakeHub(), 5
+	conv := &db.LogicalConversation{MachineID: "desk", SessionID: "chat", Epoch: 2, History: "conversation:1", Segments: []logwire.Segment{
+		{ID: "one", Ordinal: 1, MachineID: "desk", SessionID: "first", State: "retired", FrozenEnd: &frozen},
+		{ID: "two", Ordinal: 2, MachineID: "laptop", SessionID: "second", State: "active", Offset: frozen},
+	}}
+	st := &memLogicalStore{convs: map[[2]string]*db.LogicalConversation{{"desk", "chat"}: conv}}
+	s := newPageService(Options{Hub: hub, Store: func() Store { return st }})
+	away := ""
+	hub.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		if strings.Contains(string(raw), away) {
+			return nil, apierr.ErrOffline
+		}
+		return map[string]any{"history": "h1", "to_seq": 1, "items": []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "hello"}}}, nil
+	})
+	for session, machine := range map[string]string{"first": "desk", "second": "laptop"} {
+		away = session
+		start := 0
+		_, err := s.logicalHistory().Page(t.Context(), st, conv, durablehistory.Params{SessionID: "chat", After: &start, Limit: 500})
+		if !errors.Is(err, apierr.ErrOffline) || err.Error() != apierr.ErrOffline.Error() || conversationhistory.FailedMachine(err) != machine {
+			t.Errorf("%s away: %v on %q, want offline on %s", session, err, conversationhistory.FailedMachine(err), machine)
+		}
 	}
 }
 

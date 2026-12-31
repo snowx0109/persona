@@ -31,6 +31,30 @@ type refusalCoder interface {
 	RefusalCode() string
 }
 
+// machineReadError is a failed read of one segment and the machine it was asked of. It reads as the failure itself: a
+// conversation can span machines, and the one it is listed on need not be the one that failed.
+type machineReadError struct {
+	error
+	machine string
+}
+
+func (e machineReadError) Unwrap() error { return e.error }
+
+// OnMachine notes that err is what machine answered; nil stays nil.
+func OnMachine(machine string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return machineReadError{err, machine}
+}
+
+// FailedMachine is the machine err was noted on; empty when no read noted one.
+func FailedMachine(err error) string {
+	on := machineReadError{}
+	_ = errors.As(err, &on)
+	return on.machine
+}
+
 // ClassifyReadFailure separates a missing transcript, a deterministic logical-segment refusal and a machine another
 // manager owns from offline, timeout, history-changed, bare no_device (a machine the hub does not know yet) and other
 // transient failures. key identifies the refusal class for log throttling.

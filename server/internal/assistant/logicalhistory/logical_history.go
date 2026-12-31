@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
@@ -508,7 +509,7 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 					}
 					break
 				}
-				return page, err
+				return page, conversationhistory.OnMachine(seg.MachineID, err)
 			}
 			// A raw range can omit its generation. In a frozen segment, a newer source can supply a verified
 			// continuation so a cursor from a detached window can still page forward through that segment.

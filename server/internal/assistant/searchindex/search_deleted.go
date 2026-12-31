@@ -28,7 +28,7 @@ func (c *Component) dropSearchIndex(ctx context.Context, st searchStore, machine
 	delete(c.search.readRev, k)
 	delete(c.search.missingRev, k)
 	delete(c.search.readAt, k)
-	delete(c.search.retry, k)
+	c.search.clearRetry(k)
 	c.search.clearRefusal(k)
 	delete(c.search.gone, k)
 	c.search.mu.Unlock()

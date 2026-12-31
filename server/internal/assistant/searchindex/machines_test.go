@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,7 +27,10 @@ type machineRig struct {
 	listErr  error
 	readErr  error // what a read of a machine that is not online answers
 	online   map[string]bool
-	reads    map[string]int // by "machine/session"
+	reads    map[string]int      // by "machine/session"
+	segments map[string][]string // the machines a conversation's segments are on, by "machine/session"
+	epoch    int64
+	unnamed  bool // a segment's failed read does not say which machine it is about
 }
 
 func newMachineRig(t *testing.T, conversations ...string) *machineRig {
@@ -47,12 +54,39 @@ func newMachineRig(t *testing.T, conversations ...string) *machineRig {
 	r.search.now = func() time.Time { return r.now }
 	r.UseIndexFakes(func(_ context.Context, machine, session string, _ int) (searchPage, error) {
 		r.reads[machine+"/"+session]++
+		for _, m := range r.segments[machine+"/"+session] {
+			if r.online[m] {
+				continue
+			}
+			if r.unnamed {
+				return searchPage{}, r.readErr
+			}
+			return searchPage{}, conversationhistory.OnMachine(m, r.readErr)
+		}
 		if !r.online[machine] {
 			return searchPage{}, r.readErr
 		}
 		return searchPage{Items: []proto.Item{tmsg(1, "user", "hello")}}, nil
 	}, newMemIndexStore())
 	return r
+}
+
+// span puts the segments of conversation c, listed on its own machine, on machines.
+func (r *machineRig) span(c string, machines ...string) {
+	r.segments = map[string][]string{c: machines}
+	machine, id, _ := strings.Cut(c, "/")
+	r.search.owners = func() conversationhistory.LogicalLookup {
+		return func(m, session string) (*db.LogicalConversation, error) {
+			if m != machine || session != id {
+				return nil, nil
+			}
+			row := &db.LogicalConversation{MachineID: machine, SessionID: id, Epoch: r.epoch}
+			for i, on := range r.segments[c] {
+				row.Segments = append(row.Segments, logwire.Segment{Ordinal: i + 1, MachineID: on})
+			}
+			return row, nil
+		}
+	}
 }
 
 // machine registers id with the hub, connected or not.
@@ -249,5 +283,143 @@ func TestMachineListedUpButAwayIsNotReadHot(t *testing.T) {
 	r.sweeps(t, 2*time.Hour)
 	if got := r.reads["box/a"]; got > 9 {
 		t.Fatalf("%d reads in two hours", got)
+	}
+}
+
+// A conversation listed on one computer whose later segment is on another that sleeps makes nothing else wait: the
+// computer it is listed on keeps no wait of the other's, and the conversation is read as soon as the other is back.
+func TestSegmentOnAnOfflineMachineWaitsForThatMachine(t *testing.T) {
+	r := newMachineRig(t, "desk/trip", "desk/notes")
+	r.readErr = apierr.ErrOffline
+	r.machine("desk", true)
+	r.machine("laptop", false)
+	r.span("desk/trip", "desk", "laptop")
+	r.sweeps(t, 5*time.Hour)
+	if got := r.reads["desk/trip"]; got < 2 || got > 20 {
+		t.Fatalf("%d reads in five hours, want ever fewer", got)
+	}
+	r.host.list[1].Rev++
+	before := r.reads["desk/notes"]
+	r.searchSweep(t.Context())
+	if r.reads["desk/notes"] != before+1 {
+		t.Fatal("a changed conversation of the machine that is there was not read")
+	}
+	r.machine("laptop", true)
+	r.searchSweep(t.Context())
+	if !r.indexed("desk", "trip") {
+		t.Fatal("the laptop is back and the conversation still waits")
+	}
+	if len(r.search.away)+len(r.search.awaits) != 0 {
+		t.Fatalf("still waiting: %v %v", r.search.away, r.search.awaits)
+	}
+	r.machine("laptop", false)
+	r.host.list[0].Rev++
+	r.sweeps(t, 5*time.Hour)
+	r.machine("desk", false)
+	r.host.list[1].Rev++
+	r.searchSweep(t.Context())
+	if got := r.search.away["desk"].last; got != searchRetryAfter {
+		t.Fatalf("the desk's own first absence starts with a wait of %s, want %s", got, searchRetryAfter)
+	}
+}
+
+// A segment on a computer nobody has any more refuses its own conversation alone, until that computer is registered
+// again or the conversation is switched.
+func TestSegmentOnAGoneMachineRefusesOnlyItsConversation(t *testing.T) {
+	for name, back := range map[string]func(*machineRig){
+		"registered again": func(r *machineRig) { r.machine("old-name", true) },
+		"switched":         func(r *machineRig) { r.segments["desk/trip"], r.epoch = []string{"desk"}, 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMachineRig(t, "desk/trip", "desk/notes")
+			r.machine("desk", true)
+			r.span("desk/trip", "desk", "old-name")
+			r.sweeps(t, 3*time.Hour)
+			r.host.list[0].Rev++
+			r.host.list[1].Rev++
+			r.sweeps(t, 3*time.Hour)
+			if got := r.reads["desk/trip"]; got != 1 {
+				t.Errorf("the conversation was read %d times, want once", got)
+			}
+			if got := r.reads["desk/notes"]; got != 2 {
+				t.Errorf("the desk's other conversation was read %d times, want once for each change", got)
+			}
+			if r.logged("machine old-name,") != 1 || len(r.host.Logs()) != 1 {
+				t.Errorf("logs %q, want one line about the machine that is gone", r.host.Logs())
+			}
+			back(r)
+			r.searchSweep(t.Context())
+			if !r.indexed("desk", "trip") {
+				t.Fatal("the conversation can be read again and was not")
+			}
+		})
+	}
+}
+
+// The computer a spanning conversation is listed on keeps its own waits and refusals, whichever of its names failed.
+func TestSpanningConversationWaitsForItsOwnMachine(t *testing.T) {
+	r := newMachineRig(t, "desk/trip")
+	r.readErr = apierr.ErrOffline
+	r.machine("desk", false)
+	r.machine("laptop", true)
+	r.search.aliases = func(id string) []string {
+		if id == "desk" {
+			return []string{"desk", "desk-before"}
+		}
+		return []string{id}
+	}
+	r.span("desk/trip", "desk-before", "laptop")
+	r.sweeps(t, 5*time.Hour)
+	if got := r.search.away["desk"].last; got != searchOfflineMax || len(r.search.away) != 1 {
+		t.Fatalf("waits %v, want the desk's alone at its cap", r.search.away)
+	}
+	r.machine("desk", true)
+	r.online["desk-before"] = true
+	r.searchSweep(t.Context())
+	if !r.indexed("desk", "trip") {
+		t.Fatal("the desk is back and the conversation still waits")
+	}
+}
+
+// A failure that names no machine, of a conversation that has several, is tried again every minute: it makes no
+// machine wait and refuses nothing for good, whatever it says.
+func TestFailureOnAnUnknownMachineIsTriedAgainSoon(t *testing.T) {
+	for name, readErr := range map[string]error{
+		"offline":         apierr.ErrOffline,
+		"no such device":  assistantwire.ErrNoDevice,
+		"another manager": otherManagersMachine{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMachineRig(t, "desk/trip")
+			r.readErr, r.unnamed = readErr, true
+			r.machine("other", true) // the desk itself is not in the list
+			r.span("desk/trip", "desk", "laptop")
+			r.sweeps(t, 10*time.Minute)
+			if got := r.reads["desk/trip"]; got != 10 {
+				t.Errorf("%d reads in ten minutes, want one a minute", got)
+			}
+			if len(r.search.away)+len(r.search.refusal) != 0 {
+				t.Errorf("a machine was blamed: %v %v", r.search.away, r.search.refusal)
+			}
+		})
+	}
+}
+
+// Another manager's computer that holds a segment is the one asked about, not the one the conversation is listed on.
+func TestOwnershipRefusalOfASegmentAsksAboutItsMachine(t *testing.T) {
+	r := newMachineRig(t, "desk/trip")
+	r.readErr = otherManagersMachine{}
+	r.machine("desk", true)
+	r.machine("laptop", false)
+	r.span("desk/trip", "desk", "laptop")
+	r.sweeps(t, time.Hour)
+	var asked []string
+	r.RetryOwnershipRefusals(func(machine string) bool {
+		asked = append(asked, machine)
+		return machine == "desk"
+	})
+	r.sweeps(t, time.Hour)
+	if !slices.Equal(asked, []string{"laptop"}) || r.reads["desk/trip"] != 1 {
+		t.Fatalf("asked about %v and read %d times, want the laptop and once", asked, r.reads["desk/trip"])
 	}
 }

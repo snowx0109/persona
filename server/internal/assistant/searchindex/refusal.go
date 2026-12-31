@@ -1,6 +1,7 @@
 package searchindex
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -20,6 +21,7 @@ type searchRefusal struct {
 	OwnerKnown bool
 	History    string
 	AfterSeq   int
+	Machine    string `json:",omitempty"` // the machine a machine's refusal is about, when it is not the conversation's
 }
 
 type refusalSnapshot struct {
@@ -52,6 +54,9 @@ func refusalOwner(lookup conversationhistory.LogicalLookup, k searchKey) ([2]str
 	return [2]string{row.MachineID, row.SessionID}, row.Epoch, true
 }
 
+// on is the machine a machine's refusal of conversation k is about.
+func (r searchRefusal) on(k searchKey) string { return cmp.Or(r.Machine, k.machine) }
+
 func (r searchRefusal) sameOwner(lookup conversationhistory.LogicalLookup, k searchKey) bool {
 	owner, epoch, known := refusalOwner(lookup, k)
 	return !known || owner == r.Owner && epoch == r.Epoch
@@ -79,7 +84,7 @@ func (c *Component) restoreRefusals(ctx context.Context, reset int64) {
 		for id, r := range sessions {
 			k := searchKey{machine, id}
 			cur := c.search.cursors[k]
-			if cur.history != r.History || cur.afterSeq != r.AfterSeq || (isMachineRefusalKey(r.Key) && slices.Contains(mine, machine)) {
+			if cur.history != r.History || cur.afterSeq != r.AfterSeq || (isMachineRefusalKey(r.Key) && slices.Contains(mine, r.on(k))) {
 				c.search.refusalsDirty = true
 				continue
 			}

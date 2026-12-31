@@ -101,6 +101,7 @@ func (c *Component) ClearIndexRetries() {
 	c.search.mu.Lock()
 	defer c.search.mu.Unlock()
 	clear(c.search.retry)
+	clear(c.search.awaits)
 	clear(c.search.away)
 }
 

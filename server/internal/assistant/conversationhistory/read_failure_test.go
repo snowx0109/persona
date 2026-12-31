@@ -89,3 +89,18 @@ func TestPermanentReadLogDueThrottlesEachKey(t *testing.T) {
 		t.Fatal("a repeated refusal after the throttle window must be loggable")
 	}
 }
+
+// The machine a failure is noted on goes with it and changes neither its words nor its class.
+func TestOnMachineKeepsTheFailure(t *testing.T) {
+	refused := &rpc.Error{Code: "not_found", Message: "no transcript"}
+	err := fmt.Errorf("page: %w", OnMachine("laptop", refused))
+	if err.Error() != "page: "+refused.Error() || FailedMachine(err) != "laptop" {
+		t.Fatalf("%q on %q", err, FailedMachine(err))
+	}
+	if class, _ := ClassifyReadFailure(err); class != ReadFailureMissing {
+		t.Fatalf("class %d, want missing", class)
+	}
+	if OnMachine("laptop", nil) != nil || FailedMachine(refused) != "" || FailedMachine(nil) != "" {
+		t.Fatal("a read nobody noted names a machine")
+	}
+}

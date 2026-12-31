@@ -1,17 +1,22 @@
 package searchindex
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A conversation is read on the machine it is recorded on, which can be away (asleep) or gone (removed, or registered
-// again under another id). Gone is a permanent refusal (refusal.go). Away is a wait of the machine's: each time its wait
+// A conversation is read on the machines its segments are recorded on, which can be away (asleep) or gone (removed, or
+// registered again under another id). What a read found is noted of the machine that failed (failedOn), not of the one
+// the conversation is listed on. Gone is a permanent refusal (refusal.go). Away is a wait of the machine's: each time its wait
 // runs out every due conversation gets one try, because the manager can answer some of them without the machine, and
 // the next wait is twice as long. Either ends when the hub lists the machine again.
 
@@ -98,16 +103,64 @@ func (c *Component) noteMachinesBack(inventory func() *machineInventory) {
 		}
 		delete(c.search.away, machine)
 		for k := range c.search.retry {
-			if k.machine == machine {
-				delete(c.search.retry, k)
+			if cmp.Or(c.search.awaits[k], k.machine) == machine {
+				c.search.clearRetry(k)
 			}
 		}
 	}
 	for k, r := range c.search.refusal {
-		if _, listed := inv.up[k.machine]; listed && r.Key == assistantwire.CodeNoDevice {
+		if _, listed := inv.up[r.on(k)]; listed && r.Key == assistantwire.CodeNoDevice {
 			c.search.clearRefusal(k)
 		}
 	}
+}
+
+// spans says whether a read of conversation k can ask a machine other than its own: false only when that is certain.
+func (c *Component) spans(lookup conversationhistory.LogicalLookup, k searchKey) bool {
+	if c.search.owners == nil {
+		return false // an index without logical conversations
+	}
+	if lookup == nil {
+		return true
+	}
+	row, err := lookup(k.machine, k.session)
+	if err != nil {
+		return true
+	}
+	return row != nil && slices.ContainsFunc(row.Segments, func(seg logwire.Segment) bool { return !c.isMachine(k.machine, seg.MachineID) })
+}
+
+// isMachine says whether id is machine or another id it goes by.
+func (c *Component) isMachine(machine, id string) bool {
+	return id == machine || c.search.aliases != nil && slices.Contains(c.search.aliases(machine), id)
+}
+
+// failedOn is the machine a read of conversation k failed on; empty when it cannot be told, which is no reason to make
+// any machine's conversations wait.
+func (c *Component) failedOn(err error, k searchKey, spans bool) string {
+	machine := conversationhistory.FailedMachine(err)
+	if machine == "" && spans {
+		return ""
+	}
+	if machine == "" || c.isMachine(k.machine, machine) {
+		return k.machine
+	}
+	return machine
+}
+
+// waitUntil makes conversation k wait until at, for machine when that is away and not k's own. The caller holds x.mu.
+func (x *searchIndex) waitUntil(k searchKey, at time.Time, machine string) {
+	x.clearRetry(k)
+	x.retry[k] = at
+	if machine != "" && machine != k.machine {
+		x.awaits[k] = machine
+	}
+}
+
+// clearRetry ends conversation k's wait. The caller holds x.mu.
+func (x *searchIndex) clearRetry(k searchKey) {
+	delete(x.retry, k)
+	delete(x.awaits, k)
 }
 
 // machineAway notes that a read at now found machine away: when its conversations are read again and how long that is.
@@ -122,9 +175,14 @@ func (x *searchIndex) machineAway(machine string, now time.Time) (until time.Tim
 	return w.until, w.last, first
 }
 
-// noteMachineRead ends machine's wait after a good read, unless the inventory says it is away: the manager answered
-// that one itself. The caller holds x.mu.
-func (x *searchIndex) noteMachineRead(machine string) {
+// noteMachineRead ends, after a good read of conversation k, the wait of the machine that answered: the one k waited
+// for, or k's own when it spans no other. One the inventory says is away keeps its wait: the manager answered that read
+// itself. The caller holds x.mu.
+func (x *searchIndex) noteMachineRead(k searchKey, spans bool) {
+	machine := x.awaits[k]
+	if machine == "" && !spans {
+		machine = k.machine
+	}
 	if !x.away[machine].missing {
 		delete(x.away, machine)
 	}

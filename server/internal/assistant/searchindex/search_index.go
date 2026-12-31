@@ -83,6 +83,7 @@ type searchIndex struct {
 	missingRev     map[searchKey]int64                // each conversation's searchVersion when its transcript was found missing
 	readAt         map[searchKey]time.Time            // when it was last read
 	retry          map[searchKey]time.Time            // a failed read waits until then
+	awaits         map[searchKey]string               // the machine a retry waits for, when it is not the conversation's own
 	away           map[string]machineWait             // the machines whose last read found them away (machines.go)
 	refusal        map[searchKey]searchRefusal        // no timed retries for deterministic refusals
 	gone           map[searchKey]time.Time            // since when it has been missing from the list
@@ -121,6 +122,9 @@ func (x *searchIndex) init() {
 	if x.missingRev == nil {
 		x.missingRev = map[searchKey]int64{}
 	}
+	if x.awaits == nil {
+		x.awaits = map[searchKey]string{}
+	}
 	if x.away == nil {
 		x.away = map[string]machineWait{}
 	}
@@ -130,8 +134,8 @@ func (x *searchIndex) init() {
 }
 
 // isMachineRefusalKey reports a permanent refusal key tied to machine ownership or removal rather than a logical
-// conversation segment: RetryOwnershipRefusals wakes it when the machine becomes this manager's, and logical
-// conversation changes leave it alone.
+// conversation segment: RetryOwnershipRefusals wakes it when the machine becomes this manager's, and logical changes
+// of other conversations leave it alone.
 func isMachineRefusalKey(key string) bool {
 	return key == devicewire.RefusalOtherManager || key == assistantwire.CodeNoDevice
 }
@@ -141,7 +145,7 @@ func isMachineRefusalKey(key string) bool {
 // The caller holds x.mu.
 func (x *searchIndex) retryOwnershipRefusals(mine map[string]bool) {
 	for k, r := range x.refusal {
-		if isMachineRefusalKey(r.Key) && mine[k.machine] {
+		if isMachineRefusalKey(r.Key) && mine[r.on(k)] {
 			x.clearRefusal(k)
 		}
 	}
@@ -222,7 +226,7 @@ func (c *Component) RetryOwnershipRefusals(owns func(machine string) bool) {
 	refused := map[string]bool{}
 	for k, r := range c.search.refusal {
 		if isMachineRefusalKey(r.Key) {
-			refused[k.machine] = false
+			refused[r.on(k)] = false
 		}
 	}
 	c.search.mu.Unlock()
@@ -334,7 +338,7 @@ func (c *Component) searchLoadLegacy(ctx context.Context, st searchStore, reset 
 	c.search.mu.Lock()
 	defer c.search.mu.Unlock()
 	c.search.cursors, c.search.readRev, c.search.readAt, c.search.retry, c.search.refusal, c.search.gone = nil, nil, nil, nil, nil, nil
-	c.search.away = nil
+	c.search.away, c.search.awaits = nil, nil
 	c.search.init()
 	c.search.prefix, c.search.rebuild, c.search.rebuildGen = map[searchKey]string{}, false, ""
 	c.search.clearVerifyLocked()
@@ -437,7 +441,8 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 			continue
 		}
 		if r, ok := s.search.refusal[k]; ok {
-			if isMachineRefusalKey(r.Key) || (r.Version == ver && r.sameOwner(owners, k)) {
+			// A machine's refusal outlasts the conversation's changes, but not a switch that can have left the machine.
+			if (r.Version == ver || isMachineRefusalKey(r.Key)) && r.sameOwner(owners, k) {
 				continue
 			}
 			s.search.clearRefusal(k)
@@ -551,10 +556,15 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 		var failClass int
 		var failRefusal string
 		var away bool
+		failedOn, spans := "", s.spans(owners, k)
 		if err != nil && !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) {
 			failClass, failRefusal = conversationhistory.ClassifyReadFailure(err)
 			away = failClass == conversationhistory.ReadFailureTransient && isMachineAwayError(err)
-			if away && inventory().removed(d.c.MachineID) {
+			failedOn = s.failedOn(err, k, spans)
+			if failedOn == "" && (away || isMachineRefusalKey(failRefusal)) {
+				failClass, failRefusal, away = conversationhistory.ReadFailureTransient, "", false
+			}
+			if away && inventory().removed(failedOn) {
 				failClass, failRefusal = conversationhistory.ReadFailurePermanent, assistantwire.CodeNoDevice
 			}
 		}
@@ -568,8 +578,8 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 			s.search.cursors[k] = cur
 		}
 		if err == nil {
-			s.search.noteMachineRead(k.machine)
-			delete(s.search.retry, k)
+			s.search.noteMachineRead(k, spans)
+			s.search.clearRetry(k)
 			delete(s.search.missingRev, k)
 			s.search.readAt[k] = doneAt
 			if done {
@@ -595,39 +605,40 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 					// preserves its complete live index.
 					delete(s.search.readRev, k)
 				}
-				delete(s.search.retry, k)
+				s.search.clearRetry(k)
 			case conversationhistory.ReadFailurePermanent:
 				r := searchRefusal{Key: failRefusal, Version: searchVersion(d.c)}
 				if isMachineRefusalKey(failRefusal) {
 					if d.gen != s.search.ownerGen {
 						break
 					}
-				} else {
-					if logicalGen != s.search.logicalGen {
-						break
+					if failedOn != k.machine {
+						r.Machine = failedOn
 					}
-					r.Owner, r.Epoch, r.OwnerKnown = refusalOwner(owners, k)
+				} else if logicalGen != s.search.logicalGen {
+					break
 				}
+				r.Owner, r.Epoch, r.OwnerKnown = refusalOwner(owners, k)
 				// Expected visibility boundaries are silent and have no retry deadline. A machine that is gone is told
 				// once: its conversations stay out of date until it is registered again.
 				if failRefusal == assistantwire.CodeNoDevice {
 					s.host.Logf("assistant: search index: conversation %s is on machine %s, which is not registered any more: not read again until it is",
-						d.c.SessionID, d.c.MachineID)
+						d.c.SessionID, failedOn)
 				}
-				delete(s.search.retry, k)
+				s.search.clearRetry(k)
 				s.search.refusal[k] = r
 				s.search.refusalsDirty = true
 			default:
 				if away {
-					until, wait, first := s.search.machineAway(k.machine, doneAt)
-					s.search.retry[k] = until
+					until, wait, first := s.search.machineAway(failedOn, doneAt)
+					s.search.waitUntil(k, until, failedOn)
 					if first { // one line for all the machine's conversations
-						s.host.Logf("assistant: search index: read a conversation on %s: %v; its conversations wait %s, or until it is back", d.c.MachineID, err, wait)
+						s.host.Logf("assistant: search index: read a conversation on %s: %v; its conversations wait %s, or until it is back", failedOn, err, wait)
 					}
 					break
 				}
 				// timeout, moved history and other transient failures keep the ordinary retry
-				s.search.retry[k] = doneAt.Add(searchRetryAfter)
+				s.search.waitUntil(k, doneAt.Add(searchRetryAfter), "")
 				s.host.Logf("assistant: search index: read a conversation on %s: %v", d.c.MachineID, err)
 			}
 		}
