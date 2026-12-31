@@ -510,6 +510,13 @@ func (n *Service) Execute(ctx context.Context, method string, raw, start json.Ra
 		return e.fail("operation_conflict", method, "", j.Plan.RootPath), nil
 	}
 	j.Error = nil
+	for i := range j.Repositories {
+		if r := &j.Repositories[i]; !r.Removed && r.Path != "" {
+			if err := managedworkspace.RestoreInterruptedRemoval(r.Path); err != nil {
+				n.logf("task workspace: %s: an interrupted removal could not be undone: %v", r.Path, err)
+			}
+		}
+	}
 	switch method {
 	case taskworkspace.ReclaimMethod:
 		reclaimCtx, cancel := context.WithTimeout(ctx, taskworkspace.RPCTimeout-time.Minute)

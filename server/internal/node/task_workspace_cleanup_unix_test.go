@@ -54,7 +54,7 @@ for argument do
   previous=$argument
   last=$argument
 done
-if [ "$removing" = yes ] && [ "$last" = "$PERSONA_WORKSPACE_FAIL_PATH" ] && [ -f "$PERSONA_WORKSPACE_FAIL_MARKER" ]; then exit 1; fi
+if [ "$removing" = yes ] && { [ "$last" = "$PERSONA_WORKSPACE_FAIL_PATH" ] || [ ! -e "$PERSONA_WORKSPACE_FAIL_PATH" ]; } && [ -f "$PERSONA_WORKSPACE_FAIL_MARKER" ]; then exit 1; fi # an unforced removal deletes under a sibling name
 exec "$PERSONA_WORKSPACE_REAL_GIT" "$@"
 `
 			if err = os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0700); err != nil {

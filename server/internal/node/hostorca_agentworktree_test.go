@@ -135,7 +135,7 @@ func TestOrcaAgentRemovalDoesNotFallBackToGitOnPartialCatalog(t *testing.T) {
 	w.o.Handle("worktree.ps", func(map[string]any) any {
 		return map[string]any{"worktrees": []any{}, "truncated": true, "totalCount": 2}
 	})
-	_, err = w.n.worktreeRemove(t.Context(), "", a.Path, false, false)
+	_, err = w.n.worktreeRemove(t.Context(), "", a.Path, false, false, nil)
 	if refusalCode(err) != "worktree_failed" || w.o.Count("worktree.rm") != 0 || branchOf(t, a.Path) != a.Branch {
 		t.Fatalf("failed inventory must preserve checkout: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestOrcaAgentWorktreeRemovedThroughOrca(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(a.Path, "scratch.txt"), []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); refusalCode(err) != "worktree_dirty" || len(removed) != 0 {
+	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false, nil); refusalCode(err) != "worktree_dirty" || len(removed) != 0 {
 		t.Fatalf("with a change: %v (%d removals)", err, len(removed))
 	}
 	if err := os.Remove(filepath.Join(a.Path, "scratch.txt")); err != nil {
@@ -185,14 +185,14 @@ func TestOrcaAgentWorktreeRemovedThroughOrca(t *testing.T) {
 	w.n.mu.Lock()
 	seedLiveAgent(w.n, "live", host.Agent{Agent: "claude", Cwd: a.Path, AgentStatus: proto.StatusWorking})
 	w.n.mu.Unlock()
-	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); refusalCode(err) != "worktree_in_use" || len(removed) != 0 {
+	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false, nil); refusalCode(err) != "worktree_in_use" || len(removed) != 0 {
 		t.Fatalf("in use: %v", err)
 	}
 	w.n.mu.Lock()
 	deleteLiveAgent(w.n, "live")
 	w.n.mu.Unlock()
 
-	r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false)
+	r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false, nil)
 	if err != nil || !r.Removed || r.BranchDeleted || len(removed) != 1 {
 		t.Fatalf("remove: %+v %v (%d removals)", r, err, len(removed))
 	}
@@ -215,7 +215,7 @@ func TestOrcaAgentWorktreeRemovedThroughOrca(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.orcaListed(b.Path)
-	if r, err := w.n.worktreeRemove(ctx, "", b.Path, false, false); err != nil || !r.Removed || len(removed) != 1 {
+	if r, err := w.n.worktreeRemove(ctx, "", b.Path, false, false, nil); err != nil || !r.Removed || len(removed) != 1 {
 		t.Fatalf("older Orca: %+v %v (%d removals)", r, err, len(removed))
 	}
 }
@@ -240,7 +240,7 @@ func TestOrcaFolderProjectAgentWorktreeRemovedByGit(t *testing.T) {
 	if err != nil || !st.Worktree || !st.Ours {
 		t.Fatalf("status: %+v %v", st, err)
 	}
-	r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false)
+	r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false, nil)
 	if err != nil || !r.Removed || r.BranchDeleted {
 		t.Fatalf("remove: %+v %v", r, err)
 	}
@@ -259,7 +259,7 @@ func TestOrcaFolderProjectAgentWorktreeRemovedByGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := w.n.worktreeRemove(ctx, "", b.Path, true, false); err != nil || !r.Removed || !r.BranchDeleted || localws.BranchExists(ctx, w.repo, b.Branch) {
+	if r, err := w.n.worktreeRemove(ctx, "", b.Path, true, false, nil); err != nil || !r.Removed || !r.BranchDeleted || localws.BranchExists(ctx, w.repo, b.Branch) {
 		t.Fatalf("with its branch: %+v %v", r, err)
 	}
 	if inv := w.o.Invalid(); len(inv) != 0 {

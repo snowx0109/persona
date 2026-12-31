@@ -66,3 +66,15 @@ func (n *Service) GuardBackendDeletion(path string) error {
 	}
 	return nil
 }
+
+// PrepareCheckoutRemoval checks that path may go at all, and first puts a
+// checkout back there that an interrupted removal left at its sibling name.
+func (n *Service) PrepareCheckoutRemoval(path string) error {
+	if err := n.GuardBackendDeletion(path); err != nil {
+		return err
+	}
+	if err := managedworkspace.RestoreInterruptedRemoval(path); err != nil {
+		return worktreeRefusal("worktree_failed", err.Error(), refusalData{})
+	}
+	return nil
+}

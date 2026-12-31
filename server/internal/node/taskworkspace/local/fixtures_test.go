@@ -116,7 +116,7 @@ func removeTestTree(t *testing.T, n *Service, dir string, deleteBranch, force bo
 	}
 	st := proto.WorktreeStatus{Path: dir, Branch: repo.branch}
 	ReadStatus(t.Context(), &st, true)
-	return n.RemoveCheckout(t.Context(), st, deleteBranch, force, nil)
+	return n.RemoveCheckout(t.Context(), st, deleteBranch, force, nil, nil)
 }
 
 func mkdir(t *testing.T, path string) string {

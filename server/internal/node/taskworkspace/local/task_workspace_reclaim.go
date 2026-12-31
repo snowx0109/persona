@@ -243,9 +243,10 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 	e.settleReclaimLeases(req)
 	PrepareSeededWorktreeRemoval(r.Path)
 	measure := measureWorkspaceRemoval(r.Path, j.Cleanup)
-	// A late edit can cause Git to refuse. Never erase a cache tree and
-	// retry after losing the clean status observation.
-	if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
+	// A late edit refuses the removal. Never erase a cache tree and retry
+	// after losing the clean status observation.
+	if err := managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, e.n.reclaimRescan(r.CommonDir), e.git); err != nil {
+		e.logKept(r.Path, err)
 		return nil, "cleanup_failed"
 	}
 	r.Removed = true
@@ -253,6 +254,30 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 		e.n.PruneOrphanWorktreeCacheByCommon(ctx, r.CommonDir)
 	}
 	return measure(), ""
+}
+
+// reclaimRescan repeats the reclaim inspection once the checkout has moved to a
+// name nobody was given. No process can enter it by path any more, so one that
+// is not inside now stays out while the files are inspected and deleted.
+func (n *Service) reclaimRescan(common string) managedworkspace.Rescan {
+	return func(ctx context.Context, checkout string) string {
+		if n != nil {
+			if busy, err := n.host.ProcessBusy(ctx, checkout); err != nil {
+				return "worktree_process_unobservable"
+			} else if busy {
+				return "worktree_busy_process"
+			}
+		}
+		return managedworkspace.ReclaimProblem(ctx, checkout, common)
+	}
+}
+
+// logKept records why a removal kept the checkout. The receipt holds only the
+// stable code, and a checkout that could not move back is named only here.
+func (e *Executor) logKept(path string, err error) {
+	if e.n != nil {
+		e.n.logf("task workspace: %s was not removed: %v", path, err)
+	}
 }
 
 func (e *Executor) finishReclaimRoot() (*taskworkspace.Problem, *int64) {

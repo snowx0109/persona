@@ -92,7 +92,7 @@ func init() {
 		ctx = worktreeComposerContext(ctx, raw)
 		var in worktreeRemoveParams
 		_ = json.Unmarshal(raw, &in)
-		return n.worktreeRemove(ctx, in.Kind, in.Path, in.DeleteBranch, in.Force)
+		return n.worktreeRemove(ctx, in.Kind, in.Path, in.DeleteBranch, in.Force, nil)
 	})
 	nodeRequest(methodWorktreeSnapshot, func(n *Node, ctx context.Context, raw json.RawMessage) (any, error) {
 		var in worktreeSnapshotParams

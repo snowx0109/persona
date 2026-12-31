@@ -268,6 +268,9 @@ func (n *Service) ReclaimOwnedWorktree(ctx context.Context, req repository.Recla
 	if repoHint == "" {
 		repoHint = filepath.Base(filepath.Dir(physical))
 	}
+	if err := managedworkspace.RestoreInterruptedRemoval(path); err != nil {
+		n.logf("worktree %s: an interrupted removal could not be undone: %v", path, err)
+	}
 	inspected := n.inspectOwnedWorktree(ctx, path, repoHint, false)
 	if inspected.SkipReason != "" {
 		res.SkipReason = inspected.SkipReason
@@ -286,9 +289,14 @@ func (n *Service) ReclaimOwnedWorktree(ctx context.Context, req repository.Recla
 		res.SkipReason = storageReclaimReason(code)
 		return res, nil
 	}
+	common, err := AbsGit(ctx, inspected.Path, "--git-common-dir")
+	if err != nil {
+		res.SkipReason = "inspection_failed"
+		return res, nil
+	}
 	parentDir := filepath.Dir(inspected.Path)
 	before, measured := workspaceFreeBytes(parentDir)
-	removed, err := n.host.RemoveWorktree(ctx, inspected.Path)
+	removed, err := n.host.RemoveWorktree(ctx, inspected.Path, n.reclaimRescan(common))
 	if err != nil || !removed.Removed {
 		res.SkipReason = "cleanup_failed"
 		return res, nil

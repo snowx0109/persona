@@ -53,6 +53,9 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 	if !strings.HasPrefix(branch, taskBranchPrefix) || len(branch) == len(taskBranchPrefix) {
 		return res, worktreeRefusal(reclaimBranch, "only a task's own branch (task/…) is reclaimed", refusalData{Branch: &branch})
 	}
+	if err := managedworkspace.RestoreInterruptedRemoval(p); err != nil {
+		return res, worktreeRefusal(reclaimFailed, err.Error(), refusalData{})
+	}
 	st, err := n.host.LocalStatus(ctx, p)
 	if err != nil {
 		return res, worktreeRefusal(reclaimFailed, err.Error(), refusalData{})
@@ -98,7 +101,7 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 		}
 		return res, worktreeRefusal(reclaimBusyProcess, "a process still works in this worktree, or the node could not tell", data)
 	}
-	removed, err := n.host.RemoveWorktree(ctx, st.Path)
+	removed, err := n.host.RemoveWorktree(ctx, st.Path, n.reclaimRescan(common))
 	if err != nil {
 		return res, err
 	}

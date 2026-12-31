@@ -144,14 +144,21 @@ func (e *Executor) discardUnusedWorktree(ctx context.Context, r *taskworkspace.I
 	if head, err := managedworkspace.ReadGit(ctx, r.Path, "rev-parse", "--verify", "HEAD^{commit}"); err != nil || head != r.ResolvedCommit {
 		return false
 	}
-	if status, err := managedworkspace.ReadGit(ctx, r.Path, "status", "--porcelain", "--untracked-files=all"); err != nil || status != "" {
+	rescan, code := managedworkspace.UnchangedSince(ctx, r.Path)
+	if code != "" {
 		return false
 	}
 	ref := "refs/heads/" + r.TaskBranch
 	if tip, err := managedworkspace.RefTip(ctx, r.CommonDir, ref); err != nil || tip != "" && tip != r.ResolvedCommit {
 		return false
 	}
-	if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, true, e.git) {
+	// Git's force only covers what a new checkout can hold on its own, such as
+	// submodules a hook set up. The user confirmed nothing, so a file written
+	// since the check above keeps the checkout.
+	if err := managedworkspace.RemoveAside(ctx, r.Path, rescan, func(ctx context.Context, checkout string) error {
+		return managedworkspace.ForceRemoveCheckout(ctx, r.CommonDir, checkout, e.git)
+	}); err != nil {
+		e.logKept(r.Path, err)
 		return false
 	}
 	delete(e.journal.Identities, r.Path)
@@ -317,6 +324,7 @@ func (e *Executor) cleanup(ctx context.Context, req taskworkspace.Request) taskw
 	// Inspect all selected instances before removing any. Additional worktrees
 	// remain registered and are never recursively removed with their object store.
 	branchTips := make(map[string]string)
+	rescans := make(map[string]managedworkspace.Rescan)
 	for i := range j.Repositories {
 		r := &j.Repositories[i]
 		if !r.Removed && r.State != "ready" {
@@ -328,6 +336,13 @@ func (e *Executor) cleanup(ctx context.Context, req taskworkspace.Request) taskw
 			}
 			if r.Dirty && !req.Force {
 				return e.fail("worktree_dirty", "cleanup", r.RepoID, r.Path)
+			}
+			if !req.Force {
+				rescan, code := managedworkspace.UnchangedSince(ctx, r.Path)
+				if code != "" {
+					return e.fail(code, "cleanup", r.RepoID, r.Path)
+				}
+				rescans[r.Path] = rescan
 			}
 		}
 		if req.DeleteBranch && canDeleteTaskBranch(r) {
@@ -369,7 +384,14 @@ func (e *Executor) cleanup(ctx context.Context, req taskworkspace.Request) taskw
 						return code
 					}
 				}
-				if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, req.Force, e.git) {
+				var err error
+				if req.Force {
+					err = managedworkspace.ForceRemoveCheckout(ctx, r.CommonDir, r.Path, e.git)
+				} else {
+					err = managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, rescans[r.Path], e.git)
+				}
+				if err != nil {
+					e.logKept(r.Path, err)
 					return "cleanup_failed"
 				}
 				r.Removed = true

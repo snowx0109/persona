@@ -83,7 +83,7 @@ func TestLocalTaskWorkspaceFromUnpushedCommit(t *testing.T) {
 	if err := n.localWorkspace().GuardBackendDeletion(repo); err != nil {
 		t.Fatal("source checkout was treated as owned by the task", err)
 	}
-	if _, err := n.worktreeRemove(t.Context(), "", root, true, true); err == nil || !strings.Contains(err.Error(), "task_workspace_resource_conflict") {
+	if _, err := n.worktreeRemove(t.Context(), "", root, true, true, nil); err == nil || !strings.Contains(err.Error(), "task_workspace_resource_conflict") {
 		t.Fatal("ordinary worktree deletion bypassed the ownership receipt", err)
 	}
 	// The new checkout remains owned when the previous checkout is removed and the node restarts.

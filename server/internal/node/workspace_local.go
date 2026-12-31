@@ -143,8 +143,8 @@ func (h localWorkspaceHost) LocalStatus(ctx context.Context, path string) (proto
 	return h.n.worktreeStatusOn(ctx, "", path, nil, false)
 }
 
-func (h localWorkspaceHost) RemoveWorktree(ctx context.Context, path string) (proto.WorktreeRemoved, error) {
-	return h.n.worktreeRemove(ctx, "", path, false, false)
+func (h localWorkspaceHost) RemoveWorktree(ctx context.Context, path string, rescan localws.Rescan) (proto.WorktreeRemoved, error) {
+	return h.n.worktreeRemove(ctx, "", path, false, false, rescan)
 }
 
 func (h localWorkspaceHost) WorktreeOpened(ctx context.Context, engine host.Host, c *host.Created) {

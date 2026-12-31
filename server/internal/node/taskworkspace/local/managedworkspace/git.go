@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
+const inspectionTimeout = 15 * time.Second
+
 // GitOutput bounds command output retained in memory.
 type GitOutput struct {
 	buf      bytes.Buffer
@@ -36,7 +38,7 @@ func (b *GitOutput) Overflowed() bool { return b.overflow }
 // ReadGit runs a bounded inspection without optional locks or network access.
 func ReadGit(ctx context.Context, dir string, args ...string) (string, error) {
 	var out GitOutput
-	err := runInspection(ctx, dir, &out, args...)
+	err := runInspection(ctx, inspectionTimeout, dir, &out, args...)
 	if out.overflow {
 		return "", errOutputLimit
 	}
@@ -45,8 +47,8 @@ func ReadGit(ctx context.Context, dir string, args ...string) (string, error) {
 
 var errOutputLimit = errors.New("output limit")
 
-func runInspection(ctx context.Context, dir string, out io.Writer, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+func runInspection(ctx context.Context, timeout time.Duration, dir string, out io.Writer, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}, args...)...)
 	cmd.Env = append(taskworkspace.GitEnv(os.Environ()), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE="+os.DevNull)
@@ -101,8 +103,12 @@ func inspectionFailure(err error) (string, string) {
 }
 
 func inspectRecords(ctx context.Context, dir string, check func(string) string, args ...string) (string, string) {
+	return inspectRecordsWithin(ctx, inspectionTimeout, dir, check, args...)
+}
+
+func inspectRecordsWithin(ctx context.Context, timeout time.Duration, dir string, check func(string) string, args ...string) (string, string) {
 	out := gitRecords{check: check}
-	if err := runInspection(ctx, dir, &out, args...); err != nil {
+	if err := runInspection(ctx, timeout, dir, &out, args...); err != nil {
 		return inspectionFailure(err)
 	}
 	if out.overflow {

@@ -65,12 +65,12 @@ func (n *Node) worktreeStatusOn(ctx context.Context, kind, cwd string, rt *runti
 	return n.localWorkspace().AgentWorktreeStatus(ctx, cwd, place, runtime)
 }
 
-// absGit is a rev-parse path option's answer as an absolute, clean path (git before 2.31 has no --path-format).
-func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBranch, force bool) (proto.WorktreeRemoved, error) {
+// worktreeRemove repeats rescan (nil: none of the caller's own) before the deletion, unless the engine itself deletes.
+func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBranch, force bool, rescan localws.Rescan) (proto.WorktreeRemoved, error) {
 	var res proto.WorktreeRemoved
 	p := proto.ExpandHome(strings.TrimSpace(path), n.home)
 	if filepath.IsAbs(p) {
-		if err := n.localWorkspace().GuardBackendDeletion(p); err != nil {
+		if err := n.localWorkspace().PrepareCheckoutRemoval(p); err != nil {
 			return res, err
 		}
 	}
@@ -126,7 +126,7 @@ func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBran
 			}
 		}
 	}
-	return n.localWorkspace().RemoveCheckout(ctx, st, deleteBranch, force, forget)
+	return n.localWorkspace().RemoveCheckout(ctx, st, deleteBranch, force, rescan, forget)
 }
 
 // agentRunsIn: a live agent's folder is dir or inside it.

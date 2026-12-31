@@ -105,7 +105,7 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 	if !folder && o.ProjectRootAt(ctx, &w) != "" {
 		// A project's own folder (a folder project's worktree Persona made with Git, #13363): Orca's worktree.rm
 		// refuses it, so it goes the way worktree.remove takes it (git, then Orca forgets the project).
-		result, rerr := n.worktreeRemove(ctx, kind, w.Path, in.DeleteBranch, in.Force)
+		result, rerr := n.worktreeRemove(ctx, kind, w.Path, in.DeleteBranch, in.Force, nil)
 		if rerr != nil {
 			return nil, rerr
 		}

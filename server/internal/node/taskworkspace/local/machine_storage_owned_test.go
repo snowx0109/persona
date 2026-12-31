@@ -12,11 +12,13 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 type ownedWorktreeTestHost struct {
+	svc     *Service
 	home    string
 	busy    bool
 	agentIn string
@@ -82,16 +84,16 @@ func (h *ownedWorktreeTestHost) LocalStatus(ctx context.Context, path string) (p
 	ReadStatus(ctx, &st, false)
 	return st, nil
 }
-func (h *ownedWorktreeTestHost) RemoveWorktree(ctx context.Context, path string) (proto.WorktreeRemoved, error) {
+func (h *ownedWorktreeTestHost) RemoveWorktree(ctx context.Context, path string, rescan managedworkspace.Rescan) (proto.WorktreeRemoved, error) {
 	st, err := h.LocalStatus(ctx, path)
 	if err != nil {
 		return proto.WorktreeRemoved{}, err
 	}
-	if _, err := Git(ctx, st.Root, "worktree", "remove", "--", st.Path); err != nil {
-		return proto.WorktreeRemoved{}, err
+	removed, err := h.svc.RemoveCheckout(ctx, st, false, false, rescan, nil)
+	if err == nil {
+		h.removed = append(h.removed, st.Path)
 	}
-	h.removed = append(h.removed, st.Path)
-	return proto.WorktreeRemoved{Removed: true}, nil
+	return removed, err
 }
 func (h *ownedWorktreeTestHost) WorktreeOpened(context.Context, host.Host, *host.Created) {}
 func (h *ownedWorktreeTestHost) Unsupported(host.Host) error                              { return nil }
@@ -164,6 +166,7 @@ func TestOwnedWorktreeInventoryAndSafeReclaim(t *testing.T) {
 	th := &ownedWorktreeTestHost{home: home}
 	var state State
 	svc := New(&state, home, dataDir, nil, false, th)
+	th.svc = svc
 
 	report, err := svc.MachineGitStorage(ctx, struct{}{})
 	if err != nil {

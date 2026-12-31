@@ -662,7 +662,7 @@ for arg do
 	if [ "$arg" = rev-parse ] || [ "$arg" = show-ref ]; then lookup=yes; fi
 	previous=$arg
 done
-if [ "$remove" = yes ] && [ "$previous" = "$WORKSPACE_TEST_PATH" ]; then
+if [ "$remove" = yes ] && [ ! -e "$WORKSPACE_TEST_PATH" ] && [ ! -f "$WORKSPACE_TEST_MARK" ]; then # an unforced removal deletes under a sibling name
 	"$WORKSPACE_TEST_GIT" "$@"
 	touch "$WORKSPACE_TEST_MARK"
 	case "$WORKSPACE_TEST_MODE" in

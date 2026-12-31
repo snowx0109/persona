@@ -32,6 +32,9 @@ type State struct {
 	scratchMu                 sync.Mutex
 }
 
+// Rescan is what an unforced removal repeats before the deletion.
+type Rescan = managedworkspace.Rescan
+
 // Host supplies node policy, live observations and terminal operations.
 type Host interface {
 	RealPath(string) (string, error)
@@ -54,7 +57,7 @@ type Host interface {
 	StartSession(context.Context, json.RawMessage) (*proto.Session, any, error)
 	GitCall(context.Context, string, json.RawMessage) (any, error)
 	LocalStatus(context.Context, string) (proto.WorktreeStatus, error)
-	RemoveWorktree(context.Context, string) (proto.WorktreeRemoved, error)
+	RemoveWorktree(context.Context, string, Rescan) (proto.WorktreeRemoved, error)
 	WorktreeOpened(context.Context, host.Host, *host.Created)
 	Unsupported(host.Host) error
 	PaneID(string) string

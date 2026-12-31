@@ -6,17 +6,33 @@ import (
 	"os"
 )
 
-// RemoveCheckout removes a registered worktree and verifies the checkout is gone.
-func RemoveCheckout(ctx context.Context, common, path string, force bool, git func(context.Context, string, ...string) (string, error)) bool {
-	args := []string{"worktree", "remove"}
-	if force {
-		args = append(args, "--force")
+// ForceRemoveCheckout removes a registered worktree with everything in it and
+// verifies the checkout is gone.
+func ForceRemoveCheckout(ctx context.Context, common, path string, git func(context.Context, string, ...string) (string, error)) error {
+	if _, err := git(ctx, common, "worktree", "remove", "--force", "--", path); err != nil {
+		return err
 	}
-	if _, err := git(ctx, common, append(args, "--", path)...); err != nil {
-		return false
+	return checkoutGone(path)
+}
+
+// RemoveCheckout removes a registered worktree that rescan still allows to go
+// (RemoveAside) and verifies the checkout is gone. Git repeats its own check for
+// changes, locks and submodules before deleting.
+func RemoveCheckout(ctx context.Context, common, path string, rescan Rescan, git func(context.Context, string, ...string) (string, error)) error {
+	if err := RemoveAside(ctx, path, rescan, func(ctx context.Context, checkout string) error {
+		_, err := git(ctx, common, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--", checkout)
+		return err
+	}); err != nil {
+		return err
 	}
-	_, err := os.Lstat(path)
-	return errors.Is(err, os.ErrNotExist)
+	return checkoutGone(path)
+}
+
+func checkoutGone(path string) error {
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("something is at the path of the removed checkout")
+	}
+	return nil
 }
 
 // DeleteTaskBranch removes the task branch after its worktree is gone. A

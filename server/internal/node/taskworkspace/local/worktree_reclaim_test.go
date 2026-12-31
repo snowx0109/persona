@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -59,12 +60,12 @@ func (h *worktreeReclaimTestHost) LocalStatus(ctx context.Context, dir string) (
 	return st, nil
 }
 
-func (h *worktreeReclaimTestHost) RemoveWorktree(ctx context.Context, path string) (proto.WorktreeRemoved, error) {
+func (h *worktreeReclaimTestHost) RemoveWorktree(ctx context.Context, path string, rescan managedworkspace.Rescan) (proto.WorktreeRemoved, error) {
 	st, err := h.LocalStatus(ctx, path)
 	if err != nil {
 		return proto.WorktreeRemoved{}, err
 	}
-	return h.svc.RemoveCheckout(ctx, st, false, false, nil)
+	return h.svc.RemoveCheckout(ctx, st, false, false, rescan, nil)
 }
 
 type worktreeReclaimFixture struct {

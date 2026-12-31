@@ -411,7 +411,7 @@ func TestOrcaIsolatedFolderProjectWorktree(t *testing.T) {
 	n := &Node{home: o.Home, panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil),
 		panePIDs: map[string]panePID{}, state: newState()}
 	n.hosts = host.NewRegistry(o.h)
-	res, err := n.worktreeRemove(ctx, "orca", created.Path, false, false)
+	res, err := n.worktreeRemove(ctx, "orca", created.Path, false, false, nil)
 	if err != nil || !res.Removed || res.BranchDeleted {
 		t.Fatalf("remove = %+v, err %v", res, err)
 	}

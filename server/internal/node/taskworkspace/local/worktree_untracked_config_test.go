@@ -26,13 +26,13 @@ func TestUnforcedRemovalKeepsUntrackedFilesTheConfigHides(t *testing.T) {
 	if st.Dirty != 1 {
 		t.Errorf("dirty = %d, want 1: the caller refuses an unforced removal by this count", st.Dirty)
 	}
-	if _, err := n.RemoveCheckout(t.Context(), st, false, false, nil); err == nil {
+	if _, err := n.RemoveCheckout(t.Context(), st, false, false, nil, nil); err == nil {
 		t.Error("an unforced removal went through")
 	}
 	if _, err := os.Stat(work); err != nil {
 		t.Fatalf("the new file is gone: %v", err)
 	}
-	if res, err := n.RemoveCheckout(t.Context(), st, false, true, nil); err != nil || !res.Removed {
+	if res, err := n.RemoveCheckout(t.Context(), st, false, true, nil, nil); err != nil || !res.Removed {
 		t.Fatalf("forced removal: %+v, %v", res, err)
 	}
 }

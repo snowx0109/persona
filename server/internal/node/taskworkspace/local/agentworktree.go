@@ -9,8 +9,10 @@ package local
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -160,8 +162,17 @@ func AbsGit(ctx context.Context, dir, option string) (string, error) {
 	return realPath(filepath.Clean(p)), nil
 }
 
-func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, deleteBranch, force bool, forget func()) (proto.WorktreeRemoved, error) {
+// RemoveCheckout removes the worktree st describes. An unforced removal repeats rescan after moving the checkout out of
+// reach (managedworkspace.RemoveAside). Without a rescan it is the user's own removal, which takes ignored files along:
+// only what changes from here on keeps the worktree.
+func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, deleteBranch, force bool, rescan managedworkspace.Rescan, forget func()) (proto.WorktreeRemoved, error) {
 	var res proto.WorktreeRemoved
+	if !force && rescan == nil {
+		var code string
+		if rescan, code = managedworkspace.UnchangedSince(ctx, st.Path); code != "" {
+			return res, worktreeRefusal("worktree_failed", "the worktree has changes or could not be inspected ("+code+")", refusalData{})
+		}
+	}
 	n.HarvestWorktreeTargetCache(ctx, st.Path)
 	commonDir, _, _ := ResolveWorktreeGitInfo(ctx, st.Path)
 	seeded := PrepareSeededWorktreeRemoval(st.Path)
@@ -170,17 +181,46 @@ func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, d
 	if force {
 		args = append(args, "--force")
 	}
-	runRemove := func() error {
-		_, err := GitTimed(ctx, st.Root, time.Minute, append(args, "--", st.Path)...)
-		return err
-	}
-	if err := runRemove(); err != nil {
+	remove := func(ctx context.Context, checkout string) error {
+		run := func() error {
+			_, err := GitTimed(ctx, st.Root, time.Minute, append(slices.Clone(args), "--", checkout)...)
+			if err != nil && checkout != st.Path {
+				// The user knows the worktree by its own path, where it is again by the time they read this.
+				return errors.New(strings.ReplaceAll(err.Error(), checkout, st.Path))
+			}
+			return err
+		}
+		err := run()
+		if err == nil {
+			return nil
+		}
+		// The caches go only while the checkout is still one that may go: a late file can be in them too.
+		if !force && rescan(ctx, checkout) != "" {
+			return err
+		}
+		for i, dir := range seeded {
+			if rel, relErr := filepath.Rel(st.Path, dir); relErr == nil {
+				seeded[i] = filepath.Join(checkout, rel)
+			}
+		}
 		if !RemoveSeededPaths(seeded) {
-			return res, worktreeRefusal("worktree_failed", GitFailure(err), refusalData{})
+			return err
 		}
-		if retryErr := runRemove(); retryErr != nil {
-			return res, worktreeRefusal("worktree_failed", GitFailure(retryErr), refusalData{})
+		return run()
+	}
+	var err error
+	if force {
+		err = remove(ctx, st.Path)
+	} else {
+		err = managedworkspace.RemoveAside(ctx, st.Path, rescan, remove)
+	}
+	if err != nil {
+		message := GitFailure(err)
+		var stranded *managedworkspace.StrandedCheckoutError
+		if errors.As(err, &stranded) {
+			message = stranded.Error()
 		}
+		return res, worktreeRefusal("worktree_failed", message, refusalData{})
 	}
 	res.Removed = true
 	n.PruneOrphanWorktreeCacheByCommon(ctx, commonDir)
