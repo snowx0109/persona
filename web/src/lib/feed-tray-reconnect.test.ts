@@ -1,8 +1,10 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import { credentialOwner } from "./api";
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearConversationDeletions, rememberConversationDeleted } from "./conversation-deleted";
+import { credentialOwner, setPairedToken, setToken } from "./api";
 import { computeConversationSubtaskStatuses } from "./conversation-subtask-status";
 import type { ConversationTray } from "./conversation-tray-wire";
-import { getFeedState } from "./feed";
+import { getFeedState, loadFeed } from "./feed";
 import type { Todo } from "./todos";
 
 const handlers = vi.hoisted(() => new Map<string, (event: Record<string, unknown>) => void>());
@@ -71,4 +73,118 @@ it("keeps an opened conversation's tray until its feed is read again", async () 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe("a reconnect that lost events while an opened conversation's read is out", () => {
+  /** Answers each feed read by hand, in the order they were asked. */
+  const feedReads = () => {
+    const reads: { url: string; answer: (rev: number) => void; fail: () => void }[] = [];
+    vi.stubGlobal("fetch", (url: string) => new Promise<Response>((resolve, reject) => {
+      reads.push({
+        url: String(url),
+        answer: (rev) => resolve(Response.json({ items: [], tray: tray(rev) })),
+        fail: () => reject(new TypeError("Failed to fetch")),
+      });
+    }));
+    return reads;
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const rev = () => getFeedState().trays[OPENED]?.rev;
+
+  beforeEach(() => {
+    Object.assign(getFeedState(), { feeds: { [OPENED]: [] }, trays: {} });
+    push(OPENED, tray(1, "t-ended"));
+  });
+  afterEach(() => {
+    clearConversationDeletions();
+    vi.unstubAllGlobals();
+  });
+
+  it("reads once more when the read under way fails", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    handlers.get("hello")!({});
+    reads[0].fail();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1].answer(2);
+    await first;
+    expect(rev()).toBe(2);
+    expect(phase(OPENED)).toBeUndefined();
+    await settle();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("stops when that read fails too, and the next reconnect reads again", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    handlers.get("hello")!({});
+    handlers.get("hello")!({});
+    reads[0].fail();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1].fail();
+    await first;
+    await settle();
+    expect(reads).toHaveLength(2);
+    expect(rev()).toBe(1);
+    handlers.get("hello")!({});
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    reads[2].answer(3);
+    await vi.waitFor(() => expect(rev()).toBe(3));
+  });
+
+  it("keeps the reconnect's read when another ask follows it", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    handlers.get("hello")!({});
+    void loadFeed(OPENED);
+    reads[0].fail();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1].answer(2);
+    await first;
+    expect(rev()).toBe(2);
+  });
+
+  it("does not read again after a failure nobody reconnected during", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    void loadFeed(OPENED);
+    handlers.get("hello")!({ resumed: true });
+    reads[0].fail();
+    await first;
+    await settle();
+    expect(reads).toHaveLength(1);
+  });
+
+  it("drops the read when the conversation is deleted meanwhile", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    handlers.get("hello")!({});
+    rememberConversationDeleted("claude", OPENED);
+    reads[0].fail();
+    await first;
+    await settle();
+    expect(reads).toHaveLength(1);
+  });
+
+  it("drops the read when the account changes meanwhile", async () => {
+    const reads = feedReads();
+    const first = loadFeed(OPENED);
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    handlers.get("hello")!({});
+    setPairedToken("another-account");
+    try {
+      reads[0].fail();
+      await first;
+      await settle();
+      expect(reads).toHaveLength(1);
+      expect(getFeedState().feeds[OPENED]).toBeUndefined();
+    } finally {
+      setToken("");
+    }
+  });
 });

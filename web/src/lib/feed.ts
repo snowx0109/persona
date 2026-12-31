@@ -2215,8 +2215,9 @@ function received(items: FeedItem[], plans?: Record<string, TaskPlan>, beforeCle
 }
 
 const loading = new Map<string, Promise<void>>();
-/** Conversations asked for again while their read was out: that read's answer may predate what was asked for. */
-const again = new Set<string>();
+/** Conversations asked for again while their read was out: that read's answer may predate what was asked for. True when a
+ *  reconnect that lost events asked: nothing else brings those events, so that ask outlives the failure of the read out. */
+const again = new Map<string, boolean>();
 const todayAsked = new Map<string, string>();
 
 /** The most items the hub answers at once (docs/protocol/protocol.md: oldest first, at most 500): a full page has more after it. */
@@ -2287,8 +2288,8 @@ function earliestFeedSince(...values: (string | undefined)[]): string | undefine
  *  `beforeAt` lowers the read's start for cards the caller already holds but that predate the watermark and still lack a
  *  verdict; it does not replace the watermark, and draining the wider window advances it as usual.
  *  `manager` routes the read explicitly to the card's owning manager (e.g. multi-manager 409 conflict recovery). */
-export async function loadFeed(conversation: string, { main = false, beforeAt, manager, waitForInFlight = false }: {
-  main?: boolean; beforeAt?: string; manager?: string; waitForInFlight?: boolean;
+export async function loadFeed(conversation: string, { main = false, beforeAt, manager, waitForInFlight = false, lostEvents = false }: {
+  main?: boolean; beforeAt?: string; manager?: string; waitForInFlight?: boolean; lostEvents?: boolean;
 } = {}) {
   const access = feedAccess(conversation);
   if (!access.current()) return;
@@ -2306,7 +2307,7 @@ export async function loadFeed(conversation: string, { main = false, beforeAt, m
         const queued = earlierFeedSince.get(conversation);
         if (!queued || Date.parse(beforeAt) < Date.parse(queued)) earlierFeedSince.set(conversation, beforeAt);
       }
-      again.add(conversation);
+      again.set(conversation, lostEvents || again.get(conversation) === true);
     }
     if (waitForInFlight) return inFlight;
     return;
@@ -2338,8 +2339,9 @@ export async function loadFeed(conversation: string, { main = false, beforeAt, m
         try {
           await readFeedPages(conversation, access, { main, beforeAt: early, manager: targetManager });
         } catch {
-          // A clear can invalidate an in-flight cursor. Only a newer boundary needs the queued refresh.
-          if (floor === feedClearFloor(conversation)) break;
+          // A clear can invalidate an in-flight cursor. Only a newer boundary needs the queued refresh, or a reconnect
+          // that lost events: each such reconnect gets one read, so a hub that keeps failing is not asked in a loop.
+          if (floor === feedClearFloor(conversation) && !again.get(conversation)) break;
         }
       } while (access.current() && (again.has(conversation) || (queuedFeedManagers.get(conversation)?.size ?? 0) > 0));
     } finally {
@@ -2625,7 +2627,7 @@ async function refreshReconnectFeeds() {
   try {
     for (const [conversation, scope] of reconnectFeeds) {
       reconnectFeeds.delete(conversation);
-      if (epoch === feedEpoch && scope === conversationDeletionScope()) await loadFeed(conversation);
+      if (epoch === feedEpoch && scope === conversationDeletionScope()) await loadFeed(conversation, { lostEvents: true });
     }
   } finally {
     reconnectReaders--;
