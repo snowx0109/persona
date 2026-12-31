@@ -101,6 +101,7 @@ func (c *Component) ClearIndexRetries() {
 	c.search.mu.Lock()
 	defer c.search.mu.Unlock()
 	clear(c.search.retry)
+	clear(c.search.away)
 }
 
 // IndexLockHeld says whether the index's lock is held right now, which a test asks from inside a call the index makes.

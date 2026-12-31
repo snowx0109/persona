@@ -14,13 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The chat search index (#6282, docs/design/proposals/assistant-search.md "Keeping it current"): every assistant
 // conversation's messages (Conversations), read after each one's cursor into db.SearchItemRow. A sweep reads the
 // ones whose rev moved (a working one at most every searchWorkingEvery, new ones newest first); a rewritten transcript
-// is read from the start, a failed read waits searchRetryAfter, one gone for searchGoneAfter leaves, a reset rereads.
+// is read from the start, a failed read waits searchRetryAfter (a computer that is away, longer each time: machines.go),
+// one gone for searchGoneAfter leaves, a reset rereads.
 
 // searchStore is what the index keeps in the database; a store without it has no index (search answers titles only).
 type searchStore interface {
@@ -39,7 +39,8 @@ const (
 	searchMinGap       = time.Second      // between two sweeps, however often woken
 	searchWorkingEvery = 5 * time.Second  // a working conversation is read at most this often
 	searchRecheckBatch = 12               // restart rechecks per sweep before yielding for live updates
-	searchRetryAfter   = time.Minute      // a conversation whose read failed (its computer offline) waits this long
+	searchRetryAfter   = time.Minute      // a conversation whose read failed waits this long
+	searchOfflineMax   = 30 * time.Minute // the longest wait for a computer that stays away; it starts at searchRetryAfter
 	searchGoneAfter    = 24 * time.Hour   // a conversation absent from the list this long leaves the index
 	searchPagesPerRun  = 400              // pages of about 500 items one read takes at most before the next sweep
 	searchPageLimit    = 500              // >= 200 so devices/read_priority marks incremental after_seq reads as backfill
@@ -82,6 +83,7 @@ type searchIndex struct {
 	missingRev     map[searchKey]int64                // each conversation's searchVersion when its transcript was found missing
 	readAt         map[searchKey]time.Time            // when it was last read
 	retry          map[searchKey]time.Time            // a failed read waits until then
+	away           map[string]machineWait             // the machines whose last read found them away (machines.go)
 	refusal        map[searchKey]searchRefusal        // no timed retries for deterministic refusals
 	gone           map[searchKey]time.Time            // since when it has been missing from the list
 	book           conversationhistory.Book[struct{}] // the manager's own past the live list's week (#25046)
@@ -99,6 +101,7 @@ type searchIndex struct {
 	logicalGen    uint64
 	refusalsDirty bool
 	owners        func() conversationhistory.LogicalLookup
+	aliases       func(machine string) []string // every id a machine goes by now; nil: its own alone
 	// For tests: the page reader, store, clock, throttle wait, and restart-recheck batch cap.
 	fetch        func(ctx context.Context, machine, session string, afterSeq int) (searchPage, error)
 	store        searchStore
@@ -117,6 +120,9 @@ func (x *searchIndex) init() {
 	}
 	if x.missingRev == nil {
 		x.missingRev = map[searchKey]int64{}
+	}
+	if x.away == nil {
+		x.away = map[string]machineWait{}
 	}
 	if x.wake == nil {
 		x.wake = make(chan struct{}, 1)
@@ -187,12 +193,10 @@ func (c *Component) ForgetMachine(machine string) {
 // pruneRemovedWakeMachines drops wake-diff snapshots for machines absent from a complete hub device
 // inventory (devices and others), retaining snapshots for ordinary offline machines and whenever the
 // inventory is incomplete or unavailable.
-func (s *Component) pruneRemovedWakeMachines(ctx context.Context) {
-	if !s.search.wakeDiff.HasMachines() {
-		return
-	}
-	if removed := s.removedMachineLookup(ctx); removed != nil {
-		s.search.wakeDiff.RetainMachines(func(machine string) bool { return !removed(machine) })
+func (s *Component) pruneRemovedWakeMachines(inventory func() *machineInventory) {
+	if s.search.wakeDiff.HasMachines() {
+		inv := inventory()
+		s.search.wakeDiff.RetainMachines(func(machine string) bool { return inv == nil || !inv.complete || inv.known[machine] })
 	}
 }
 
@@ -330,6 +334,7 @@ func (c *Component) searchLoadLegacy(ctx context.Context, st searchStore, reset 
 	c.search.mu.Lock()
 	defer c.search.mu.Unlock()
 	c.search.cursors, c.search.readRev, c.search.readAt, c.search.retry, c.search.refusal, c.search.gone = nil, nil, nil, nil, nil, nil
+	c.search.away = nil
 	c.search.init()
 	c.search.prefix, c.search.rebuild, c.search.rebuildGen = map[searchKey]string{}, false, ""
 	c.search.clearVerifyLocked()
@@ -392,7 +397,9 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 		return searchRetryAfter, false
 	}
 	defer s.saveRefusals(ctx)
-	s.pruneRemovedWakeMachines(ctx)
+	inventory := sync.OnceValue(func() *machineInventory { return s.readInventory(ctx) })
+	s.pruneRemovedWakeMachines(inventory)
+	s.noteMachinesBack(inventory)
 	staging := s.staging()
 	list, _ := s.Conversations(ctx)
 	var owners conversationhistory.LogicalLookup
@@ -504,15 +511,6 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 		return todo[i].c.UpdatedAt.After(todo[j].c.UpdatedAt)
 	})
 	yielded, budgetStopped, hadError := false, false, false
-	var removedChecked bool
-	var removedLookup func(string) bool
-	machineRemoved := func(machine string) bool {
-		if !removedChecked {
-			removedChecked = true
-			removedLookup = s.removedMachineLookup(ctx)
-		}
-		return removedLookup != nil && removedLookup(machine)
-	}
 	recheckLimit := s.searchRecheckLimit()
 	recheckDone := 0
 	for _, d := range todo {
@@ -552,9 +550,11 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 		}
 		var failClass int
 		var failRefusal string
+		var away bool
 		if err != nil && !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) {
 			failClass, failRefusal = conversationhistory.ClassifyReadFailure(err)
-			if failClass == conversationhistory.ReadFailureTransient && isNoDeviceError(err) && machineRemoved(d.c.MachineID) {
+			away = failClass == conversationhistory.ReadFailureTransient && isMachineAwayError(err)
+			if away && inventory().removed(d.c.MachineID) {
 				failClass, failRefusal = conversationhistory.ReadFailurePermanent, assistantwire.CodeNoDevice
 			}
 		}
@@ -568,6 +568,7 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 			s.search.cursors[k] = cur
 		}
 		if err == nil {
+			s.search.noteMachineRead(k.machine)
 			delete(s.search.retry, k)
 			delete(s.search.missingRev, k)
 			s.search.readAt[k] = doneAt
@@ -607,11 +608,25 @@ func (s *Component) searchSweepWait(ctx context.Context) (delay time.Duration, s
 					}
 					r.Owner, r.Epoch, r.OwnerKnown = refusalOwner(owners, k)
 				}
-				// Expected visibility boundaries are silent and have no retry deadline.
+				// Expected visibility boundaries are silent and have no retry deadline. A machine that is gone is told
+				// once: its conversations stay out of date until it is registered again.
+				if failRefusal == assistantwire.CodeNoDevice {
+					s.host.Logf("assistant: search index: conversation %s is on machine %s, which is not registered any more: not read again until it is",
+						d.c.SessionID, d.c.MachineID)
+				}
 				delete(s.search.retry, k)
 				s.search.refusal[k] = r
 				s.search.refusalsDirty = true
-			default: // offline, timeout, moved history and other transient failures keep the ordinary retry
+			default:
+				if away {
+					until, wait, first := s.search.machineAway(k.machine, doneAt)
+					s.search.retry[k] = until
+					if first { // one line for all the machine's conversations
+						s.host.Logf("assistant: search index: read a conversation on %s: %v; its conversations wait %s, or until it is back", d.c.MachineID, err, wait)
+					}
+					break
+				}
+				// timeout, moved history and other transient failures keep the ordinary retry
 				s.search.retry[k] = doneAt.Add(searchRetryAfter)
 				s.host.Logf("assistant: search index: read a conversation on %s: %v", d.c.MachineID, err)
 			}
@@ -775,45 +790,6 @@ func searchMark(items []proto.Item, committed *int) (last int, live bool) {
 		last = max(last, it.Seq)
 	}
 	return last, live
-}
-
-// isNoDeviceError reports a bare no_device read failure (either the assistantwire sentinel or an unmapped RPC error).
-func isNoDeviceError(err error) bool {
-	if errors.Is(err, assistantwire.ErrNoDevice) {
-		return true
-	}
-	var re *rpc.Error
-	return errors.As(err, &re) && re.Code == assistantwire.CodeNoDevice
-}
-
-// removedMachineLookup reads the hub's machine inventory once per sweep when a bare no_device failure occurs.
-// Only a complete inventory proves a machine ID in neither devices nor others (pending, absorbed, or another manager's)
-// has been removed; an incomplete list or failed call returns nil so not-yet-known machines stay on transient retry.
-func (c *Component) removedMachineLookup(ctx context.Context) func(string) bool {
-	callCtx, cancel := context.WithTimeout(ctx, searchCallTimeout)
-	defer cancel()
-	var res struct {
-		Devices  []assistantwire.Device `json:"devices"`
-		Complete bool                   `json:"complete"`
-		Others   []string               `json:"others"`
-	}
-	if err := c.host.Call(WithBackgroundCall(callCtx), assistantwire.DeviceAll, assistantwire.DeviceDevicesList, map[string]any{}, &res); err != nil || !res.Complete {
-		return nil
-	}
-	known := make(map[string]bool, len(res.Devices)+len(res.Others))
-	for _, d := range res.Devices {
-		if d.ID != "" {
-			known[d.ID] = true
-		}
-	}
-	for _, id := range res.Others {
-		if id != "" {
-			known[id] = true
-		}
-	}
-	return func(machine string) bool {
-		return machine != "" && !known[machine]
-	}
 }
 
 // searchFetch is one page of a conversation's items after a seq: unfolded, without image data.
