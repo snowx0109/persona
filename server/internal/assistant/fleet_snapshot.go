@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"sort"
 	"time"
 
@@ -12,6 +11,12 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+func (s *Service) FleetSessionView(id string) (SessionView, bool) {
+	s.fleet.rep.mu.RLock()
+	v, ok := s.fleet.rep.sessions[id]
+	s.fleet.rep.mu.RUnlock()
+	return v, ok
+}
 func (r *fleetReport) tagsKnown() bool {
 	r.mu.RLock()
 	known := r.got || r.seedComplete
@@ -101,10 +106,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 	var changed []string
 	// An empty cache can use provisional views until the first complete report.
 	if !snap.Partial || !r.got && len(r.sessions) == 0 {
-		views := make(map[string]SessionView, len(snap.Sessions))
-		for _, v := range snap.Sessions {
-			views[v.SessionID] = v
-		}
+		views := fleetinventory.IndexSessionViews(snap.Sessions)
 		changed = fleetinventory.ChangedMachines(r.sessions, views)
 		r.sessions, r.got = views, !snap.Partial
 	}
@@ -126,30 +128,20 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 	if in := snap.Inbox; in != nil {
 		r.inbox = fleetinventory.IndexInboxAgents(in)
 	}
-	add := func(mid string) {
-		if !slices.Contains(changed, mid) {
-			changed = append(changed, mid)
-		}
-	}
-	for _, mid := range r.unknownTags.Pending(r.got || r.seedComplete) {
-		add(mid)
-	}
+	changed = fleetinventory.AppendUniqueStrings(changed, r.unknownTags.Pending(r.got || r.seedComplete)...)
 	if oldOn != r.workOn || fleetinventory.UnreadInputsChanged(s.agentPrefs().UnreadQuietPolicy().Any(), oldReady, r.got && !r.stalePartial, oldProfile, r.profile, oldInbox, r.inbox) {
 		for _, m := range s.listFleetMachines(true) {
-			add(m.ID)
+			changed = fleetinventory.AppendUniqueStrings(changed, m.ID)
 		}
 	}
-	// A todo changed under an origin conversation: refresh the machine hosting that conversation even when the todo has no linked agent or its agent runs on another computer.
 	main, mainMachine, profileMachine := "", "", ""
 	if p := r.profile; p != nil {
 		main, mainMachine, profileMachine = p.Main, p.MainMachineID, p.MachineID
 	}
-	for _, mid := range fleetinventory.ChangedOriginMachines(oldOrigins, r.originWork, r.sessions, main, mainMachine, profileMachine) {
-		add(mid)
-	}
+	changed = fleetinventory.AppendUniqueStrings(changed, fleetinventory.ChangedOriginMachines(oldOrigins, r.originWork, r.sessions, main, mainMachine, profileMachine)...)
 	changed, left := fleetinventory.DiffFleetSnapshotMaps(changed, oldWork, r.work, oldLinks, r.links, oldCompleted, r.completed, oldQuiet, r.quiet, oldMarks, r.marks)
 	return func() {
-		s.quietTasksLeft(left) // before publishing the affected lists
+		s.tasks.quiet.Left(left) // before publishing the affected lists
 		s.pubMu.Lock()
 		// A newer publication may have superseded these phone cards.
 		if snap.Seq == 0 || snap.Seq == s.seq {
@@ -199,7 +191,7 @@ func (s *Service) pendingInteractionsForSession(machine, session string) []proto
 		if ix.FoldedUnder != "" || ix.FoldedSide != "" || ix.MirrorOf != "" {
 			return
 		}
-		if ix.Delegating || isInternalAskUser(ix) || s.interactionEndedFor(ix) {
+		if ix.Delegating || isInternalAskUser(ix) || s.channels().OverFor(ix) {
 			return
 		}
 		if enriched := s.withTask(ix); enriched.FoldedUnder != "" || enriched.FoldedSide != "" {
@@ -233,7 +225,7 @@ func isInternalAskUser(ix proto.Interaction) bool {
 	return json.Unmarshal(ix.ToolInput, &rights) == nil && rights.DecisionScope == "internal"
 }
 
-// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it), and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
+// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it), the bot whose chat its session is (the Inbox shows it), and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
 func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	r := &s.fleet.rep
 	r.mu.RLock()
@@ -242,9 +234,13 @@ func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	if ok && l.Task {
 		ix.TaskTitle, ix.Titles.TaskTodo = l.Title, wireids.TodoID(l.TodoID)
 	}
-	ix = s.resolveInteractionSessionTitleCached(ix)
-	ix.FoldedUnderMachineID, ix.FoldedUnder, ix.FoldedAs, ix.FoldedSide = s.foldedUnderWithMachine(ix.MachineID, ix.SessionID)
+	ix, _ = s.followRow(ix)
 	return s.withPreparedStaleness(ix)
+}
+
+// followRow is ix as its session's row has it now, titled as the title policy lets it, and what it calls a bot's chat.
+func (s *Service) followRow(ix proto.Interaction) (proto.Interaction, fleetinventory.ChatName) {
+	return fleetinventory.PlaceCard(ix, s.lookupNodeSession, s.resolveInteractionSessionTitleCached, s.foldedUnderWithMachine)
 }
 
 // isInboxAgent: the conversation is an inbox agent's (no "finished" push for it: the draft in the inbox is the result).

@@ -5,6 +5,8 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	"github.com/nwverse/persona/server/internal/assistant/task/turns"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -209,7 +211,7 @@ func TestDirectCompletionEndsDecisionWithoutSending(t *testing.T) {
 					}
 				}
 				// A later working report must not undo the user's choice, even with a needs_user ledger.
-				e.s.taskWorking(ctx, "box", "s1", startRow{})
+				e.s.taskWorking(ctx, "box", "s1", turns.StartRow{})
 				if todoNow(e.s, todo.ID).DoneAt == nil {
 					t.Fatal("agent activity reopened the user-completed task")
 				}
@@ -336,8 +338,8 @@ func legacyDecision(t *testing.T, s *Service, id, reason string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
-		v.State = reviewNeedsUser
-		v.Reviews = append(v.Reviews, TaskReview{At: time.Now().UTC(), Verdict: reviewNeedsUser, Note: reason})
+		v.State = todobook.ReviewNeedsUser
+		v.Reviews = append(v.Reviews, TaskReview{At: time.Now().UTC(), Verdict: todobook.ReviewNeedsUser, Note: reason})
 		return true
 	}); err != nil {
 		t.Fatal(err)
@@ -350,7 +352,7 @@ func TestDecisionWithoutRecommendationIsNotPushedForOK(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
 	legacyDecision(t, s, todo.ID, "先灰度还是直接全量")
-	if sent, _ := s.pushDecisionErr(context.Background(), todo.ID); sent {
+	if receipt, _ := s.pushDecisionErr(context.Background(), todo.ID); receipt != nil {
 		t.Fatal("a decision that recommends nothing was pushed")
 	}
 	if pushes := decidePushes(t, f); len(pushes) != 0 {
@@ -396,16 +398,16 @@ func TestOKOfAnEarlierRoundTakesNothing(t *testing.T) {
 	}
 }
 
-// With the Lark bot off the decision is pushed all the same, with no card. The hub taking a push does not say any phone shows its OK, so the supervisor still asks them as before, and is told OK on the push may take it first (testdata/prompts/tool_results/task_review.golden).
+// Without a card, even an accepted request can leave the supervisor as the only way to reach the owner.
 func TestDecisionWithoutTheBotIsPushedAndTheSupervisorStillAsks(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-	reviewTask(t, s, todo.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"})
-	if len(decidePushes(t, f)) != 1 {
-		t.Fatalf("no decide push with the bot off: %v", f.pushed())
-	}
-	if a := askOf(s, todo.ID); a == nil || a.MessageID != "" {
-		t.Fatalf("ask %+v, want one without a card", a)
+	f.mu.Lock()
+	f.notifyResult = NotifyResult{OK: true, Devices: new(0)}
+	f.mu.Unlock()
+	reply := reviewTask(t, s, todo.ID, rolloutDecision())
+	if ask := askOf(s, todo.ID); ask == nil || ask.MessageID != "" || ask.Unpushed || len(decidePushes(t, f)) != 1 || !strings.Contains(reply, "No device was available") {
+		t.Fatalf("ask %+v, requests %v, reply %q", ask, f.pushed(), reply)
 	}
 }
 

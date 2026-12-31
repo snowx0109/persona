@@ -52,7 +52,7 @@ func quietSendNodeInvalidReply(message string) assistantwire.QuietSendReply {
 // this method only supplies one profile/target snapshot and the existing relay adapter.
 func (s *Service) daemonAlertNode(ctx context.Context, machine string, in assistantwire.DaemonAlertRequest) assistantwire.DaemonAlertReply {
 	cfg := s.settings(ctx)
-	host := daemonalert.NewHost(cfg.Main, cmp.Or(machine, cfg.mainRouteMachine()), cfg.DaemonAlertTargets, quietServiceHost{s: s})
+	host := daemonalert.NewHost(cfg.Main, cmp.Or(machine, cfg.mainRouteMachine()), cfg.DaemonAlert.Targets(), quietServiceHost{s: s})
 	return daemonalert.Post(ctx, in, &s.relays.daemonAlerts, host)
 }
 
@@ -188,7 +188,7 @@ type quietRelease struct {
 }
 
 func (r *quietRelease) Message(quiet []relayMsg) relayMsg {
-	return relayMsg{Tool: keptwatch.Tool, FromTitle: "Persona", Text: buildRelayLaterSend(quiet, r.loc, r.language).Text, At: r.now, QueuedAt: r.now, Owner: true, Depth: len(r.Queue()) + 1}
+	return relayMsg{Tool: keptwatch.Tool, FromTitle: "Persona", Text: buildRelayLaterSend(quiet, r.loc, r.language).Text, At: r.now, QueuedAt: r.now, Owner: true, Depth: len(r.Lines().Of(r.to)) + 1}
 }
 func (r *quietRelease) Record(quiet []relayMsg) {
 	st := &r.s.relays.st

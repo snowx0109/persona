@@ -33,12 +33,12 @@ func newDownloadPolicyTestNode(t *testing.T, policy proto.CommandGatePolicy, mod
 	n, fh := readCardBypassNode(t, cfg)
 	n.home = home
 	n.dir = filepath.Join(home, ".persona")
-	n.persistModes(testThread, mode, "")
-	n.larkRisks = map[string]string{
+	n.writeModes(testThread, "", mode, "", false, false)
+	knowsRisks(t, n, map[string]string{
 		"\x00im +messages-resources-download": "write",
 		"\x00im +messages-send":               "write",
 		"\x00im +chat-messages-list":          "read",
-	}
+	})
 	return n, fh, home, work
 }
 
@@ -260,7 +260,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 
 		// 2. origin:inbox session -> DENY (Hard Redline 3)
 		nInbox, fhInbox, _, workInbox := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeDefault)
-		nInbox.processes.Session(testThread).origin = originInbox
+		nInbox.processes.Session(testThread).TakenFor(originInbox)
 		res, err = nInbox.larkCheckOutcome(context.Background(), testThread, workInbox, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision != "deny" || len(fhInbox.interactions()) != 0 {
@@ -280,7 +280,7 @@ func TestLarkDownloadPolicyMatrix(t *testing.T) {
 
 		// 4. Remote runtime session -> card
 		nRemote, fhRemote, _, workRemote := newDownloadPolicyTestNode(t, proto.CommandGatePolicy{AllowLocalDownloadPaths: true}, proto.ModeBypass)
-		nRemote.gates().markRemote(testThread)
+		nRemote.gates().MarkRemote(testThread)
 		res, err = nRemote.larkCheckOutcome(context.Background(), testThread, workRemote, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || res.decision == "allow" || len(fhRemote.interactions()) != 1 {

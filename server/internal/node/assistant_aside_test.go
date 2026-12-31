@@ -10,7 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -59,7 +62,7 @@ func TestAssistantAsideForksMidTurn(t *testing.T) {
 	_ = f.Close()
 	before, _ := os.ReadFile(parentPath)
 	n.state.put(id, sessionState{Cwd: "/work", Launcher: "claude"})
-	n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
+	n.processes.Register(id, "", testProcAt(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "claude"}, agentexec.ProcessRun{Busy: true}, modelExecution{}))
 	if _, err := n.fork(context.Background(), id, ""); err == nil {
 		t.Fatal("a Branch of a running turn was made")
 	}
@@ -187,7 +190,7 @@ func TestAssistantAsideClaudeTools(t *testing.T) {
 			t.Fatal("side still narrows tools")
 		}
 	}
-	if assistantOriginToolPolicy(originAside) != assistantOriginToolPolicy("") {
+	if modelswitch.AssistantOriginToolPolicy(originAside) != modelswitch.AssistantOriginToolPolicy("") {
 		t.Fatal("side uses another execution policy")
 	}
 }
@@ -280,7 +283,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.mu.Lock()
-		n.paths[id] = rollout
+		n.localTranscripts.Paths().SetNow(id, rollout)
 		n.mu.Unlock()
 		n.state.put(id, sessionState{
 			Cwd:         "/work/codex",
@@ -288,7 +291,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			Model:       "gpt-5.4",
 			ModelEffort: "xhigh",
 		})
-		n.processes.Register(id, "", &assistantProc{id: id, agent: "codex", exited: make(chan struct{})})
+		n.processes.Register(id, "", testProc(agentexec.ProcessStart{ID: id, Agent: "codex"}))
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "unused", Title: "q"})
 		if err != nil {
 			t.Fatal(err)
@@ -318,7 +321,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			ModelEffort: "high",
 		})
 		// No transcript on disk: forkWith returns fork_unsupported and assistantAsideRPC falls back to a record.
-		n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
+		n.processes.Register(id, "", testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude"}, agentexec.ProcessRun{Busy: true}, modelExecution{}))
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "66666666-3333-4444-8555-666666666602", Title: "q"})
 		if err != nil {
 			t.Fatal(err)
@@ -352,7 +355,7 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			RuntimeAssistant: true,
 		})
 		n.mu.Lock()
-		n.modes[id] = sessionModes{Effort: "max", agyEffortModel: "claude-opus-4-6"}
+		n.settings.NoteAgy(id, "", "", "claude-opus-4-6", "max", true, time.Now())
 		n.mu.Unlock()
 		_ = agy.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{
 			"session_id":      id,
@@ -430,9 +433,9 @@ func TestAssistantAsidePreservesModeEffortLauncherAndCwd(t *testing.T) {
 			ModelEffort: "high",
 		})
 		n.mu.Lock()
-		n.modes[id] = sessionModes{Effort: "ultra"} // Codex-only, invalid on Claude
+		n.settings.Note(id, "", "ultra", time.Now()) // Codex-only, invalid on Claude
 		n.mu.Unlock()
-		n.processes.Register(id, "", &assistantProc{id: id, agent: "claude", busy: true, exited: make(chan struct{})})
+		n.processes.Register(id, "", testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude"}, agentexec.ProcessRun{Busy: true}, modelExecution{}))
 		made, err := n.assistantAsideRPC(context.Background(), assistantAsideParams{SessionID: id, NewSessionID: "66666666-3333-4444-8555-666666666603", Title: "q"})
 		if err != nil {
 			t.Fatal(err)

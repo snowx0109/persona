@@ -371,6 +371,7 @@ describe("sidebar placement pure projections", () => {
       showArchives: true,
       showMarkAllSeen: true,
       showSnoozed: false,
+      showHiddenSessions: false,
       showHistory: false,
       showTerminal: true,
     });
@@ -431,6 +432,7 @@ describe("sidebar placement pure projections", () => {
       showArchives: true,
       showMarkAllSeen: true,
       showSnoozed: false,
+      showHiddenSessions: false,
       showHistory: false,
       showTerminal: false,
     });
@@ -994,7 +996,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
 
     // With a subtask badge the inline marks still precede it in the right trailing column.
     const withSubtask = drawRow({ ...chats[2]!, session_id: "dir-subtask", title: "Direction Subtask Chat" }, {
-      subtask: { phase: "running", needsYou: 0, running: 2, starting: 0, activeCount: 2, userCheck: 0, items: [] },
+      subtask: { phase: "running", needsYou: 0, running: 2, starting: 0, activeCount: 2, userCheck: 0, deferred: 0, deferredItems: [], items: [] },
     });
     const subtaskBadge = withSubtask.querySelector("[data-subtask-badge]");
     const subtaskDirBadge = withSubtask.querySelector("[data-direction-indicator]");
@@ -1127,6 +1129,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("true");
     expect(localStorage.getItem("persona.sidebar-usage")).toBe("0");
     localStorage.clear();
+    localStorage.setItem("sidebar.agents.always_show", "1");
   });
 
   it("reorders, hides, and pins header controls while keeping AssistantSwitcher host-protected", () => {
@@ -1527,6 +1530,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
 
   it("wires Phase 8-1 conversation sections, direction to-dos/details, row todo tag, and synced row metadata with SidebarRowDisplayMenu compatibility", async () => {
     localStorage.clear();
+    localStorage.setItem("sidebar.agents.always_show", "1");
     resetSidebarRowDisplay();
     placementsState.assistant = {
       machine_id: "m1",
@@ -1756,6 +1760,28 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     );
     renderDirections();
     expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_DIRECTION_TODOS}"]`)).toBeNull();
+  });
+
+  it("keeps grouped spawned chats in Scheduled when tag groups are hidden in derived navigation", async () => {
+    placementsState.assistant = {
+      ...placementsState.assistant,
+      sidebar_derived_nav: true,
+      features: [{ id: "sidebar_derived_nav", stage: "beta", effective: true, source: "override" }],
+      conversation_groups: [{ tag: "Work", color: "blue" }],
+      conversations: [{ ...chats[0], origin: "spawned", tags: ["Work"] }, chats[1]],
+    };
+    placementsState.value = makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+      entries: [{ id: uIPlacementID(NAV_CONVERSATION_TAG_GROUPS), visibility: "hidden" }],
+    }], { includePhase8: true });
+    await act(async () => { root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const panel = host.querySelector("[data-sidebar-chats-panel]")!;
+    expect(panel.querySelector('a[href="/persona/chat-1"]')).toBeNull();
+    expect(panel.querySelector('a[href="/persona/chat-2"]')).not.toBeNull();
+    await act(async () => { panel.querySelector<HTMLButtonElement>('[data-chat-sub-tab="tasks"]')!.click(); });
+    expect(panel.querySelector('a[href="/persona/chat-1"]')).not.toBeNull();
   });
 
   it("folds hidden Waiting and Tag Groups into Recent and keeps Forward in the sidebar's current profile and order", async () => {

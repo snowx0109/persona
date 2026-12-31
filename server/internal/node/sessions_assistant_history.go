@@ -60,7 +60,7 @@ func (n *Node) assistantHistoryRuntimeKeep(s *proto.Session) bool {
 func (n *Node) claudeAssistantHistory(q historywire.Query, ownedOnly bool) ([]sessionhistory.Item[historywire.Row], historywire.SourceState) {
 	state := historywire.SourceState{Source: historywire.SourceClaude, Honored: true, Complete: true}
 	own := n.lazyOwnPersona()
-	keep := n.keptSessions()
+	keep := n.listPolicy.KeepSnapshot()
 	var out []sessionhistory.Item[historywire.Row]
 	for _, p := range n.globProjects("*", "*.jsonl") {
 		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
@@ -122,20 +122,20 @@ func (n *Node) codexAssistantHistory(q historywire.Query, ownedOnly bool) ([]ses
 		return nil, state
 	}
 	cwds := n.state.codexAssistantCwds()
-	keep := n.keptSessions()
-	pass := newCodexListPass()
+	keep := n.listPolicy.KeepSnapshot()
+	pass := newListRound()
 	var out []sessionhistory.Item[historywire.Row]
 	for id, storedCwd := range cwds {
-		cwd := n.resolvedCodexAssistantDir(id, sessionState{Cwd: storedCwd}, pass)
+		cwd := n.resolvedCodexAssistantDir(id, storedCwd, pass.codexFacts())
 		if cwd == "" {
 			continue
 		}
-		src, ok := n.codexAssistantResumeSource(id, pass)
+		src, ok := n.codexAssistantResumeSource(id, pass.rolloutFacts())
 		if !ok || src.path == "" {
 			continue
 		}
 		path := src.path // the resolved rollout, which may live under archived_sessions
-		st, err := pass.stat(path)
+		st, err := pass.files().stat(path)
 		if err != nil || !st.Mode().IsRegular() {
 			continue
 		}

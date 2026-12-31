@@ -123,7 +123,7 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 		[]any{shellPane("w1:p1", "w1:t1", "w1", cwd, sidA), claudePane(sidA, "w1:p2", "w1:t2", "w1", cwd)}))
 	f.setScreen("w1:p1", "% ")
 	listSessions(t, n)
-	n.setTermStream(sidA, newTestStream(func() {}, nil))
+	n.terms.Set(sidA, newTestStream(func() {}, nil))
 	got := rounds(t, n, time.Now(), 0, testGrace)
 	if !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)
@@ -139,16 +139,16 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 func TestBindPaneDropsStaleBinding(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	first, second := bindReadonlyReport(t, n, "w1:p1", sidA), bindReadonlyReport(t, n, "w1:p2", sidB)
-	n.bindPane("w1:p1", sidA)
-	n.bindPane("w1:p2", sidB)
+	n.bindPaneSeen("w1:p1", sidA, time.Now)
+	n.bindPaneSeen("w1:p2", sidB, time.Now)
 	if reg := n.readonlyReports.Make(); !reg.Has(first) || !reg.Has(second) {
 		t.Fatal("a repeated hook ended the grant of an unchanged binding")
 	}
-	n.bindPane("w1:p3", sidA)
+	n.bindPaneSeen("w1:p3", sidA, time.Now)
 	if n.panes.View().Session("w1:p1") != "" || n.panes.View().Session("w1:p3") != sidA || n.panes.View().Session("w1:p2") != sidB || n.readonlyReports.Make().Has(first) || !n.readonlyReports.Make().Has(second) {
 		t.Fatalf("panes = %v", maps.Collect(n.panes.View().All()))
 	}
-	if n.bindPane("w1:p2", sidC); n.readonlyReports.Make().Has(second) {
+	if n.bindPaneSeen("w1:p2", sidC, time.Now); n.readonlyReports.Make().Has(second) {
 		t.Fatal("the pane's next session left the previous one's grant")
 	}
 }

@@ -30,6 +30,11 @@ func TestMain(m *testing.M) {
 	if to := os.Getenv(relayTo); to != "" {
 		os.Exit(relay(to, os.Args[1:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "launch" {
+		// Managed launcher auth probes invoke `<self> launch <name> ... auth status` through loginShell.
+		// Without handling "launch", the test binary would re-run the entire Go test suite recursively.
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "runner" {
 		if noderunner.Command(context.Background(), os.Args[2:], "test") != nil {
 			os.Exit(1)
@@ -42,6 +47,7 @@ func TestMain(m *testing.M) {
 // testNode is a node in a home of its own, with the manager's side of its connection.
 type testNode struct {
 	t         *testing.T
+	node      *node.Node // the in-process node the manager side talks to
 	ctx       context.Context
 	hub       *rpc.Peer
 	codexHome string
@@ -52,11 +58,13 @@ type testNode struct {
 	hangUp    func()              // ends the manager's connection, and with it the node
 	ended     chan struct{}       // closed once the node returned
 
-	mu      sync.Mutex
-	asked   func(method string) // called when the node asks the manager something, before the answer; nil does nothing
-	changed chan struct{}       // closed at each list the node pushes, then replaced
-	rows    map[string]proto.Session
-	told    map[string][]string // the parameters of the events the node sent, by name
+	mu           sync.Mutex
+	asked        func(method string)                // called when the node asks the manager something, before the answer; nil does nothing
+	stateLoadErr func(params json.RawMessage) error // optional error returned for matching state.load requests
+	heard        func(name, params string)          // called with mu held at each event the node sends; nil does nothing
+	changed      chan struct{}                      // closed at each list the node pushes, then replaced
+	rows         map[string]proto.Session
+	told         map[string][]string // the parameters of the events the node sent, by name
 }
 
 // eachMode runs test on a standalone node, which has no capability registry, and on a resident one, which registers a
@@ -88,6 +96,10 @@ func startNode(t *testing.T, drivers *agentexec.Registry) *testNode {
 
 func startNodeWith(t *testing.T, drivers *agentexec.Registry, saved map[string]any) *testNode {
 	t.Helper()
+	return startNodeWithPrep(t, drivers, saved, nil)
+}
+
+func startNodeWithPrep(t *testing.T, drivers *agentexec.Registry, saved map[string]any, prep func(dataDir string)) *testNode {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake plugin dials a Unix socket")
 	}
@@ -107,6 +119,9 @@ func startNodeWith(t *testing.T, drivers *agentexec.Registry, saved map[string]a
 		"PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES": "1",
 	} {
 		t.Setenv(name, value)
+	}
+	if prep != nil {
+		prep(data)
 	}
 
 	n.run()
@@ -137,15 +152,24 @@ func (n *testNode) run() {
 	n.ctx = ctx
 	nodeEnd, hubEnd := net.Pipe()
 	n.hub = rpc.New("hub", hubEnd)
-	n.hub.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+	n.hub.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		n.mu.Lock()
 		asked := n.asked
+		loadErr := n.stateLoadErr
 		n.mu.Unlock()
 		if asked != nil {
 			asked(method)
 		}
 		if method == "state.load" {
-			return map[string]any{"sessions": n.saved}, nil
+			if loadErr != nil {
+				if err := loadErr(params); err != nil {
+					return nil, err
+				}
+			}
+			n.mu.Lock()
+			saved := maps.Clone(n.saved)
+			n.mu.Unlock()
+			return map[string]any{"sessions": saved}, nil
 		}
 		return map[string]any{}, nil
 	}
@@ -174,6 +198,7 @@ func (n *testNode) serve(done *sync.WaitGroup, data string, conn net.Conn) {
 		if err != nil {
 			n.t.Fatal(err)
 		}
+		n.node = standalone
 		done.Go(func() {
 			defer close(n.ended)
 			_ = node.ServeStandalone(n.ctx, standalone, config, conn, conn)
@@ -195,6 +220,7 @@ func (n *testNode) serve(done *sync.WaitGroup, data string, conn net.Conn) {
 			resident, err := node.New("test")
 			if err == nil {
 				resident.SetDriverRegistry(n.drivers)
+				n.node = resident
 			}
 			return resident, err
 		}, conns, runtimes, transport)
@@ -215,6 +241,9 @@ func (n *testNode) configure(servers ...proto.CodexServer) {
 func (n *testNode) event(name string, params json.RawMessage) {
 	n.mu.Lock()
 	n.told[name] = append(n.told[name], string(params))
+	if n.heard != nil {
+		n.heard(name, string(params))
+	}
 	n.mu.Unlock()
 	var list struct {
 		Sessions []proto.Session `json:"sessions"`

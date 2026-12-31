@@ -17,11 +17,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testhome"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // hubEnd wires n.peer to a fake hub that records transcript and live-text events.
@@ -146,44 +146,36 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 	// Register directory removal before cleanup so it runs after the conversations stop.
 	_ = t.TempDir()
 	home := shortTempDir(t)
-	n := &Node{home: home, allowTempCodexHomes: true, dir: filepath.Join(home, ".persona"), paths: map[string]string{}, files: map[string]*transcript.File{},
-		panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), watches: map[string]*watch{}, state: &stateFile{Sessions: map[string]sessionState{}},
+	n := (&Node{home: home, allowTempCodexHomes: true, dir: filepath.Join(home, ".persona"),
+		panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}},
 		// The scripted shell is ready as soon as the fake creates it. Tests of shell readiness opt back into
 		// observation with watchShell (shellsettle_test.go).
 		shellSettled: true, readyPoll: 20 * time.Millisecond,
 		// Work a turn leaves behind can log after its test ended (checkTurnUsage, once home is gone).
-		logger: log.New(io.Discard, "", 0)}
+		logger: log.New(io.Discard, "", 0)}).bindUpdateService()
 	// A send looks at the box once after typing and confirms nothing: most fakes never write what was typed into the
 	// transcript, and would wait out the window (#6428). sendconfirm_test.go sets one.
 	n.claudeTiming = claude.DefaultPaneTiming()
 	n.claudeTiming.Window = 0
 	n.initFileEngines()
-	t.Cleanup(n.listPush.drain)
+	t.Cleanup(n.listPush.Drain)
 	t.Cleanup(n.resumeWait.Wait)
 	t.Cleanup(n.cursor.hooksWait.Wait)
 	t.Cleanup(n.starts.close)
 	// Runners survive a node restart. Stop them before the test removes home.
 	t.Cleanup(func() {
-		n.cacheWarmPool().close()
+		n.cacheWarmPool().Close()
 		n.stopHostedAssistants()
 	})
 	return n, home
 }
 
-// Close admission under the scheduler lock before waiting, including for late runtime callbacks.
-func (b *listPush) drain() {
-	b.mu.Lock()
-	b.stopped = true
-	b.mu.Unlock()
-	b.wg.Wait()
-}
-
 // Stop active, spare and retired conversations through their runners. A fake PID may belong to the test itself.
 func (n *Node) stopHostedAssistants() {
-	seen := map[*assistantProc]bool{}
-	var procs []*assistantProc
-	add := func(p *assistantProc) {
-		if p != nil && !seen[p] && p.runner != nil && p.runner.client != nil {
+	seen := map[*nodeassistant.Process]bool{}
+	var procs []*nodeassistant.Process
+	add := func(p *nodeassistant.Process) {
+		if p != nil && !seen[p] && p.RunnerProc() != nil && p.RunnerProc().Launched() {
 			seen[p] = true
 			procs = append(procs, p)
 		}
@@ -192,10 +184,10 @@ func (n *Node) stopHostedAssistants() {
 	for _, p := range n.processes.Active() {
 		add(p)
 	}
-	add(n.spare)
+	add(n.processes.Spare())
 	n.mu.Unlock()
-	liveAssistants.Range(func(k, _ any) bool {
-		if p := k.(*assistantProc); p.owner.Load() == n {
+	nodeassistant.EachLive(func(p *nodeassistant.Process) bool {
+		if ownerOf(p, nil) == n {
 			add(p)
 		}
 		return true
@@ -366,10 +358,10 @@ func TestParsedTranscriptsAreEvicted(t *testing.T) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if len(n.files) != maxFiles {
-		t.Fatalf("%d parsed transcripts kept, want %d", len(n.files), maxFiles)
+	if n.localTranscripts.Files().Count() != maxFiles {
+		t.Fatalf("%d parsed transcripts kept, want %d", n.localTranscripts.Files().Count(), maxFiles)
 	}
-	if n.files[id(0)] == nil || n.files[id(1)] == nil || n.files[id(total-1)] == nil || n.files[id(2)] != nil {
+	if n.localTranscripts.Files().Get(id(0)) == nil || n.localTranscripts.Files().Get(id(1)) == nil || n.localTranscripts.Files().Get(id(total-1)) == nil || n.localTranscripts.Files().Get(id(2)) != nil {
 		t.Fatal("want the watched one, the live one and the newest kept, the oldest offline one dropped")
 	}
 }

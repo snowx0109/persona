@@ -18,7 +18,7 @@ The current clients declare `client_protocol = 3` and `min_hub_protocol = 1`. Ch
 [Web](../../web/src/lib/early-contract.ts),
 [Android](../../android/core/contracts/src/main/kotlin/persona/core/contracts/api/HubNotice.kt),
 [HarmonyOS](../../harmony/entry/src/main/ets/core/HubCompat.ts) and
-[iOS / Apple](../../apple/Shared/RequestClientMetadata.swift) (the Electron desktop client loads Web).
+[iOS / Apple](../../apple/Packages/PersonaClientInfo/Sources/PersonaClientInfo/RequestClientMetadata.swift) (the Electron desktop client loads Web).
 
 The [recommended bridge](../../server/internal/upgrade/candidate.go) remains `v0.20.0`. That stable release
 carries protocol 2 on all five clients. The [release policy](../../server/internal/upgrade/release_policy.go)
@@ -76,8 +76,15 @@ a blanket `consumers` waiver.
 
 Once all conditions hold and no consumers remain, remove only the named providers in a reviewed change.
 Set `state` to `removed`, record the release in `removed_in` and keep the selectors to block reintroduction.
-The guard compares with the merge base and follows Git file renames under the same ID. Keep runtime
-preflight rules separate from this source audit.
+The guard compares with the merge base and follows Git file renames under the same ID. When a file
+stays and a target moves out, update that target in `keep` or in the same item's `providers`. Put the
+complete old target in `moved_from` on the new entry. Each move must pair one distinct merge-base
+target with one distinct destination. The old file must still exist with zero matches. The new site
+must have the same exact count (one by default). Moves of `route`, `config-key` and `json-key` targets
+preserve both `match` and `value`, and a `json-key` also keeps its Go field name even if the enclosing
+type changes. For rewritten code, identify each replacement with its own precise selector.
+Once merged, the destination is the protected target for subsequent comparisons. Keep runtime preflight
+rules separate from this source audit.
 
 ### Node shim classes and the N-1 exit condition (#33387)
 
@@ -164,6 +171,20 @@ read wins over that older response. Keep this compatibility path while older man
 | runtime package names | `jarvis-{dsh,pi,paseo}-runtime` | `persona-…` | Accept the old ID for the same package contents | Use the old ID when querying an old node |
 
 The baseline `/api/v1/…` entry points, ordinary WebSocket `type` values and node/manager RPC methods are not renamed wholesale because of the product-name switch; new business capabilities still follow their own negotiation rules. The protocol version was not raised by this compatibility layer. Native identities such as registered Bundle IDs and system controls/Intents are recorded by the previous tracker's #6152 and the previous tracker's #6192; this checklist does not substitute server tests for their system-upgrade evidence.
+
+### First-party native control kernel (`persona_native`, PR1)
+
+The first-party `Persona Input` control protocol is additive. The node protocol stays `Version = 2`, `MinVersion = 1`; the control contract is negotiated only through optional capabilities and optional status fields. The legacy pixel-scroll records (type 200) and the Phone Screen AX socket keep their existing bytes and Bundle ID/TCC identity; the new kernel uses a separate `--control` connection on the same private 0600 socket plus one-time token model.
+
+| Identifier | Old node | New node / hub behavior |
+| --- | --- | --- |
+| `persona_control_v1` | absent | Build-level capability announced by nodes that include the control kernel (same static negotiation style as `computer_inspect_v1`). The hub does not select `persona_native` from the cap alone: it additionally requires the latest `computer.status` to report `persona_control.available = true`. In PR1 `available` reflects static node composition/assembly of the control dialer, not a continuously verified live handshake; actual helper readiness is enforced per call (response correlation, `ok` refusal, transport failure and epoch reconnect). A missing assembly leaves `available` false and the hub keeps `cua`/`lcu`. |
+| `persona_control_tree_v1` | absent | Available helper serves the trimmed AX semantic tree with stable refs, content `tree_revision` and added/removed/changed diffs. The hub routes `computer_state` to this tree and falls back to `computer.inspect` / legacy multi-hop reads on `unknown method` or a missing cap. |
+| `persona_hid_arbiter_v1` | absent | Node enforces the single-writer lease, human-input preemption and safe key/button release when the helper is ready. Without the cap (or availability), the hub keeps external-driver backends and does not assume the 50 ms guarantee. |
+| `computer.persona_control` status (`proto.Computer.persona_control`) | field omitted | Included when asked with backend `persona_native`; carries arbiter epochs/revision, `available` (assembly-level gate, see above), the cached hello-reported `accessibility` (`granted`/`missing`, populated after the helper hello) and `diff_supported` (false in PR1 because Persona Input returns no frames; the video helper supplies frame diffs later). Old clients ignore the optional field. |
+| `computer.call` backend `persona_native` | `unknown method` / old tool set | Sent only when caps and `available` both hold; if an announcing node still answers `unknown method`, the hub retries `cua` once and treats the node as capability-missing. Old nodes never receive the value because the gate fails first. `open_lease` also carries optional `min_epoch`, ignored by older helpers, so a restarted helper realigns its epoch counter to the node's monotonic epoch. |
+
+The control request/result fields (`proto.PersonaControlRequest`, `PersonaControlResult`) are all optional additions inside the existing `computer.call` JSON envelope; no existing field is renamed or removed. The helper result echoes the envelope `id` and `type=result`, so a node correlates every reply. Protected-app checks and the per-App approval gate remain hub-authoritative and are re-enforced on the node; approved secrets continue through the existing one-time fill ticket (with app/ref/count validation) and are never placed in model JSON or trace state.
 
 ### Local launchers (#4406)
 
@@ -334,6 +355,18 @@ A working supervisor started with the legacy complete policy keeps that exact po
 
 A manager downgrade while a role-filtered supervisor is working is a deliberate compatibility limit, not a seamless policy switch. The older manager presents the legacy complete fingerprint, so the node keeps the running process and its policy unchanged and refuses that send as busy; existing supervision delivery retry waits for idle, while a direct follow-up can receive the busy response. Once idle, the older manager's complete policy can be accepted normally. The node's supervision-policy fingerprint and busy guard are not relaxed for this downgrade case.
 
+### Extension data kept on computers (#50017)
+
+`plugin.node.sync` gains the optional `retained`, and the `plugin.node.identity` reply the optional `owned_slots`. Neither announces a capability or raises a protocol floor. The manager binds every installation on nodes with `plugin.node.identity` (v0.10.1 on), where it bound only renamed ones before.
+
+| Pair | What happens |
+| --- | --- |
+| New manager and new node | Slots uninstalled with their data kept are in `installed` and in `retained`: packages go, `data` stays. |
+| New manager, older node | `data` stays because the slot is in `installed`. The node keeps the packages of a bound slot until it is updated. It does not say which slots have files, so an unbound slot is used by name, as before: if the computer missed both a removal and a new installation, that installation can read the removed files. |
+| Older manager, new node | An older manager lists only installed extensions, so its sync still deletes the data of an uninstalled one. Upgrade the manager to keep it. |
+| Installation made by an older manager | It has no `node_data_since`. Unbound files are taken as its own. Files bound to another installation stay, and the program is not started on them. |
+| Reinstall made by an older manager while the computer was away, then another by the new one | The data is counted from the older manager's reinstall, so files bound to an installation before that are emptied. |
+
 ### Assistant command-gate rules and invalidation (#18457)
 
 `assistant.gate_rules` is an optional manager-to-extension call. It adds no manifest or gate-file field and does not raise the node protocol floor. An older extension's `unknown_method` or `no_contribution` answer leaves its static gate unchanged. A new manager still sends the merged static and dynamic rules through the existing `assistant.lark` response, so an older node can consume them on its normal lazy refresh.
@@ -388,7 +421,7 @@ pure mapping `compat.FoldInnerCall` / `FoldCanonicalName` and builds the card fr
 arguments: the card title resolves through the hub's normal Persona-tool title catalog and the risk/decision
 classification sees the original action. The same canonical mapping is applied at the other display/tracking
 sites named in the design — tool-view correlation (`node/tool_views.go`), runtime permission interactions
-(`node/runtimes_events.go`) and the Codex live-tool reader (`node/codex_live_tools_shim.go`) — with safe fallback for
+(`node/runtimes_events.go`) and the Codex live-tool reader (`node/agentexec/codex/codexlivetools`) — with safe fallback for
 empty names or non-object arguments.
 
 For an Agent session, choosing "Always" on such a card records only `foldGrants[sessionID][innerName]` in the
@@ -1417,12 +1450,13 @@ main chat. The success reply carries an optional `still_running` (`TodoStillRunn
 
 ## Dedicated relay-later tables (`assistant_relay_later`, `assistant_relay_later_sends`, #22979)
 
-Quiet relay queues (`Later`) and carry reservations (`LaterSends`) move out of the monolithic `settings` row (`assistant.relay`) into two additive manager tables (`assistant_relay_later` and `assistant_relay_later_sends`). The migration is expand-only and requires no client or wire change.
+Quiet relay queues (`Later`) and carry reservations (`LaterSends`) move out of the monolithic `settings` row (`assistant.relay`) into two additive manager tables (`assistant_relay_later` and `assistant_relay_later_sends`). It required no client or wire change.
 
 | Pair | Behavior |
 | --- | --- |
-| New manager upgrading an existing database | On first relay state load, any unconsumed `later` and `later_sends` entries still present in `settings['assistant.relay']` are imported idempotently (`ON CONFLICT DO NOTHING`) into the new tables before those legacy keys are cleared from `settings['assistant.relay']`. Empty or already-migrated databases perform no migration writes. |
-| Older manager reading a database after upgrade | `settings['assistant.relay']` remains a valid JSON object without `later` or `later_sends`; if an older manager briefly runs and writes new legacy entries back into `settings['assistant.relay']`, the next start of a newer manager re-imports them without loss. |
+| New manager, database last used by v0.10.1 or newer | Quiet messages are read from the two tables. What the setting itself still has under `later` or `later_sends` is not read, and is gone after the next save of the setting. |
+| New manager, database last used by a build from before the tables | The import of quiet messages from the setting is gone. No numbered release from before v0.10.1 had quiet messages; a development or preview build could have them only in the setting, for 7 days at most. Start any release from v0.10.1 on once before this one to keep them. |
+| Older manager from v0.10.1 on, reading a database after upgrade | It uses the same two tables. Their columns are unchanged. `legacy_key`, by which the import knew what it had written, is only not filled any more. |
 
 ## Conversation tray (`assistant_tray`, #25810)
 
@@ -1488,6 +1522,28 @@ With the Collaboration roles trial on, new to-do handoffs may include source and
 A new manager sends the structured handoff inline with the start and an optional `compact_handoff_id`. Older nodes use that same inline summary. A node can import it as a history item into a prepared replacement thread when the runtime supports native import. A method-not-found response keeps the inline block. An ambiguous outcome stops the start for reconciliation using its existing delivery operation, with no inline resend.
 
 The owner handoff POST also accepts optional `rerun: true` with a role. Its artifact uses `strategy: "rerun_original_request"` and `summary` holds the verified opening request. Reruns use the ordinary fresh start on both old and new nodes. Older managers reject the extra request field, and clients surface that response rather than resending as a continuation.
+
+## Extension look bundles (#49279)
+
+`assistantwire.Hello.look_bundles` is an additive Hub capability flag. When present and `true`, `extmgr` replaces
+inline `extwire.Report.looks` file maps with lightweight `extwire.Report.look_refs` descriptors (metadata, SHA-256
+content digest, and `tiered` marker). The Hub fetches a look's validated files on demand via `extwire.HubLookBundle`
+(`look.bundle`), verifies the returned digest, and caches the opened persona package in memory keyed by digest.
+
+| Pair | Behavior |
+| --- | --- |
+| New Hub and new manager | Hub advertises `Hello.look_bundles: true`. Manager sends `Report.look_refs` without inline files; Hub pulls bundles on demand over `look.bundle`, caches by digest, and persists lightweight `look_refs` in `hub.extensions_report`. |
+| New Hub and older manager | Older manager sends legacy inline `Report.looks` with `files`. Hub continues serving those looks in memory and strips `looks[].files` before writing `hub.extensions_report` to Postgres settings so large binary blobs are not persisted. |
+| Older Hub and new manager | Older Hub omits `Hello.look_bundles`. Manager keeps sending legacy inline `Report.looks` with `files` so the older Hub keeps serving extension looks without losing avatars. |
+
+### Slim manager snapshots and incremental archived session patches (#49395)
+
+Two additive Hub `manager.hello` capability flags reduce redundant bus traffic without raising protocol minimums:
+
+| Capability | New Manager + New Hub | New Manager + Old Hub | Old Manager + New Hub |
+| --- | --- | --- | --- |
+| `slim_snapshot` | Hub advertises `Hello.slim_snapshot: true`. Manager trims `manager.snapshot` down to the fields `keepSnapshot` reads (`sessions.{machine_id,session_id,opened_by}`, `profile`, `todos.links`, `tasks_kernel`, `partial`, envelope fields) and deduplicates identical canonical payloads via SHA-256 while still forcing delivery on `Resync`. | Flag absent: Manager sends full `manager.snapshot` payloads unchanged. | Old Manager sends full `manager.snapshot` payloads; Hub reads the same subset and ignores extra fields as before. |
+| `archived_patch` | Hub advertises `Hello.archived_patch: true`. Manager sends one complete `fleet.archived` baseline per machine on connect, `ResetArchived()`, or recovery from an incomplete snapshot, then sends compact `fleet.archived_patch` upserts/removals. On any epoch or base mismatch, Hub emits `fleet.archived_resync` and Manager forgets that machine's archived baseline and resends a full `fleet.archived`. | Flag absent: Manager sends full `fleet.archived` snapshots as before and never emits `fleet.archived_patch`. | Old Manager sends full `fleet.archived` snapshots; Hub accepts them identically and resets any prior patch baseline. |
 
 ## Wire corpus
 

@@ -44,28 +44,6 @@ func TestClaudeResumeArgvKeepsPermissionMode(t *testing.T) {
 	}
 }
 
-// backfillMode: a Claude's mode only from an explicit record; an empty, legacy or default-less record never escalates.
-func TestClaudeBackfillMode(t *testing.T) {
-	for _, tc := range []struct {
-		kind string
-		st   sessionState
-		want string
-	}{
-		{"claude", sessionState{AppMode: proto.ModeBypass, AppModeExplicit: true}, proto.ModeBypass},
-		{"", sessionState{AppMode: "acceptEdits", AppModeExplicit: true}, "acceptEdits"},
-		{"claude", sessionState{AppMode: proto.ModeBypass}, ""}, // legacy, not explicit
-		{"claude", sessionState{AppModeExplicit: true}, ""},
-		{"claude", sessionState{AppMode: "bogus", AppModeExplicit: true}, ""},
-		{agyAgent, sessionState{AppMode: proto.ModeBypass}, proto.ModeBypass}, // agy as before (#13910)
-		{"codex", sessionState{AppMode: proto.ModeBypass, AppModeExplicit: true}, ""},
-		{piAgent, sessionState{AppMode: proto.ModeBypass, AppModeExplicit: true}, ""},
-	} {
-		if got := backfillMode(tc.kind, tc.st); got != tc.want {
-			t.Errorf("backfillMode(%q, %+v) = %q, want %q", tc.kind, tc.st, got, tc.want)
-		}
-	}
-}
-
 // After a node restart (n.launches empty), a running Persona Claude gets its resume command with the explicit mode it
 // was started in; a legacy record without the explicit flag and the user's own claude get none.
 func TestRunningPersonaClaudeResumesInItsMode(t *testing.T) {
@@ -101,6 +79,29 @@ func TestRunningPersonaClaudeResumesInItsMode(t *testing.T) {
 				t.Fatalf("a record without an explicit mode resumed in one: %v", reports)
 			}
 		})
+	}
+}
+
+// A running Claude started without live replies resumes without them after a node restart, and keeps its hooks and its
+// read-only guard; any other gets the live replies plugin again.
+func TestRunningPersonaClaudeResumesWithItsLiveReplies(t *testing.T) {
+	n, home := testNode(t)
+	n.dir = personaDir(home)
+	mustNoErr(t, n.writeClaudeConfig())
+	hooks, live := filepath.Join(n.dir, "claude-hooks"), filepath.Join(n.dir, liveRepliesDir)
+	for id, skip := range map[string]bool{startID: true, sidB: false} {
+		n.state.put(id, sessionState{Pane: "w1:p2", Launcher: "claude", Cwd: home, StartedAt: time.Now(), DispatchReadonly: true, SkipLiveReplies: skip})
+		u := n.claimResumes([]host.Agent{{Agent: "claude", PaneID: "w1:p2", Cwd: home, AgentSession: &host.AgentSession{Kind: "id", Value: id}}}).Starts()[0]
+		spec, _ := u.Launch()
+		spec, err := n.resolveClaudeResume(context.WithValue(t.Context(), claudePluginsChecked{}, "2.1.150"), u, spec)
+		mustNoErr(t, err)
+		argv, ok := n.claudeResumeArgv(spec, id)
+		if !ok || strings.Contains(argv[1], live) == skip || spec.SkipLiveReplies != skip {
+			t.Errorf("live replies off %v: %q", skip, argv)
+		}
+		if spec.Hooks != hooks || !strings.Contains(argv[1], " --plugin-dir "+hooks) || !strings.Contains(argv[1], " --plugin-dir "+n.readonlyHooksPlugin(hooks)) {
+			t.Errorf("live replies off %v lost its hooks: %q", skip, argv)
+		}
 	}
 }
 
@@ -169,7 +170,7 @@ func TestClaudeResumeFollowsItsMode(t *testing.T) {
 func TestClaudeResumeRecordLeavesTheTranscriptMode(t *testing.T) {
 	n, home := testNode(t)
 	n.state.put(startID, sessionState{Pane: "w1:p2", Launcher: "work_claude", Cwd: home, AppMode: proto.ModeBypass, AppModeExplicit: true})
-	n.bindPane("w1:p2", sidB) // also once another session has its pane
+	n.bindPaneSeen("w1:p2", sidB, time.Now) // also once another session has its pane
 	if mode, _ := n.currentModes(startID, quickMeta{mode: "acceptEdits", modeAt: time.Now()}); mode != "acceptEdits" {
 		t.Fatalf("mode %q, want the transcript's", mode)
 	}

@@ -63,10 +63,7 @@ func (p *flowPort) count(what string) int {
 
 type noSessions struct{}
 
-func (noSessions) Read(fn func(cardbook.SessionStates))               { fn(noSessions{}) }
-func (noSessions) Published(string, string) (string, time.Time, bool) { return "", time.Time{}, false }
-func (noSessions) OnTurn(string, string) bool                         { return false }
-func (noSessions) PlanState(string, string) (bool, string)            { return false, "" }
+func (noSessions) OnTurn(string, string) bool { return false }
 
 func (p *flowPort) Cards() *cardbook.Book          { return &p.cards }
 func (p *flowPort) SessionList() cardbook.Sessions { return noSessions{} }
@@ -327,13 +324,13 @@ func TestDRQuarantineRefusesBeforeAnythingIsClaimed(t *testing.T) {
 	a := cardbook.NewPrepared(t.Context(), applying(saved, &applied), false)
 	a.Persisted(saved)
 	c := p.register(ix, a)
-	err := ResolveFlow{}.AnswerPrepared(p, t.Context(), c, allow(), false, false, anyCard)
+	err := ResolveFlow{}.AnswerPrepared(p, t.Context(), c, allow(), false, false, cardbook.NewAnswerer("", anyCard))
 	v, _ := p.cards.View(ix.ID)
 	if !errors.Is(err, ErrDRQuarantined) || v.Claimed() || v.PreparedTerminal() || applied.Load() != 0 || st.rows[ix.ID].state != db.PreparedApprovalPending {
 		t.Fatalf("answer under quarantine: %v; claimed %v, ended %v, applied %d, row %q", err, v.Claimed(), v.PreparedTerminal(), applied.Load(), st.rows[ix.ID].state)
 	}
 	quarantine(false)
-	if err := (ResolveFlow{}).AnswerPrepared(p, t.Context(), c, allow(), false, false, anyCard); err != nil {
+	if err := (ResolveFlow{}).AnswerPrepared(p, t.Context(), c, allow(), false, false, cardbook.NewAnswerer("", anyCard)); err != nil {
 		t.Fatal(err)
 	}
 	if applied.Load() != 1 || st.rows[ix.ID].state != db.PreparedApprovalCompleted {
@@ -358,7 +355,7 @@ func TestAnAnswerAfterTheDeadlineAppliesNothing(t *testing.T) {
 		ix.CreatedAt, ix.ExpiresAt = past.Add(-time.Minute), past
 		var applied atomic.Int32
 		c := p.register(ix, make(applying(nil, &applied)))
-		err := ResolveFlow{}.AnswerPrepared(p, t.Context(), c, allow(), false, false, anyCard)
+		err := ResolveFlow{}.AnswerPrepared(p, t.Context(), c, allow(), false, false, cardbook.NewAnswerer("", anyCard))
 		if !errors.Is(err, cardanswer.ErrNotPending) || applied.Load() != 0 {
 			t.Errorf("%s: %v, applied %d", name, err, applied.Load())
 		}
@@ -369,7 +366,7 @@ func TestAnAnswerAfterTheDeadlineAppliesNothing(t *testing.T) {
 func TestEndApprovalLeavesTheEndToWhoeverWonIt(t *testing.T) {
 	p := newFlowPort(t)
 	c := p.register(flowCard("ix", false), cardbook.NewPrepared(t.Context(), approvalops.Operation{}, false))
-	if res := p.cards.Decide(t.Context(), c, allow(), "", anyCard, nil); res.Deciding() != cardbook.DecideWon {
+	if res := p.cards.Decide(t.Context(), c, allow(), cardbook.NewAnswerer("", anyCard), nil); res.Deciding() != cardbook.DecideWon {
 		t.Fatal("not claimed")
 	}
 	var all sync.WaitGroup
@@ -399,7 +396,7 @@ func TestAWithdrawnRowIsNotOverwritten(t *testing.T) {
 	var applied atomic.Int32
 	a := cardbook.NewPrepared(t.Context(), applying(d, &applied), false)
 	a.Persisted(d)
-	_ = ResolveFlow{}.AnswerPrepared(p, t.Context(), p.register(ix, a), allow(), false, false, anyCard)
+	_ = ResolveFlow{}.AnswerPrepared(p, t.Context(), p.register(ix, a), allow(), false, false, cardbook.NewAnswerer("", anyCard))
 	if st.state != db.PreparedApprovalWithdrawn || applied.Load() != 0 {
 		t.Fatalf("row %q, applied %d", st.state, applied.Load())
 	}
@@ -442,7 +439,7 @@ func TestAnOperationNamesItsOwnReport(t *testing.T) {
 			}
 			return "go on", nil
 		}}, nil, time.Now().Add(time.Hour))
-		_ = ResolveFlow{}.AnswerPrepared(p, t.Context(), p.register(flowCard("ix", true), a), allow(), false, false, anyCard)
+		_ = ResolveFlow{}.AnswerPrepared(p, t.Context(), p.register(flowCard("ix", true), a), allow(), false, false, cardbook.NewAnswerer("", anyCard))
 		if (p.reported == "approved") == fail {
 			t.Errorf("apply failed %v: reported %q", fail, p.reported)
 		}
@@ -450,4 +447,65 @@ func TestAnOperationNamesItsOwnReport(t *testing.T) {
 			t.Errorf("the card went before its result was in the journal: %s", order)
 		}
 	}
+}
+
+func TestResolveFlowApprovedClaimAndApplyErrorClassification(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	t.Run("approved_durable_claim_not_applied_sets_outcome_not_applied", func(t *testing.T) {
+		h, st := storedHost(t)
+		p := &flowPort{Base: h, durable: New(h)}
+		ix, d := sendCard(t, "ix_claim_cancelled", now, now.Add(time.Hour))
+		st.rows[ix.ID] = preparedRow{state: db.PreparedApprovalCancelled, createdAt: ix.CreatedAt, expiresAt: ix.ExpiresAt}
+		var applied atomic.Int32
+		state := cardbook.NewPrepared(t.Context(), applying(d, &applied), false)
+		state.Persisted(d)
+		card := p.register(ix, state)
+		if err := (ResolveFlow{}).AnswerPrepared(p, t.Context(), card, allow(), false, false, cardbook.NewAnswerer("", anyCard)); err == nil {
+			t.Fatal("AnswerPrepared = nil, want ended notice error for non-claimable row")
+		}
+		outcome, _, waiting, resultErr := state.Result(&p.cards)
+		finalOut, finalErr := FinalizeWaitOutcome(outcome, nil, resultErr, waiting, true, nil)
+		if applied.Load() != 0 || finalErr != nil || !finalOut.CardRegistered || !finalOut.NotApplied || !strings.Contains(finalOut.Text, "The approved change was not started") {
+			t.Fatalf("got (out=%+v, err=%v, applied=%d), want NotApplied=true CardRegistered=true err=nil applied=0", finalOut, finalErr, applied.Load())
+		}
+	})
+
+	t.Run("approved_durable_claim_uncertain_preserves_err_and_diagnostic", func(t *testing.T) {
+		h, st := storedHost(t)
+		p := &flowPort{Base: h, durable: New(h)}
+		ix, d := sendCard(t, "ix_claim_executing", now, now.Add(time.Hour))
+		st.rows[ix.ID] = preparedRow{state: db.PreparedApprovalExecuting, createdAt: ix.CreatedAt, expiresAt: ix.ExpiresAt}
+		var applied atomic.Int32
+		state := cardbook.NewPrepared(t.Context(), applying(d, &applied), false)
+		state.Persisted(d)
+		card := p.register(ix, state)
+		_ = (ResolveFlow{}).AnswerPrepared(p, t.Context(), card, allow(), false, false, cardbook.NewAnswerer("", anyCard))
+		outcome, _, waiting, resultErr := state.Result(&p.cards)
+		finalOut, finalErr := FinalizeWaitOutcome(outcome, nil, resultErr, waiting, true, nil)
+		if applied.Load() != 0 || !errors.Is(finalErr, ErrExecutionUncertain) || !finalOut.CardRegistered || finalOut.NotApplied || !strings.Contains(finalOut.Text, "execution outcome is uncertain") {
+			t.Fatalf("got (out=%+v, err=%v, applied=%d), want ErrExecutionUncertain with uncertain text", finalOut, finalErr, applied.Load())
+		}
+	})
+
+	t.Run("approved_apply_timeout_preserves_err_and_uncertain_diagnostic", func(t *testing.T) {
+		h, _ := storedHost(t)
+		p := &flowPort{Base: h, durable: New(h)}
+		ix := flowCard("ix_apply_timeout", false)
+		var applied atomic.Int32
+		op := approvalops.Operation{
+			Apply: func(context.Context, proto.Resolution) (string, error) {
+				applied.Add(1)
+				return "", context.DeadlineExceeded
+			},
+		}
+		state := cardbook.NewPrepared(t.Context(), op, false)
+		card := p.register(ix, state)
+		_ = (ResolveFlow{}).AnswerPrepared(p, t.Context(), card, allow(), false, false, cardbook.NewAnswerer("", anyCard))
+		outcome, _, waiting, resultErr := state.Result(&p.cards)
+		finalOut, finalErr := FinalizeWaitOutcome(outcome, nil, resultErr, waiting, true, nil)
+		if applied.Load() != 1 || !errors.Is(finalErr, context.DeadlineExceeded) || !finalOut.CardRegistered || finalOut.NotApplied || !strings.Contains(finalOut.Text, "execution outcome is uncertain") {
+			t.Fatalf("got (out=%+v, err=%v, applied=%d), want DeadlineExceeded with uncertain text", finalOut, finalErr, applied.Load())
+		}
+	})
 }

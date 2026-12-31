@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -329,7 +330,7 @@ func TestModelPickIsTheConversationsMachines(t *testing.T) {
 // so does another assistant conversation's (#9248), and an Agent's session never gets one.
 func TestFleetConversationCarriesItsPick(t *testing.T) {
 	ft := newFleetTest(t)
-	machine, _ := ft.s.fleetMachine("mac")
+	machine, _ := ft.s.fleetMachineByID("mac", false)
 	setSettings(t, ft.s, func(v *Settings) { v.Main, v.MainMachineID = "conv", machine.ID })
 	conv := proto.Session{SessionID: "conv", Agent: "claude", Cwd: machine.AssistantCwd(), Status: proto.StatusIdle}
 	agent := proto.Session{SessionID: "agent", Agent: "claude", Cwd: "/home/u/src", PaneID: "p1", Status: proto.StatusIdle}
@@ -726,7 +727,7 @@ func TestTaskStartedConversationFollowsMainChat(t *testing.T) {
 	ctx := context.Background()
 	f.setSessions("server", proto.Session{SessionID: "main", Assistant: true, Launcher: "gw"},
 		proto.Session{SessionID: "old-task", Assistant: true, Launcher: "cx", Model: "gpt-5"})
-	s.originSet(ctx, "server", "old-task", OriginTask, "task_gone", "")
+	s.originSet(ctx, "server", "old-task", conversationhistory.OriginTask, "task_gone", "")
 	if p, err := send(t, s, "old-task", map[string]any{}); err != nil || p["launcher"] != "gw" {
 		t.Fatalf("a task's old conversation follows Main chat, not what it ran: %v %v", p, err)
 	}

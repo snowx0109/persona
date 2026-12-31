@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -142,11 +146,9 @@ func inferredAs(t *testing.T, n *Node, name string) {
 	const url = "https://own.example.com"
 	shellLaunchersOf(t, proto.Launcher{Name: name, BaseURL: url})
 	knownProbes(t, name)
-	n.managed.mu.Lock()
-	n.managed.byID[name] = proto.ManagedLauncher{Name: name, BaseURL: url, Model: "own-model"}
-	n.managed.mu.Unlock()
-	n.cdirs = &claudeDirs{byPID: map[int]string{}, bySession: map[string]procEnv{sidA: {BaseURL: url}}, scanned: time.Now(),
-		scan: func() map[int]procEnv { return nil }}
+	n.setManaged(append(n.managed.Entries(), proto.ManagedLauncher{Name: name, BaseURL: url, Model: "own-model"}))
+	testSeedBySession(n, map[string]claude.ProcEnv{sidA: {BaseURL: url}})
+	testConfigDirs(n, nil)
 }
 
 // What a switch is refused for when it is picked, with nothing kept and nothing typed.
@@ -178,7 +180,7 @@ func TestLauncherSwitchRefusals(t *testing.T) {
 		}, map[string]any{"launcher": "work"}, proto.CodeSwitchUnsupported},
 		{"an assistant conversation", func(t *testing.T, n *Node, f *fakeHerdr, home, cwd string) {
 			n.mu.Lock()
-			n.processes.Register(sidA, "", &assistantProc{})
+			n.processes.Register(sidA, "", testProc(agentexec.ProcessStart{}))
 			n.mu.Unlock()
 		}, map[string]any{"launcher": "work"}, proto.CodeSwitchUnsupported},
 		{"a folder that is not the conversation's", func(t *testing.T, n *Node, f *fakeHerdr, home, cwd string) {
@@ -331,7 +333,7 @@ func TestLauncherSwitchWaitsWhileBusy(t *testing.T) {
 			bgSlot <- struct{}{} // the read in the background waits its turn: still not done when the message comes
 			t.Cleanup(func() { <-bgSlot; bgSyncLimit = old })
 			n.mu.Lock()
-			n.bgScans, n.metas = map[string]*bgScan{}, map[string]quickMeta{}
+			n.transcriptMetaCache.ClearMetaAndScans()
 			n.mu.Unlock()
 		}},
 	} {
@@ -716,7 +718,7 @@ func TestASwitchOutlivingItsConnectionIsWrittenByTheNextNode(t *testing.T) {
 
 	next, _ := testNode(t)
 	next.share.Store(n.switches())
-	next.modes = map[string]sessionModes{}
+	resetSettingsBook(next)
 	var mu sync.Mutex
 	var written []sessionState
 	next.state.persist = func(id string, v sessionState) {
@@ -758,8 +760,8 @@ func TestASwitchOutlivingItsConnectionIsWrittenByTheNextNode(t *testing.T) {
 
 // The probe tells a launcher that unsets $CLAUDE_CONFIG_DIR (env -u): it runs claude with ~/.claude.
 func TestProbeTellsUnsetVariables(t *testing.T) {
-	out := probeMarker + " base A=1\x00CLAUDE_CONFIG_DIR=/p\x00\n" + probeMarker + " agent claude\n" + probeMarker + " env A=1\x00\n"
-	p, ok := parseProbe(out)
+	out := mprobe.LauncherProbeMarker + " base A=1\x00CLAUDE_CONFIG_DIR=/p\x00\n" + mprobe.LauncherProbeMarker + " agent claude\n" + mprobe.LauncherProbeMarker + " env A=1\x00\n"
+	p, ok := mprobe.ParseProbe(out)
 	if !ok || len(p.Unset) != 1 || p.Unset[0] != "CLAUDE_CONFIG_DIR" {
 		t.Fatalf("probe = %+v", p)
 	}

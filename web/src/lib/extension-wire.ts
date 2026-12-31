@@ -70,20 +70,7 @@ export interface Manifest {
    */
   tools?: ToolSpec[];
   auth?: AuthSpec;
-  /**
-   * Configured host CLI integrations the program may use through a bounded, read-only typed RPC. IDs never name an
-   * executable; writes and arbitrary command lines are not part of this contract.
-   */
-  host_integrations?: HostIntegrationSpec[];
   upgrade?: UpgradeSpec;
-}
-
-/**
- * A configured CLI integration, selected by a closed ID rather than by an extension-provided executable.
- */
-export interface HostIntegrationSpec {
-  id: string;
-  version: string;
 }
 
 /**
@@ -203,8 +190,10 @@ export interface Dependency {
 }
 
 /**
- * Extension points it opens to other extensions: they contribute under contributes["<this id>.<point id>"] and depend
- * on it.
+ * Extension points it opens to other extensions: they contribute under contributes["<this id>.<point id>"].
+ * Contributing is optional and does not require depends: when the owner is absent, disabled, unready, lacks the point
+ * or rejects an item's schema, the contributor stays ready and the registration is simply not delivered. If the owner
+ * is listed in depends, those same cases block the contributor with needs_setup as before.
  */
 export interface Exports {
   extension_points: ExportedPoint[];
@@ -1111,6 +1100,29 @@ export interface OutboundItem {
    * in outbound.schema.json.
    */
   surfaces: string[];
+  /**
+   * Optional binding of this provider's stable annotation codes (the codes it returns in outbound.prepare) to the
+   * neutral card hint categories Core renders. The hint is only attached when a prepare result for a declared surface
+   * returns that code; Core never derives it from the provider response. A code omitted here carries no card
+   * suggestion. The message categories require the message surface and the document category requires the document
+   * surface.
+   */
+  annotation_hints?: OutboundAnnotationHint[];
+}
+
+/**
+ * One provider annotation code bound to a neutral card hint category for one outbound surface. Codes are
+ * provider-owned machine identifiers; the category is Core's fixed presentation vocabulary. The hub rejects a hint
+ * whose surface mismatch with the declaring item and duplicate codes for the same surface.
+ */
+export interface OutboundAnnotationHint {
+  /** The annotation code this extension returns in outbound.prepare results. */
+  code: string;
+  /**
+   * Neutral card category: missing_decision_ask and dialect_residual bind to the message surface,
+   * referenced_doc_stale to the document surface.
+   */
+  hint: string;
 }
 
 /**
@@ -1884,6 +1896,10 @@ export interface ChannelCapabilities {
    */
   images_out?: boolean;
   files_in?: boolean;
+  /**
+   * It can send files: the hub puts an answer's local files in channel.send's files instead of leaving them as text.
+   */
+  files_out?: boolean;
   voice_in?: boolean;
   format?: string;
   max_text?: number;

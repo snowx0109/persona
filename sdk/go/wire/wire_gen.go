@@ -74,19 +74,9 @@ type Manifest struct {
 	Permissions   *Permissions `json:"permissions,omitempty"`
 	// Command-line programs the hub installs into the extension's own directory and puts first on its PATH (docs
 	// "Command-line programs (tools)", #4507). Installing them is a permission. Hubs before them refuse the manifest.
-	Tools []ToolSpec `json:"tools,omitempty"`
-	Auth  *AuthSpec  `json:"auth,omitempty"`
-	// Configured host CLI integrations the program may use through a bounded, read-only typed RPC. IDs never name an
-	// executable; writes and arbitrary command lines are not part of this contract.
-	HostIntegrations []HostIntegrationSpec `json:"host_integrations,omitempty"`
-	Upgrade          *UpgradeSpec          `json:"upgrade,omitempty"`
-}
-
-// HostIntegrationSpec: A configured CLI integration, selected by a closed ID rather than by an extension-provided
-// executable.
-type HostIntegrationSpec struct {
-	ID      string `json:"id"`
-	Version string `json:"version"`
+	Tools   []ToolSpec   `json:"tools,omitempty"`
+	Auth    *AuthSpec    `json:"auth,omitempty"`
+	Upgrade *UpgradeSpec `json:"upgrade,omitempty"`
 }
 
 // ToolSpec: one command-line program. Exactly one of archive and npm.
@@ -187,8 +177,10 @@ type Dependency struct {
 	Version string `json:"version,omitempty"`
 }
 
-// Exports: extension points it opens to other extensions: they contribute under contributes["<this id>.<point id>"]
-// and depend on it.
+// Exports: extension points it opens to other extensions: they contribute under contributes["<this id>.<point id>"].
+// Contributing is optional and does not require depends: when the owner is absent, disabled, unready, lacks the point
+// or rejects an item's schema, the contributor stays ready and the registration is simply not delivered. If the owner
+// is listed in depends, those same cases block the contributor with needs_setup as before.
 type Exports struct {
 	ExtensionPoints []ExportedPoint `json:"extension_points"`
 }
@@ -1091,6 +1083,23 @@ type OutboundItem struct {
 	// The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
 	// in outbound.schema.json.
 	Surfaces []string `json:"surfaces"`
+	// Optional binding of this provider's stable annotation codes (the codes it returns in outbound.prepare) to the
+	// neutral card hint categories Core renders. The hint is only attached when a prepare result for a declared surface
+	// returns that code; Core never derives it from the provider response. A code omitted here carries no card
+	// suggestion. The message categories require the message surface and the document category requires the document
+	// surface.
+	AnnotationHints []OutboundAnnotationHint `json:"annotation_hints,omitempty"`
+}
+
+// OutboundAnnotationHint: one provider annotation code bound to a neutral card hint category for one outbound
+// surface. Codes are provider-owned machine identifiers; the category is Core's fixed presentation vocabulary. The
+// hub rejects a hint whose surface mismatch with the declaring item and duplicate codes for the same surface.
+type OutboundAnnotationHint struct {
+	// The annotation code this extension returns in outbound.prepare results.
+	Code string `json:"code"`
+	// Neutral card category: missing_decision_ask and dialect_residual bind to the message surface, referenced_doc_stale
+	// to the document surface.
+	Hint string `json:"hint"`
 }
 
 // MemorySourceItem: the extension's memory, read by the manager one entry at a time (memory.entries;
@@ -1807,13 +1816,15 @@ type ChannelCapabilities struct {
 	ImagesIn bool `json:"images_in,omitempty"`
 	// It can send pictures: the hub puts an answer's pictures in channel.send's images instead of leaving them as
 	// Markdown in the text.
-	ImagesOut bool   `json:"images_out,omitempty"`
-	FilesIn   bool   `json:"files_in,omitempty"`
-	VoiceIn   bool   `json:"voice_in,omitempty"`
-	Format    string `json:"format,omitempty"`
-	MaxText   int    `json:"max_text,omitempty"`
-	Asks      string `json:"asks,omitempty"`
-	Push      bool   `json:"push,omitempty"`
+	ImagesOut bool `json:"images_out,omitempty"`
+	FilesIn   bool `json:"files_in,omitempty"`
+	// It can send files: the hub puts an answer's local files in channel.send's files instead of leaving them as text.
+	FilesOut bool   `json:"files_out,omitempty"`
+	VoiceIn  bool   `json:"voice_in,omitempty"`
+	Format   string `json:"format,omitempty"`
+	MaxText  int    `json:"max_text,omitempty"`
+	Asks     string `json:"asks,omitempty"`
+	Push     bool   `json:"push,omitempty"`
 	// It only replies to incoming messages or triggers and cannot send unsolicited proactive messages without reply_to;
 	// testing checks connectivity instead of calling channel.send.
 	ReplyOnly bool `json:"reply_only,omitempty"`
@@ -7092,6 +7103,8 @@ type ConnectorAction struct {
 	// "markdown": the card draws the text as Markdown, strictly (a link shows its address, a picture never loads). Empty
 	// or any other value: the text as written.
 	Format string `json:"format,omitempty"`
+	// Optional canonical outbound message preview for the approval card.
+	Preview *ApprovalMessagePreview `json:"preview,omitempty"`
 }
 
 // ConnectorDescribeResult: actions.describe: the card's action and its full content. No network; an error refuses the
@@ -7099,9 +7112,69 @@ type ConnectorAction struct {
 type ConnectorDescribeResult struct {
 	Action  ConnectorAction `json:"action"`
 	Summary string          `json:"summary"`
+	// Optional canonical outbound message preview for the approval card.
+	Preview *ApprovalMessagePreview `json:"preview,omitempty"`
 	// Optional short-lived single-use credential returned only when approval_protocol was negotiated and the extension's
 	// own guard checks passed. Ignored unless the hub also authorizes guarded auto-confirm for this call.
 	AutoConfirm *ConnectorAutoConfirm `json:"auto_confirm,omitempty"`
+}
+
+// ApprovalMessagePreview: canonical preview of the message an outward write sends; all fields are optional and an
+// older hub ignores them.
+type ApprovalMessagePreview struct {
+	Channel   string `json:"channel,omitempty"`
+	Operation string `json:"operation,omitempty"`
+	// Resolved chat, group or DM name when available.
+	TargetName   string                    `json:"target_name,omitempty"`
+	TargetID     ApprovalMessageTargetID   `json:"target_id,omitempty"`
+	TargetKind   ApprovalMessageTargetKind `json:"target_kind,omitempty"`
+	Subject      string                    `json:"subject,omitempty"`
+	ReplyTo      string                    `json:"reply_to,omitempty"`
+	ReplyPreview string                    `json:"reply_preview,omitempty"`
+	Mentions     []string                  `json:"mentions,omitempty"`
+	// Attachment names when present.
+	Attachments    []string `json:"attachments,omitempty"`
+	SenderKey      string   `json:"sender_key,omitempty"`
+	SenderLabel    string   `json:"sender_label,omitempty"`
+	SenderIdentity string   `json:"sender_identity,omitempty"`
+	BodyFormat     string   `json:"body_format,omitempty"`
+	// Message body preserving newlines.
+	Body       string `json:"body,omitempty"`
+	BodySha256 string `json:"body_sha256,omitempty"`
+	Editable   bool   `json:"editable,omitempty"`
+	// True only if body exceeded the transport cap.
+	Truncated        bool   `json:"truncated,omitempty"`
+	TruncationReason string `json:"truncation_reason,omitempty"`
+	OriginalRunes    int    `json:"original_runes,omitempty"`
+}
+
+// ApprovalMessageTargetID: the chat an outward approval message goes to: a conversation_id or a receive_id.
+type ApprovalMessageTargetID string
+
+// String returns the ID as it is on the wire.
+func (v ApprovalMessageTargetID) String() string { return string(v) }
+
+// ApprovalMessageTargetKind: what kind of chat an outward approval message goes to. Empty or unrecognized values
+// decode as unknown and never reject the whole preview.
+// A value this side does not know keeps its raw string and is not Valid.
+type ApprovalMessageTargetKind string
+
+const (
+	ApprovalMessageTargetKindGroup ApprovalMessageTargetKind = "group"
+	ApprovalMessageTargetKindDm    ApprovalMessageTargetKind = "dm"
+	ApprovalMessageTargetKindTopic ApprovalMessageTargetKind = "topic"
+)
+
+// ApprovalMessageTargetKinds are the values of ApprovalMessageTargetKind, in order.
+var ApprovalMessageTargetKinds = []ApprovalMessageTargetKind{ApprovalMessageTargetKindGroup, ApprovalMessageTargetKindDm, ApprovalMessageTargetKindTopic}
+
+// Valid reports whether v is one of ApprovalMessageTargetKinds.
+func (v ApprovalMessageTargetKind) Valid() bool {
+	switch v {
+	case ApprovalMessageTargetKindGroup, ApprovalMessageTargetKindDm, ApprovalMessageTargetKindTopic:
+		return true
+	}
+	return false
 }
 
 // ConnectorDoParams: actions.do, only once the hub's gate let the write through: the very args of the card, and the
@@ -7529,6 +7602,9 @@ type ConnectorInboxThing struct {
 	At                    time.Time `json:"at,omitzero"`
 	// Marks the newest move: a different last adds to the open item.
 	Last string `json:"last,omitempty"`
+	// True only when last is a strictly increasing decimal position within this thread, including values from previous
+	// connector versions. Omit for unordered or mixed cursors.
+	LastIsPosition bool `json:"last_is_position,omitempty"`
 	// The previous connector program's cursor for this activity. An open item still holding it can take last without
 	// counting a move.
 	LegacyLast string `json:"legacy_last,omitempty"`
@@ -8823,9 +8899,14 @@ type ChannelSendParams struct {
 	Kind         string `json:"kind"`
 	// The owner's message it answers (ChannelMessage.id).
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Experimental. This answer reports progress while the conversation still supervises open work.
+	WorkPending bool `json:"work_pending,omitempty"`
 	// Pictures to send after text, in order, to a channel with capabilities.images_out only: JPEG or PNG of at most 3 MB
 	// each. text may then be empty. They belong to this ref: sent once with it, like the text.
 	Images []ChannelBlob `json:"images,omitempty"`
+	// Files to send after text and images, in order, to a channel with capabilities.files_out only: at most 4 files per
+	// answer and at most 16 MiB each. text may then be empty. They belong to this ref: sent once with it, like the text.
+	Files []ChannelBlob `json:"files,omitempty"`
 	// The buttons under a question (kind ask), to a channel with capabilities.asks buttons only. text asks the question
 	// in full, so it still reads without them.
 	Ask *ChannelAsk `json:"ask,omitempty"`
@@ -8843,6 +8924,9 @@ type ChannelAsk struct {
 // ChannelSendResult: channel.send's answer: the chat app's id of what was sent, for channel.edit.
 type ChannelSendResult struct {
 	MessageID string `json:"message_id,omitempty"`
+	// Experimental. Return this opaque, account-scoped receipt for a pending answer to opt into a receipt-only
+	// channel.edit. Reuse it for retries and split pieces of the same reply.
+	WorkReceipt string `json:"work_receipt,omitempty"`
 }
 
 // ChannelPressStatus: what became of a press. answered: it counted. processing: it was taken and its result is not
@@ -8908,13 +8992,15 @@ type ChannelTypingParams struct {
 	On           bool   `json:"on"`
 }
 
-// ChannelEditParams: channel.edit (capabilities.progress, or capabilities.asks buttons): replace the text of a
-// message sent before. On a message sent with ask it also removes the buttons: the question is over and text says how
-// it ended.
+// ChannelEditParams: channel.edit replaces the text of a previous message (progress or asks buttons) and removes any
+// question buttons. A program that issued a work receipt also accepts a receipt-only edit to finish the original
+// indicator without changing message content.
 type ChannelEditParams struct {
 	Contribution string `json:"contribution"`
-	MessageID    string `json:"message_id"`
-	Text         string `json:"text"`
+	MessageID    string `json:"message_id,omitempty"`
+	Text         string `json:"text,omitempty"`
+	// Only the opaque receipt issued by this channel. Retrying the same receipt has no further effect.
+	WorkReceipt string `json:"work_receipt,omitempty"`
 }
 
 // KBImportCheckpointParams: the host selects the provider, source, account and chat for this import.
@@ -9279,6 +9365,8 @@ type KBDetail struct {
 	ProjectMode string              `json:"project_mode,omitempty"`
 	Freshness   *KBProjectFreshness `json:"freshness,omitempty"`
 	Sources     []KBProjectSource   `json:"sources,omitempty"`
+	// How project summaries update; omitted when they update automatically.
+	SummaryPolicy string `json:"summary_policy,omitempty"`
 }
 
 // KBSpeakerState: speaker separation state of a hub-transcribed meeting.
@@ -10538,8 +10626,11 @@ type SupervisorProjectionCounts struct {
 	Stuck     int `json:"stuck"`
 	Review    int `json:"review"`
 	UserCheck int `json:"user_check,omitempty"`
-	Waiting   int `json:"waiting,omitempty"`
-	Planned   int `json:"planned"`
+	// Open owner decisions listed under Can wait (deferred for the briefing), not counted in needs_you (U8
+	// listed-not-counted). Absent from an older hub and when zero.
+	CanWait int `json:"can_wait,omitempty"`
+	Waiting int `json:"waiting,omitempty"`
+	Planned int `json:"planned"`
 }
 
 type SupervisorProjectionAgent struct {
@@ -11382,11 +11473,11 @@ type AssistantEntryScopeFilter struct {
 }
 
 type AssistantEntryDecision struct {
-	Options    []string        `json:"options"`
-	Selected   []string        `json:"selected"`
-	Rejected   []string        `json:"rejected"`
-	Reason     string          `json:"reason"`
-	Reversible json.RawMessage `json:"reversible"`
+	Options    []string                   `json:"options"`
+	Selected   []string                   `json:"selected"`
+	Rejected   []string                   `json:"rejected"`
+	Reason     string                     `json:"reason"`
+	Reversible AssistantEntryNullableBool `json:"reversible"`
 }
 
 // AssistantMemoryEntryID: an extension-local memory.entries id, without the hub's memory-extension: prefix.
@@ -11445,18 +11536,18 @@ type AssistantMemoryDeliveriesResult struct {
 }
 
 type AssistantLedgerEntry struct {
-	ID         string               `json:"id"`
-	Type       string               `json:"type"`
-	Text       string               `json:"text"`
-	Quote      string               `json:"quote"`
-	Source     AssistantEntrySource `json:"source"`
-	RelayedVia []string             `json:"relayed_via"`
-	Scope      AssistantEntryScope  `json:"scope"`
-	At         time.Time            `json:"at"`
-	ExpiresAt  json.RawMessage      `json:"expires_at"`
-	Supersedes string               `json:"supersedes"`
-	Trust      string               `json:"trust"`
-	Status     string               `json:"status"`
+	ID         string                     `json:"id"`
+	Type       string                     `json:"type"`
+	Text       string                     `json:"text"`
+	Quote      string                     `json:"quote"`
+	Source     AssistantEntrySource       `json:"source"`
+	RelayedVia []string                   `json:"relayed_via"`
+	Scope      AssistantEntryScope        `json:"scope"`
+	At         time.Time                  `json:"at"`
+	ExpiresAt  AssistantEntryNullableTime `json:"expires_at"`
+	Supersedes string                     `json:"supersedes"`
+	Trust      string                     `json:"trust"`
+	Status     string                     `json:"status"`
 	// The publisher. Reserved values are "user" (the owner, including an owner write on the extension's app screen),
 	// "agent", "import" and the legacy managed-rulebook curator id. A managed factbook self-write is stamped by the hub
 	// with the calling extension's authenticated id (the manifest id, a lowercase slug of at most 32 characters); the
@@ -13576,12 +13667,15 @@ type MemoryEntriesParams struct {
 	Contribution string `json:"contribution"`
 	// At most this many entries on the page (the manager asks 200). Only a cap: the program ends a page early, with
 	// has_more and after, so the answer stays within 1 MB.
-	Limit    int      `json:"limit"`
-	Space    string   `json:"space,omitempty"`
-	Domain   string   `json:"domain,omitempty"`
-	Query    string   `json:"query,omitempty"`
-	Projects []string `json:"projects,omitempty"`
-	Layers   []string `json:"layers,omitempty"`
+	Limit  int    `json:"limit"`
+	Space  string `json:"space,omitempty"`
+	Domain string `json:"domain,omitempty"`
+	Query  string `json:"query,omitempty"`
+	// Negotiated v2 only. Explicit main-space worker search across shared projects. Requires shared visibility and no
+	// project filters.
+	AllSharedProjects bool     `json:"all_shared_projects,omitempty"`
+	Projects          []string `json:"projects,omitempty"`
+	Layers            []string `json:"layers,omitempty"`
 	// The authoritative platform caller scene for scene-scoped reads; omitted for unfiltered full-pool sync.
 	CallerScene MemoryCallerScene `json:"caller_scene,omitempty"`
 	// Optional explicit privacy tiers granted when caller_scene is third_party_ext; ignored for other scenes.
@@ -13598,6 +13692,8 @@ type MemoryEntriesParams struct {
 type MemoryEntriesResult struct {
 	Entries []MemoryEntry `json:"entries"`
 	Tagged  bool          `json:"tagged"`
+	// True on every page acknowledging an all_shared_projects request, including empty answers.
+	AllSharedProjects bool `json:"all_shared_projects,omitempty"`
 	// Another page follows; ask again with after. When true, after must be set: true with an empty after counts as the
 	// end of the entries.
 	HasMore bool `json:"has_more"`
@@ -13662,7 +13758,9 @@ type MemoryEntry struct {
 	Who *MemoryWho `json:"who,omitempty"`
 	// Optional validity window (start and end, a date or an event that closes the window), with the same three-way mode.
 	// Left out: no time condition and current behavior unchanged. A malformed block, a bad date or an unknown enum is
-	// ignored as the when dimension alone; the entry, where and who are kept.
+	// ignored as the when dimension alone; the entry, where and who are kept. An explicit todo_closed end that fails
+	// validation, including a block whose other fields have a JSON type error, keeps an unresolvable close constraint
+	// with any invalid ref cleared so the entry hides when applicability filtering is on.
 	When *MemoryWhen `json:"when,omitempty"`
 }
 
@@ -13768,8 +13866,9 @@ type MemoryWho struct {
 
 // MemoryWhenEnd: the end of a validity window. Give date at day (YYYY-MM-DD), month (YYYY-MM) or year (YYYY)
 // precision, or event with todo_closed when the window ends when a to-do closes (ref is the optional stable to-do id,
-// label its short title); the extension settles the calendar date once the event arrives. date and event are
-// alternatives; an end block with neither is malformed.
+// label its short title; with applicability filtering on, an omitted, unresolved, unknown or closed referenced to-do
+// hides the entry); the extension settles the calendar date once the event arrives. date and event are alternatives;
+// an end block with neither is malformed.
 type MemoryWhenEnd struct {
 	Date  string `json:"date,omitempty"`
 	Event string `json:"event,omitempty"`
@@ -13784,7 +13883,8 @@ type MemoryWhenEnd struct {
 // statement such as 'from now on' is a time stance, not a place scope); unstated means the entry says nothing about
 // time and it never retires by age. start and end.date use YYYY, YYYY-MM or YYYY-MM-DD. With the opt-in applicability
 // assembly switch on, the hub drops an entry whose start is in the future, whose end date has elapsed or whose
-// referenced to-do is closed; an unresolved to-do ref stays open. Off or absent, the block never filters.
+// referenced to-do is not confirmed open; ref may be omitted, but an omitted, unresolved, unknown or closed reference
+// hides the entry. Off or absent, the block never filters.
 type MemoryWhen struct {
 	Mode string `json:"mode"`
 	// The window's start at day, month or year precision; left out when the entry has no stated start.
@@ -17273,7 +17373,6 @@ func (v requiredJSONView) MarshalJSON() ([]byte, error) {
 // newDef makes a value of each definition, for tests that read examples by definition name.
 var newDef = map[string]func() any{
 	"Manifest":                            func() any { return new(Manifest) },
-	"HostIntegrationSpec":                 func() any { return new(HostIntegrationSpec) },
 	"ToolSpec":                            func() any { return new(ToolSpec) },
 	"ToolCheck":                           func() any { return new(ToolCheck) },
 	"ToolArchive":                         func() any { return new(ToolArchive) },
@@ -17331,6 +17430,7 @@ var newDef = map[string]func() any{
 	"CloudCustomAction":                   func() any { return new(CloudCustomAction) },
 	"TerminalSessionItem":                 func() any { return new(TerminalSessionItem) },
 	"OutboundItem":                        func() any { return new(OutboundItem) },
+	"OutboundAnnotationHint":              func() any { return new(OutboundAnnotationHint) },
 	"MemorySourceItem":                    func() any { return new(MemorySourceItem) },
 	"RepositoryLinkLabel":                 func() any { return new(RepositoryLinkLabel) },
 	"RoutineFactsItem":                    func() any { return new(RoutineFactsItem) },
@@ -17648,6 +17748,7 @@ var newDef = map[string]func() any{
 	"ConnectorToolImage":                  func() any { return new(ConnectorToolImage) },
 	"ConnectorAction":                     func() any { return new(ConnectorAction) },
 	"ConnectorDescribeResult":             func() any { return new(ConnectorDescribeResult) },
+	"ApprovalMessagePreview":              func() any { return new(ApprovalMessagePreview) },
 	"ConnectorDoParams":                   func() any { return new(ConnectorDoParams) },
 	"ConnectorRecallParams":               func() any { return new(ConnectorRecallParams) },
 	"ConnectorRecallResult":               func() any { return new(ConnectorRecallResult) },

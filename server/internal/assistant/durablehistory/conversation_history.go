@@ -114,6 +114,10 @@ func (c *Component) DurableRead(ctx context.Context) (context.Context, context.C
 // historyDurableReadFailed logs a durable read that ran out of its own bound while the reader still had time: the
 // database, not the reader, was slow, and the answer comes from the source instead.
 func (c *Component) historyDurableReadFailed(ctx, read context.Context, h *db.ConversationHistory, what string, err error) {
+	// ErrConversationHistoryChanged is an expected concurrent-write conflict, not a slow database timeout.
+	if errors.Is(err, db.ErrConversationHistoryChanged) {
+		return
+	}
 	if ctx.Err() == nil && read.Err() != nil {
 		c.host.Logf("assistant: durable history %s for %s/%s took over its bound: %v; reading the source", what, h.MachineID, h.SessionID, err)
 		if hold := c.history.pressure.Failed(c.historyNow()); hold > 0 {
@@ -222,6 +226,8 @@ func (c *Component) historyAfter(ctx context.Context, machine, sid string, after
 	err := c.Source(read, machine, assistantwire.DeviceSessionItems, map[string]any{
 		"session_id": sid, "after_seq": after, "limit": 500, "lazy_images": true,
 	}, &page)
+	page.Items = proto.WithoutMemoryInjections(page.Items)
+	page.TurnOrigin = page.TurnOrigin.WithoutMemoryInjections()
 	return page, err
 }
 
@@ -394,6 +400,31 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 			if out, ok := s.historyUserInputs(ctx, st, h, p); ok {
 				return out, true, nil
 			}
+			// On an active conversation whose durable copy is slightly behind (dirty or newer c.Rev),
+			// catch up with a small bounded after_seq delta first so user_inputs=1 can be served from
+			// Postgres navigation projection instead of falling back to a full-file cold scan on the node.
+			if !frozenCovered && !histguard.HasFrozenSegment(ctx) && p.Before == nil &&
+				h.History != "" && h.TailSeq != nil && *h.TailSeq > 0 &&
+				logread.Covers(h.Coverage, 0, *h.TailSeq) && !s.MachineOffline(ctx, machine) {
+				if listedSession, listedOK := s.host.ListedSession(ctx, machine, p.SessionID); listedOK &&
+					(listedSession.Rev > 0 && (h.Revision != listedSession.Rev || s.dirty(searchKey{machine, p.SessionID}))) {
+					res := s.catchUpHistoryDelta(ctx, st, machine, p.SessionID, h)
+					if res.kind == deltaPersisted && res.updated != nil && !res.commitPending {
+						h = res.updated
+						if res.summaryPending {
+							s.Wake()
+						} else {
+							s.noteDeltaSynced(searchKey{machine, p.SessionID}, res.change, res.revision)
+						}
+						s.startDeltaUpgrade(ctx, st, machine, p.SessionID, h, res)
+						if out, ok := s.historyUserInputs(ctx, st, h, p); ok {
+							return out, true, nil
+						}
+					} else if res.kind == deltaSourceError && ctx.Err() != nil {
+						return nil, true, ctx.Err()
+					}
+				}
+			}
 		}
 		return nil, false, nil
 	}
@@ -422,7 +453,9 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 		if err != nil || row == nil || !row.Complete || isIncompleteExternalToolRow(row.Item) {
 			return nil, false, nil
 		}
-		var result any = row.Item
+		item := row.Item
+		item.MemoryInjections = nil
+		var result any = item
 		if method == "session.image" {
 			if row.Item.Image == nil || row.Item.Image.Data == "" {
 				return nil, false, nil
@@ -593,7 +626,8 @@ func FinalizePage(page Page, p Params) Page {
 	if p.LazyImages && page.TurnOrigin != nil {
 		page.TurnOrigin = withoutTurnOriginImageData(page.TurnOrigin)
 	}
-	page.Items = finalizeItems(page.Items, p, tailTruncated)
+	page.TurnOrigin = page.TurnOrigin.WithoutMemoryInjections()
+	page.Items = proto.WithoutMemoryInjections(finalizeItems(page.Items, p, tailTruncated))
 	return page
 }
 
@@ -689,8 +723,8 @@ func (c *Component) SharedRead(ctx context.Context, machine string, params map[s
 		err = c.Source(readCtx, machine, assistantwire.DeviceSessionItems, params, &read)
 		return read, err
 	}, func(shared Page) Page {
-		shared.Items = slices.Clone(shared.Items) // folded and stripped per request afterwards
-		shared.TurnOrigin = shared.TurnOrigin.Clone()
+		shared.Items = proto.WithoutMemoryInjections(slices.Clone(shared.Items)) // folded and stripped per request afterwards
+		shared.TurnOrigin = shared.TurnOrigin.Clone().WithoutMemoryInjections()
 		return shared
 	})
 }
@@ -797,6 +831,7 @@ func isIncompleteExternalToolRow(it proto.Item) bool {
 
 func historyItem(row logwire.Item, h *db.ConversationHistory) proto.Item {
 	it := row.Item
+	it.MemoryInjections = nil
 	if row.Complete && isIncompleteExternalToolRow(it) {
 		it.FullSize = max(it.FullSize, len(it.Text))
 		row.Complete = false
@@ -860,9 +895,17 @@ func (c *Component) historyPage(ctx context.Context, st PageStore, h *db.Convers
 		read = logread.WithTurnWindow(read, min(p.Turns, 10))
 	}
 	rows, err := st.ConversationItems(read, h.MachineID, h.SessionID, h.History, from, through, limit, newest)
+	if errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil && read.Err() == nil {
+		// A background sync or summary update touched conversation_histories between batches of the same
+		// generation; retry once from a fresh checkpoint before falling back to a full source RPC.
+		rows, err = st.ConversationItems(read, h.MachineID, h.SessionID, h.History, from, through, limit, newest)
+	}
+	readErr := read.Err()
 	cancel()
 	if err != nil {
-		c.historyDurableReadFailed(ctx, read, h, "page", err)
+		if readErr != nil {
+			c.historyDurableReadFailed(ctx, read, h, "page", err)
+		}
 		return Page{}, false, false, false
 	}
 	windowRows := rows
@@ -1088,6 +1131,10 @@ func (s *Component) historyUserInputs(ctx context.Context, st PageStore, h *db.C
 	if navStore, ok := st.(navigationIndexStore); ok {
 		res, err := navStore.ConversationNavigationIndex(read, h.MachineID, h.SessionID, h.History, end,
 			p.MetaOnly, p.Highlights, p.PendingToolUseIDs, p.StarredItemIDs)
+		if errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil && read.Err() == nil {
+			res, err = navStore.ConversationNavigationIndex(read, h.MachineID, h.SessionID, h.History, end,
+				p.MetaOnly, p.Highlights, p.PendingToolUseIDs, p.StarredItemIDs)
+		}
 		if err != nil {
 			if errors.Is(err, db.ErrConversationHistoryChanged) {
 				return nil, false
@@ -1426,6 +1473,7 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 			return db.ErrConversationHistoryChanged
 		}
 	}
+	items = proto.WithoutMemoryInjections(items)
 	return st.PutConversationPage(persistCtx, db.ConversationPage{MachineID: machine, SessionID: sid, History: history, ExpectedHistory: expected,
 		Revision: revision, FromSeq: from, ThroughSeq: through, Tail: tail, ClearFloorSeq: page.ClearFloorSeq, Items: items})
 }

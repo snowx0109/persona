@@ -1,10 +1,12 @@
 import Foundation
 import Observation
+import PersonaAppCore
 import PersonaModuleAPI
 #if canImport(UIKit)
 import UIKit
 #endif
 import PersonaWire
+import PersonaExtensionWire
 
 /// One group of paired hubs as the app runs it (docs/protocol/multi-hub.md): its socket, the hello of the hub it is on, and the
 /// per-hub things that came with it. The default group's link is the only one until a second group is paired.
@@ -216,7 +218,8 @@ final class HubLink: Identifiable {
     /// A new socket must supply its own grants, even when it reuses the same credential.
     private var awaitingHello = true
     var isAwaitingHello: Bool { awaitingHello }
-    var currentFeatures: Set<String> { !awaitingHello && surfaceCapabilitiesConfig == config ? features : [] }
+    private var hasCurrentHello: Bool { !awaitingHello && surfaceCapabilitiesConfig == config }
+    var currentFeatures: Set<String> { hasCurrentHello ? features : [] }
 
     func awaitModuleHello() -> Bool {
         guard !awaitingHello else { return false }
@@ -225,14 +228,14 @@ final class HubLink: Identifiable {
     }
 
     var loadsHealth: Bool { currentFeatures.loadsHealth }
+    var allowsPhoneHealth: Bool { currentFeatures.allowsPhoneHealth }
     var api: APIClient {
         var c = APIClient(config: config, group: group)
         c.requestRoute = { [weak live] in try await live?.waitForRoute() }
         c.extensionsAPI = hello.features.isEmpty ? Self.remembersExtensions(group) : features.contains("extensions")
-        let helloRoutes = TaskRouteFeatures(features)
-        c.helloTaskRouteFeatures = helloRoutes
+        if hasCurrentHello { c.helloTaskRouteFeatures = TaskRouteFeatures(features) }
         if let roster = managerRoster() {
-            let routes = roster.taskRouteFeatures(hello: helloRoutes)
+            let routes = roster.taskRouteFeatures(hello: c.helloTaskRouteFeatures)
             TaskRouteCapabilities.apply(managers: routes.managers, defaultManager: routes.defaultManager, to: &c)
         }
         c.sessionLookup = features.contains("sessions_lookup")
@@ -345,7 +348,7 @@ final class HubLink: Identifiable {
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
         let ext = f.contains("extensions")
-        if !f.isEmpty, ext != Self.remembersExtensions(group) { UserDefaults.standard.set(ext, forKey: "hubExtensionsAPI." + group) }
+        if !f.isEmpty { UserDefaults.standard.setPref(ext, for: .hubExtensionsAPI(group: group)) }
         if !f.isEmpty { SideFold.remember(f.contains(SideFold.feature), group: group) }
         if !f.isEmpty { TaskRouteCapabilities.remember(hello: f, group: group) }
         if !f.isEmpty { TodosV1.shared.heard(TodoFeatures(f), from: group) }
@@ -534,6 +537,7 @@ extension AppModel {
         linksSuspendedPathGeneration = nil
         addressBoard.cameToFront(at: .now) // probes from now on say what they came to (#11390)
         TodoStore.shared.cameToFront() // the first conversation opening reads the task list (#41256)
+        ExtensionDeclarations.changed() // what the extensions declare is read again (#41159)
         reportGroups() // a period in front begins for Developing Persona's connection tally
         for link in links {
             link.live.suspended = false
@@ -1039,7 +1043,7 @@ extension AppModel {
             // Keep HealthKit background observers registered across background link suspension;
             // they are revoked only on an explicit hello without Health, unpair, or local toggle off.
         }
-        if expired, !link.features.isDisjoint(with: ["module.health", "module.recording"]) {
+        if expired, !link.features.isDisjoint(with: ["module.health", "module.recording", "phone_health"]) {
             syncExtensionSurfaces()
             pushWatchConfigs()
         }
@@ -1220,7 +1224,7 @@ extension AppModel {
             guard let primary = registry.primary(group), let link = link(group),
                   link.surfaceCapabilitiesConfig == primary.config else { return nil }
             // Other capabilities keep their offline behavior. Opt-in grants expire with the socket.
-            let grants: Set<String> = ["module.health", "module.recording"]
+            let grants: Set<String> = ["module.health", "module.recording", "phone_health"]
             return (group, link.features.subtracting(grants.subtracting(link.currentFeatures)).sorted())
         })
     }

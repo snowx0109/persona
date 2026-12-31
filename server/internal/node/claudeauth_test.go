@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+
 	"context"
 	"encoding/json"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // authNode is a node in the fake home fakeClaudeHome made, its claude at version (cached, as the self-check reads it).
@@ -196,9 +199,8 @@ exit 1
 	n := authNode(t, "2.1.308")
 	n.state = newState()
 
-	n.paths = map[string]string{}
-	n.cdirs = newClaudeDirs()
-	n.cdirs.scan = func() map[int]procEnv { return nil }
+	n.localTranscripts.Paths().Replace(map[string]string{}, nil)
+	testSetScan(n, func() map[int]claude.ProcEnv { return nil })
 	private := filepath.Join(n.dir, "profiles", "claude")
 	if err := os.MkdirAll(private, 0o700); err != nil {
 		t.Fatal(err)
@@ -505,7 +507,7 @@ func TestClaudeAuthStatusAssistantScopedNode(t *testing.T) {
 		}
 	}
 	t.Setenv("PERSONA_HOME", workDir)
-	t.Setenv(nodeSessionDirEnv, scopeDir)
+	t.Setenv(usagemeterlocal.NodeSessionDirEnv, scopeDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", scopedClaude)
 	t.Setenv("CODEX_HOME", scopedCodex)
 	scope, err := readNodeSessionScope(f.home, workDir)
@@ -641,7 +643,7 @@ exit 1
 		}
 	}
 	t.Setenv("PERSONA_HOME", workDir)
-	t.Setenv(nodeSessionDirEnv, scopeDir)
+	t.Setenv(usagemeterlocal.NodeSessionDirEnv, scopeDir)
 	t.Setenv("CLAUDE_CONFIG_DIR", scopedClaude)
 	t.Setenv("CODEX_HOME", scopedCodex)
 	scope, err := readNodeSessionScope(f.home, workDir)

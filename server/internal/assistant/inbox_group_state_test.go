@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
+	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -38,12 +40,12 @@ type inboxGroupStateContent struct {
 	Sender  string
 }
 
-func inboxGroupStateContentOf(it *InboxItem) inboxGroupStateContent {
+func inboxGroupStateContentOf(it *record.InboxItem) inboxGroupStateContent {
 	return inboxGroupStateContent{Title: it.Title, Summary: it.Summary, Reason: it.Reason, Tier: it.Tier,
 		Count: it.Count, Meta: string(it.Meta), Rules: it.Rules, Preview: it.Preview, Sender: it.Sender}
 }
 
-func assertInboxGroupStateContent(t *testing.T, before inboxGroupStateContent, it *InboxItem) {
+func assertInboxGroupStateContent(t *testing.T, before inboxGroupStateContent, it *record.InboxItem) {
 	t.Helper()
 	after := inboxGroupStateContentOf(it)
 	for _, check := range []struct{ name, before, after string }{
@@ -70,23 +72,23 @@ func inboxGroupStateTestHub(t *testing.T, twinEnabled bool) *inboxHub {
 	return h
 }
 
-func inboxGroupStateTestItem(h *inboxHub, id string, withConversation bool) *InboxItem {
+func inboxGroupStateTestItem(h *inboxHub, id string, withConversation bool) *record.InboxItem {
 	now := time.Date(2026, 11, 13, 6, 0, 0, 0, time.UTC)
-	it := &InboxItem{
+	it := &record.InboxItem{
 		ID: id, Source: inboxGroupStateSource, Kind: KindGroup,
 		Title: "Original title", Sender: "Original sender", Preview: "Original preview",
 		Count: 7, StartedAt: now.Add(-time.Hour), UpdatedAt: now,
-		Tier: TierAction, Summary: "Original summary", Reason: "Original reason",
+		Tier: record.TierAction, Summary: "Original summary", Reason: "Original reason",
 		Last: inboxGroupStateLast, TriagedAt: inboxGroupStateLast, TriagedBy: "model",
 		Context: "Original context", Rules: "Original source rules",
 		Meta:     json.RawMessage(`{"messages":["m10"],"owner":"original"}`),
 		Group:    &InboxGroup{Connector: inboxGroupStateSource, Thread: inboxGroupStateThread},
-		Chain:    []InboxChainEntry{{ID: "c1", At: now, Kind: ChainReceived, Text: "Original received step"}},
+		Chain:    []record.InboxChainEntry{{ID: "c1", At: now, Kind: record.ChainReceived, Text: "Original received step"}},
 		ChainSeq: 1,
 	}
 	if withConversation {
-		it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "session-1", Of: inboxGroupStateLast}
-		it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone,
+		it.Agent = &record.InboxAgent{State: record.AgentRunning, MachineID: "server", SessionID: "session-1", Of: inboxGroupStateLast}
+		it.Handling = &InboxHandling{Owner: record.HandlingOwner, State: record.HandlingDone,
 			MachineID: "server", SessionID: "session-1", Since: &now}
 	}
 	h.Service.inbox.Hold()
@@ -96,7 +98,7 @@ func inboxGroupStateTestItem(h *inboxHub, id string, withConversation bool) *Inb
 }
 
 // inboxGroupStateReport deliberately carries replacement content: only read, done, at and last may be read.
-func inboxGroupStateReport(it *InboxItem, read bool, done string) connector.InboxThing {
+func inboxGroupStateReport(it *record.InboxItem, read bool, done string) connector.InboxThing {
 	thread := ""
 	if it.Group != nil {
 		thread = it.Group.Thread
@@ -116,27 +118,27 @@ func inboxGroupStateTestSource() assistantwire.InboxSource {
 	return assistantwire.InboxSource{ID: inboxGroupStateSource, Name: "Example chat", Group: true}
 }
 
-func inboxGroupStateSelfReplies(it *InboxItem) []InboxChainEntry {
-	var out []InboxChainEntry
+func inboxGroupStateSelfReplies(it *record.InboxItem) []record.InboxChainEntry {
+	var out []record.InboxChainEntry
 	for _, entry := range it.Chain {
-		if entry.Kind == ChainSelfReplied {
+		if entry.Kind == record.ChainSelfReplied {
 			out = append(out, entry)
 		}
 	}
 	return out
 }
 
-func requireInboxGroupStateChange(t *testing.T, rest []connector.InboxThing, changed []*InboxItem, it *InboxItem) {
+func requireInboxGroupStateChange(t *testing.T, rest []connector.InboxThing, changed []ledger.Ref, want ledger.Ref) {
 	t.Helper()
 	if len(rest) != 0 {
 		t.Fatalf("state reports left as ordinary things: %+v", rest)
 	}
-	if len(changed) != 1 || changed[0] != it {
-		t.Fatalf("changed = %+v, want only %s", changed, it.ID)
+	if len(changed) != 1 || changed[0] != want {
+		t.Fatalf("changed = %+v, want only %s", changed, want.ID())
 	}
 }
 
-func requireInboxGroupStateIgnored(t *testing.T, rest []connector.InboxThing, changed []*InboxItem) {
+func requireInboxGroupStateIgnored(t *testing.T, rest []connector.InboxThing, changed []ledger.Ref) {
 	t.Helper()
 	if len(rest) != 0 {
 		t.Fatalf("state reports left as ordinary things: %+v", rest)
@@ -146,7 +148,7 @@ func requireInboxGroupStateIgnored(t *testing.T, rest []connector.InboxThing, ch
 	}
 }
 
-func requireInboxGroupStatePending(t *testing.T, it *InboxItem, name, text string) {
+func requireInboxGroupStatePending(t *testing.T, it *record.InboxItem, name, text string) {
 	t.Helper()
 	if it.Agent == nil || len(it.Agent.Pending) != 1 {
 		t.Fatalf("pending notes = %+v, want one %s", it.Agent, name)
@@ -162,13 +164,13 @@ func requireInboxGroupStatePending(t *testing.T, it *InboxItem, name, text strin
 func TestInboxGroupStateHandledRepliedNotifiesOnce(t *testing.T) {
 	h := inboxGroupStateTestHub(t, true)
 	h.f.hello.Owner = "示例用户"
-	setSettings(t, h.Service, func(v *Settings) { v.Timezone = "Asia/Shanghai" })
+	setSettings(t, h.Service, func(v *Settings) { v.Zone = timezone.Named("Asia/Shanghai") })
 	it := inboxGroupStateTestItem(h, "event-replied", true)
 	before := inboxGroupStateContentOf(it)
 	report := inboxGroupStateReport(it, true, connector.DoneReplied)
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	if !it.Open() || it.DoneAt != nil || it.DoneBy != "" {
 		t.Fatalf("a handled reply archived the item: %+v", it)
 	}
@@ -177,10 +179,10 @@ func TestInboxGroupStateHandledRepliedNotifiesOnce(t *testing.T) {
 		t.Fatalf("self_replied entries = %+v, want one", entries)
 	}
 	entry := entries[0]
-	if entry.Via != it.Source || entry.Link == nil || entry.Link.Type != LinkSource || entry.Link.Position != inboxGroupStateLast {
+	if entry.Via != it.Source || entry.Link == nil || entry.Link.Type != record.LinkSource || entry.Link.Position != inboxGroupStateLast {
 		t.Fatalf("self_replied = %+v, want via %s and a source link at %s", entry, it.Source, inboxGroupStateLast)
 	}
-	if it.Handling == nil || it.Handling.State != HandlingLooking {
+	if it.Handling == nil || it.Handling.State != record.HandlingLooking {
 		t.Fatalf("handling = %+v, want looking", it.Handling)
 	}
 	localTime := "2026-11-13 14:30"
@@ -221,12 +223,12 @@ func TestInboxGroupStateHandledRepliedNotifiesOnce(t *testing.T) {
 func TestInboxGroupStateRepliedOnceAfterChainEviction(t *testing.T) {
 	ctx := context.Background()
 	h := inboxGroupStateTestHub(t, true)
-	setSettings(t, h.Service, func(v *Settings) { v.Timezone = "UTC" })
+	setSettings(t, h.Service, func(v *Settings) { v.Zone = timezone.Named("UTC") })
 	it := inboxGroupStateTestItem(h, "event-replied-evicted", true)
 	report := inboxGroupStateReport(it, false, connector.DoneReplied)
 
 	rest, changed := h.Service.applyGroupStates(ctx, inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	requireInboxGroupStatePending(t, it, prompts.NoteSelfReplied, "2026-11-13 06:30")
 	h.Service.deliverPending(ctx)
 	if _, _, err := h.Service.suggest(ctx, "session-1", suggestIn{Recap: "Synthetic recap after the source reply", ProcessingTurn: inboxTestProcessingTurn(h, "session-1")}); err != nil {
@@ -242,10 +244,10 @@ func TestInboxGroupStateRepliedOnceAfterChainEviction(t *testing.T) {
 	checkAt := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
 	it.Follow = &InboxFollow{Who: "Example teammate", Next: "Wait for the synthetic answer", CheckAt: &checkAt, Checks: 2, Due: true}
 	it.SuggestSeq++
-	it.Suggestion = &InboxSuggestion{Version: it.SuggestSeq, Kind: SuggestReply, Text: "Later synthetic reply", At: time.Now().UTC()}
-	it.Agent.State, it.Agent.Draft = AgentDrafted, "Later synthetic reply"
+	it.Suggestion = &record.InboxSuggestion{Version: it.SuggestSeq, Kind: record.SuggestReply, Text: "Later synthetic reply", At: time.Now().UTC()}
+	it.Agent.State, it.Agent.Draft = record.AgentDrafted, "Later synthetic reply"
 	for i := range chainMax {
-		h.Service.inbox.ChainAdd(it, InboxChainEntry{Kind: ChainReported, Via: ViaAssistant, Text: "Synthetic step " + strconv.Itoa(i)})
+		h.Service.inbox.ChainAdd(it, record.InboxChainEntry{Kind: ChainReported, Via: record.ViaAssistant, Text: "Synthetic step " + strconv.Itoa(i)})
 	}
 	evicted, last := len(inboxGroupStateSelfReplies(it)) == 0, it.Last
 	pending, wake, deferred := len(it.Agent.Pending), it.Agent.Wake, it.Agent.DeferredAt
@@ -275,7 +277,7 @@ func TestInboxGroupStateRepliedOnceAfterChainEviction(t *testing.T) {
 	if follow.CheckAt == nil || !follow.CheckAt.Equal(checkAt) || follow.Checks != 2 || !follow.Due {
 		t.Errorf("the repeated report reset the follow-up: %+v, want check_at %v, two checks and due", follow, checkAt)
 	}
-	if suggestion == nil || suggestion.Text != "Later synthetic reply" || draft != "Later synthetic reply" || agentState != AgentDrafted {
+	if suggestion == nil || suggestion.Text != "Later synthetic reply" || draft != "Later synthetic reply" || agentState != record.AgentDrafted {
 		t.Errorf("the repeated report cleared the suggestion or draft: suggestion=%+v draft=%q state=%q", suggestion, draft, agentState)
 	}
 	if after != before {
@@ -297,7 +299,7 @@ func TestInboxGroupStateOwnConfirmedReplyKeepsWaiting(t *testing.T) {
 			h := inboxGroupStateTestHub(t, true)
 			it := inboxGroupStateTestItem(h, "event-own-send", true)
 			// What a confirmed reply leaves: waiting on the other side, SentOf = the item's Last.
-			it.Handling.State = HandlingWaiting
+			it.Handling.State = record.HandlingWaiting
 			it.Agent.SentOf = it.Last
 			report := inboxGroupStateReport(it, read, connector.DoneReplied)
 			before := string(rawJSON(it))
@@ -307,7 +309,7 @@ func TestInboxGroupStateOwnConfirmedReplyKeepsWaiting(t *testing.T) {
 			if got := string(rawJSON(it)); got != before {
 				t.Fatalf("Persona's own confirmed reply changed the item:\nbefore: %s\nafter:  %s", before, got)
 			}
-			if !it.Open() || it.Handling.State != HandlingWaiting || it.Agent.Wake || len(it.Agent.Pending) != 0 ||
+			if !it.Open() || it.Handling.State != record.HandlingWaiting || it.Agent.Wake || len(it.Agent.Pending) != 0 ||
 				len(inboxGroupStateSelfReplies(it)) != 0 {
 				t.Fatalf("Persona's own confirmed reply did not keep waiting: item=%+v agent=%+v", it, it.Agent)
 			}
@@ -325,14 +327,14 @@ func TestInboxGroupStateHandledReadNotifiesOnce(t *testing.T) {
 	report := inboxGroupStateReport(it, true, "")
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	if !it.Read || !it.Open() || it.DoneAt != nil || it.DoneBy != "" {
 		t.Fatalf("read result = %+v, want read and open", it)
 	}
 	if len(it.Chain) != beforeChain {
 		t.Fatalf("read added a chain entry: %+v", it.Chain)
 	}
-	if it.Handling == nil || it.Handling.State != HandlingLooking {
+	if it.Handling == nil || it.Handling.State != record.HandlingLooking {
 		t.Fatalf("handling = %+v, want looking", it.Handling)
 	}
 	requireInboxGroupStatePending(t, it, prompts.NoteSelfRead, "")
@@ -384,7 +386,7 @@ func TestInboxGroupStateRejectsStaleLast(t *testing.T) {
 			if it.Read || len(it.Chain) != beforeChain || len(inboxGroupStateSelfReplies(it)) != 0 {
 				t.Fatalf("stale state changed the item: %+v", it)
 			}
-			if it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != HandlingDone {
+			if it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != record.HandlingDone {
 				t.Fatalf("stale state woke or moved the conversation: agent=%+v handling=%+v", it.Agent, it.Handling)
 			}
 			assertInboxGroupStateContent(t, before, it)
@@ -396,10 +398,10 @@ func TestInboxGroupStateRejectsStaleLast(t *testing.T) {
 func TestInboxGroupStateWithoutConversationReplied(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		agent *InboxAgent
+		agent *record.InboxAgent
 	}{
 		{name: "no agent"},
-		{name: "no session yet", agent: &InboxAgent{State: AgentQueued, MachineID: "server"}},
+		{name: "no session yet", agent: &record.InboxAgent{State: record.AgentQueued, MachineID: "server"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := inboxGroupStateTestHub(t, true)
@@ -409,13 +411,13 @@ func TestInboxGroupStateWithoutConversationReplied(t *testing.T) {
 			report := inboxGroupStateReport(it, true, connector.DoneReplied) // replied wins over read-only
 
 			rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-			requireInboxGroupStateChange(t, rest, changed, it)
+			requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 			if it.Open() || it.DoneAt == nil || it.DoneBy != connector.DoneReplied {
 				t.Fatalf("reply filing = %+v, want done_by replied", it)
 			}
 			entries := inboxGroupStateSelfReplies(it)
 			if len(entries) != 1 || entries[0].Via != it.Source || entries[0].Link == nil ||
-				entries[0].Link.Type != LinkSource || entries[0].Link.Position != inboxGroupStateLast {
+				entries[0].Link.Type != record.LinkSource || entries[0].Link.Position != inboxGroupStateLast {
 				t.Fatalf("self_replied entries = %+v", entries)
 			}
 			if it.Agent != nil && (it.Agent.Wake || len(it.Agent.Pending) != 0) {
@@ -439,9 +441,9 @@ func TestInboxGroupStateWithoutConversationReadByTier(t *testing.T) {
 		done     bool
 		openTier string
 	}{
-		{tier: TierFYI, done: true},
+		{tier: record.TierFYI, done: true},
 		{tier: TierNoise, done: true},
-		{tier: TierAction, openTier: TierAction},
+		{tier: record.TierAction, openTier: record.TierAction},
 	} {
 		t.Run(tc.tier, func(t *testing.T) {
 			h := inboxGroupStateTestHub(t, true)
@@ -452,7 +454,7 @@ func TestInboxGroupStateWithoutConversationReadByTier(t *testing.T) {
 			report := inboxGroupStateReport(it, true, "")
 
 			rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-			requireInboxGroupStateChange(t, rest, changed, it)
+			requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 			if !it.Read {
 				t.Fatal("read-only report did not set Read")
 			}
@@ -481,44 +483,44 @@ func TestInboxGroupStateWithoutConversationReadByTier(t *testing.T) {
 func TestInboxGroupStateRejectsInvalidTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		mutate func(*InboxItem, *connector.InboxThing)
+		mutate func(*record.InboxItem, *connector.InboxThing)
 	}{
-		{name: "already done", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "already done", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			doneAt := inboxGroupStateAt
 			it.DoneAt, it.DoneBy = &doneAt, "user"
 		}},
-		{name: "another connector", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "another connector", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Connector = "another-source"
 		}},
-		{name: "another conversation", mutate: func(_ *InboxItem, report *connector.InboxThing) {
+		{name: "another conversation", mutate: func(_ *record.InboxItem, report *connector.InboxThing) {
 			report.Thread = "chat:another"
 		}},
-		{name: "conversation prefix followed by a letter", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "conversation prefix followed by a letter", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Thread = inboxGroupStateThread + "mate"
 		}},
-		{name: "conversation prefix followed by a digit", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "conversation prefix followed by a digit", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Thread = inboxGroupStateThread + "2"
 		}},
-		{name: "conversation prefix followed by underscore", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "conversation prefix followed by underscore", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Thread = inboxGroupStateThread + "_topic"
 		}},
-		{name: "conversation prefix followed by hyphen", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "conversation prefix followed by hyphen", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Thread = inboxGroupStateThread + "-topic"
 		}},
-		{name: "parent event is not a child of the report", mutate: func(it *InboxItem, _ *connector.InboxThing) {
+		{name: "parent event is not a child of the report", mutate: func(it *record.InboxItem, _ *connector.InboxThing) {
 			it.Group.Thread = "chat"
 		}},
-		{name: "not a grouped event", mutate: func(it *InboxItem, report *connector.InboxThing) {
+		{name: "not a grouped event", mutate: func(it *record.InboxItem, report *connector.InboxThing) {
 			it.Group = nil
 			report.Thread = inboxGroupStateThread
 		}},
-		{name: "unknown item id", mutate: func(_ *InboxItem, report *connector.InboxThing) {
+		{name: "unknown item id", mutate: func(_ *record.InboxItem, report *connector.InboxThing) {
 			report.ID = "event-missing"
 		}},
-		{name: "neither read nor replied", mutate: func(_ *InboxItem, report *connector.InboxThing) {
+		{name: "neither read nor replied", mutate: func(_ *record.InboxItem, report *connector.InboxThing) {
 			report.Read, report.Done = false, ""
 		}},
-		{name: "unsupported done value", mutate: func(_ *InboxItem, report *connector.InboxThing) {
+		{name: "unsupported done value", mutate: func(_ *record.InboxItem, report *connector.InboxThing) {
 			report.Read, report.Done = false, connector.DoneRead
 		}},
 	} {
@@ -537,7 +539,7 @@ func TestInboxGroupStateRejectsInvalidTargets(t *testing.T) {
 			if it.Read || it.Open() != wasOpen || it.DoneBy != doneBy || len(it.Chain) != beforeChain {
 				t.Fatalf("invalid target changed the item: %+v", it)
 			}
-			if it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != HandlingDone {
+			if it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != record.HandlingDone {
 				t.Fatalf("invalid target woke or moved the conversation: agent=%+v handling=%+v", it.Agent, it.Handling)
 			}
 			if got := string(rawJSON(it)); got != beforeJSON {
@@ -563,7 +565,7 @@ func TestInboxGroupStateAcceptsNestedConversation(t *testing.T) {
 	before := inboxGroupStateContentOf(it)
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	if !it.Read || !it.Open() {
 		t.Fatalf("nested conversation read = %+v, want read and open", it)
 	}
@@ -573,14 +575,14 @@ func TestInboxGroupStateAcceptsNestedConversation(t *testing.T) {
 // Source rules on a state report are required by some connectors but are not new triage input for the item.
 func TestInboxGroupStateProcessesReportWithRules(t *testing.T) {
 	h := inboxGroupStateTestHub(t, true)
-	setSettings(t, h.Service, func(v *Settings) { v.Timezone = "UTC" })
+	setSettings(t, h.Service, func(v *Settings) { v.Zone = timezone.Named("UTC") })
 	it := inboxGroupStateTestItem(h, "event-rules", true)
 	before := inboxGroupStateContentOf(it)
 	report := inboxGroupStateReport(it, false, connector.DoneReplied)
 	report.Rules = "User rules attached by the source; do not replace the item's rules"
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	if len(inboxGroupStateSelfReplies(it)) != 1 {
 		t.Fatalf("a report with rules was not processed: %+v", it.Chain)
 	}
@@ -604,13 +606,13 @@ func TestInboxGroupStateTwinDisabledOnlyRecords(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := inboxGroupStateTestHub(t, false)
 			it := inboxGroupStateTestItem(h, "event-disabled", true)
-			it.Handling.State = HandlingWaiting
+			it.Handling.State = record.HandlingWaiting
 			before := inboxGroupStateContentOf(it)
 			beforeChain := len(it.Chain)
 			report := inboxGroupStateReport(it, tc.read, tc.done)
 
 			rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-			requireInboxGroupStateChange(t, rest, changed, it)
+			requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 			if tc.done == connector.DoneReplied {
 				if len(inboxGroupStateSelfReplies(it)) != 1 {
 					t.Fatalf("disabled twin did not record the reply: %+v", it.Chain)
@@ -618,7 +620,7 @@ func TestInboxGroupStateTwinDisabledOnlyRecords(t *testing.T) {
 			} else if !it.Read || len(it.Chain) != beforeChain {
 				t.Fatalf("disabled twin read = %+v", it)
 			}
-			if !it.Open() || it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != HandlingWaiting {
+			if !it.Open() || it.Agent.Wake || len(it.Agent.Pending) != 0 || it.Handling.State != record.HandlingWaiting {
 				t.Fatalf("disabled twin dispatched work or forced looking: agent=%+v handling=%+v", it.Agent, it.Handling)
 			}
 			h.Service.deliverPending(context.Background())
@@ -642,7 +644,7 @@ func TestInboxGroupStateLeavesOrdinaryThings(t *testing.T) {
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(),
 		[]connector.InboxThing{ordinary, report, batch})
-	if len(changed) != 1 || changed[0] != it {
+	if len(changed) != 1 || changed[0] != h.Service.inboxRef(it) {
 		t.Fatalf("changed = %+v, want the read item", changed)
 	}
 	if len(rest) != 2 || rest[0].ID != ordinary.ID || rest[1].Group == nil || rest[1].Group.Batch != batch.Group.Batch {
@@ -668,7 +670,7 @@ func TestInboxGroupStateOrdinaryBatchStillGroups(t *testing.T) {
 	src.Things = []connector.InboxThing{report, *batch}
 
 	changed := h.Service.collectSource(context.Background(), src)
-	if len(changed) != 1 || changed[0] != it {
+	if len(changed) != 1 || changed[0] != h.Service.inboxRef(it) {
 		t.Fatalf("collectSource changed = %+v, want the state report's item", changed)
 	}
 	h.waitGrouping()
@@ -710,7 +712,7 @@ func TestInboxGroupStateRoundSavesChange(t *testing.T) {
 	if len(raw) == 0 || writes != 1 {
 		t.Fatalf("saved bytes = %d, writes = %d; want one saved state change", len(raw), writes)
 	}
-	var saved InboxItem
+	var saved record.InboxItem
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		t.Fatalf("saved item: %v", err)
 	}
@@ -727,23 +729,6 @@ func TestInboxGroupStateRoundSavesChange(t *testing.T) {
 	assertInboxGroupStateContent(t, before, &saved)
 }
 
-// A row stored before replied_of has only its self_replied entry, which still marks the position while the chain keeps
-// it; replied_of marks only its own position.
-func TestGroupStateHasSelfReplyReadsRepliedOf(t *testing.T) {
-	var older InboxItem
-	raw := `{"id":"event-older","last":"m10","chain":[{"id":"c1","kind":"self_replied","link":{"type":"source","position":"m10"}}]}`
-	if err := json.Unmarshal([]byte(raw), &older); err != nil {
-		t.Fatal(err)
-	}
-	if older.RepliedOf != "" || !groupStateHasSelfReply(&older, "m10") || groupStateHasSelfReply(&older, "m11") {
-		t.Fatalf("an older row's self_replied entry: replied_of %q", older.RepliedOf)
-	}
-	it := &InboxItem{RepliedOf: "m10"}
-	if !groupStateHasSelfReply(it, "m10") || groupStateHasSelfReply(it, "m11") || groupStateHasSelfReply(&InboxItem{}, "") {
-		t.Fatal("replied_of")
-	}
-}
-
 func TestGoldenInboxGroupStateNotes(t *testing.T) {
 	golden(t, "inbox_group_state.self_replied", prompts.RenderInboxHandlingNote(prompts.NoteSelfReplied,
 		prompts.InboxHandlingNote{Owner: "示例用户", Text: "2026-11-13 14:30"}))
@@ -755,13 +740,13 @@ func TestGoldenInboxGroupStateNotes(t *testing.T) {
 func TestInboxGroupStateSelfRepliedAfterOwnSend(t *testing.T) {
 	h := inboxGroupStateTestHub(t, true)
 	it := inboxGroupStateTestItem(h, "event-after-own-send", true)
-	it.Handling.State = HandlingWaiting
+	it.Handling.State = record.HandlingWaiting
 	it.Agent.SentOf = "m9" // the previous, incoming position Persona answered
 	report := inboxGroupStateReport(it, false, connector.DoneReplied)
 
 	rest, changed := h.Service.applyGroupStates(context.Background(), inboxGroupStateTestSource(), []connector.InboxThing{report})
-	requireInboxGroupStateChange(t, rest, changed, it)
-	if len(inboxGroupStateSelfReplies(it)) != 1 || it.Handling.State != HandlingLooking {
+	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
+	if len(inboxGroupStateSelfReplies(it)) != 1 || it.Handling.State != record.HandlingLooking {
 		t.Fatalf("the user's reply was not recorded: %+v / %+v", it.Chain, it.Handling)
 	}
 }
@@ -839,7 +824,7 @@ func TestInboxGroupStateOwnSendReadIsNotTheOwnersRead(t *testing.T) {
 	h := inboxGroupStateTestHub(t, true)
 	h.f.hello.Owner = "示例用户"
 	it := inboxGroupStateTestItem(h, "event-own-send-read", true)
-	it.Handling.State = HandlingWaiting
+	it.Handling.State = record.HandlingWaiting
 	it.Agent.SentOf = it.Last
 	report := inboxGroupStateReport(it, true, "")
 
@@ -848,7 +833,7 @@ func TestInboxGroupStateOwnSendReadIsNotTheOwnersRead(t *testing.T) {
 	if !it.Read {
 		t.Fatalf("the read of Persona's own reply was not recorded: %+v", it)
 	}
-	if it.Handling.State != HandlingWaiting || it.Agent.Wake || len(it.Agent.Pending) != 0 {
+	if it.Handling.State != record.HandlingWaiting || it.Agent.Wake || len(it.Agent.Pending) != 0 {
 		t.Fatalf("the waiting event was woken and moved: handling=%+v agent=%+v", it.Handling, it.Agent)
 	}
 	if notes := notesOf(h.f, "session-1"); len(notes) != 0 {
@@ -856,7 +841,7 @@ func TestInboxGroupStateOwnSendReadIsNotTheOwnersRead(t *testing.T) {
 	}
 }
 
-func wakeSlotsStateTestConnectorItem(h *inboxHub, id, session string) *InboxItem {
+func wakeSlotsStateTestConnectorItem(h *inboxHub, id, session string) *record.InboxItem {
 	it := inboxGroupStateTestItem(h, id, true)
 	h.Service.inbox.Hold()
 	it.Agent.SessionID = session
@@ -865,12 +850,12 @@ func wakeSlotsStateTestConnectorItem(h *inboxHub, id, session string) *InboxItem
 	it.Agent.Back = ""
 	it.Agent.StartedAt = nil
 	it.Handling.SessionID = session
-	it.SetHandling(HandlingDone, "", time.Now().UTC())
+	it.SetHandling(record.HandlingDone, "", time.Now().UTC())
 	h.Service.inbox.Release()
 	return it
 }
 
-func wakeSlotsStateTestCollect(t *testing.T, s *Service, it *InboxItem, read bool, done string) {
+func wakeSlotsStateTestCollect(t *testing.T, s *Service, it *record.InboxItem, read bool, done string) {
 	t.Helper()
 	src := inboxGroupStateTestSource()
 	src.Things = []connector.InboxThing{inboxGroupStateReport(it, read, done)}
@@ -879,7 +864,7 @@ func wakeSlotsStateTestCollect(t *testing.T, s *Service, it *InboxItem, read boo
 	}
 }
 
-func wakeSlotsStateTestHandling(s *Service, it *InboxItem) (state string, wake bool, back string) {
+func wakeSlotsStateTestHandling(s *Service, it *record.InboxItem) (state string, wake bool, back string) {
 	s.inbox.Hold()
 	defer s.inbox.Release()
 	if it.Handling != nil {
@@ -891,7 +876,7 @@ func wakeSlotsStateTestHandling(s *Service, it *InboxItem) (state string, wake b
 	return state, wake, back
 }
 
-func wakeSlotsStateTestPending(t *testing.T, s *Service, it *InboxItem) inboxNote {
+func wakeSlotsStateTestPending(t *testing.T, s *Service, it *record.InboxItem) record.InboxNote {
 	t.Helper()
 	s.inbox.Hold()
 	defer s.inbox.Release()
@@ -901,7 +886,7 @@ func wakeSlotsStateTestPending(t *testing.T, s *Service, it *InboxItem) inboxNot
 	return it.Agent.Pending[0]
 }
 
-func wakeSlotsStateTestNoPending(t *testing.T, s *Service, it *InboxItem) {
+func wakeSlotsStateTestNoPending(t *testing.T, s *Service, it *record.InboxItem) {
 	t.Helper()
 	s.inbox.Hold()
 	defer s.inbox.Release()
@@ -919,7 +904,7 @@ func wakeSlotsStateTestReload(t *testing.T, h *inboxHub) *Service {
 	return reloaded
 }
 
-func wakeSlotsStateTestItem(t *testing.T, s *Service, id string) *InboxItem {
+func wakeSlotsStateTestItem(t *testing.T, s *Service, id string) *record.InboxItem {
 	t.Helper()
 	s.inbox.Hold()
 	defer s.inbox.Release()
@@ -930,12 +915,12 @@ func wakeSlotsStateTestItem(t *testing.T, s *Service, id string) *InboxItem {
 	return it
 }
 
-func wakeSlotsStateTestRelease(t *testing.T, s *Service, it *InboxItem) {
+func wakeSlotsStateTestRelease(t *testing.T, s *Service, it *record.InboxItem) {
 	t.Helper()
 	s.inbox.Hold()
 	it.ResumeWaiting(time.Now().UTC())
 	s.inbox.Release()
-	if failed := s.saveInbox(context.Background(), []*InboxItem{it}); failed[it.ID] {
+	if failed := s.inbox.Save(context.Background(), s.inbox.inboxRefs([]*record.InboxItem{it})); failed[it.ID] {
 		t.Fatalf("save the released conversation for %s", it.ID)
 	}
 }
@@ -965,8 +950,8 @@ func TestInboxWakeSlotsStateConnectorAndScheduledCheckCompete(t *testing.T) {
 		note          string
 		deferredState string
 	}{
-		{name: "replied", done: connector.DoneReplied, note: prompts.NoteSelfReplied, deferredState: HandlingWaiting},
-		{name: "read", read: true, note: prompts.NoteSelfRead, deferredState: HandlingDone},
+		{name: "replied", done: connector.DoneReplied, note: prompts.NoteSelfReplied, deferredState: record.HandlingWaiting},
+		{name: "read", read: true, note: prompts.NoteSelfRead, deferredState: record.HandlingDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -974,7 +959,7 @@ func TestInboxWakeSlotsStateConnectorAndScheduledCheckCompete(t *testing.T) {
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled, c.Agent.Concurrency = true, 1 })
 			reported := wakeSlotsStateTestConnectorItem(h, "state-"+tc.name, "state-session-"+tc.name)
 			beforeChain := len(reported.Chain)
-			if failed := h.Service.saveInbox(ctx, []*InboxItem{due, reported}); len(failed) != 0 {
+			if failed := h.Service.inbox.Save(ctx, h.Service.inbox.inboxRefs([]*record.InboxItem{due, reported})); len(failed) != 0 {
 				t.Fatalf("save the fixtures: %v", failed)
 			}
 
@@ -1039,7 +1024,7 @@ func TestInboxWakeSlotsStateConnectorAndScheduledCheckCompete(t *testing.T) {
 			reloaded.handPass(ctx)
 
 			state, wake, _ := wakeSlotsStateTestHandling(reloaded, reportedReloaded)
-			if state != HandlingLooking || wake {
+			if state != record.HandlingLooking || wake {
 				t.Fatalf("admitted connector wake after reload: handling %q, wake %v", state, wake)
 			}
 			wakeSlotsStateTestNoPending(t, reloaded, reportedReloaded)
@@ -1069,15 +1054,15 @@ func TestInboxWakeSlotsStateDeferredWakesPersistFIFO(t *testing.T) {
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled, c.Agent.Concurrency = true, 1 })
 	now := time.Now().UTC()
 	busy := actionItem("busy-looking", now)
-	busy.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "busy-session", Of: busy.Last}
+	busy.Agent = &record.InboxAgent{State: record.AgentRunning, MachineID: "server", SessionID: "busy-session", Of: busy.Last}
 	h.Service.inbox.Hold()
 	h.Service.inbox.look().Items()[busy.ID] = busy
-	busy.SetHandling(HandlingLooking, "", now)
+	busy.SetHandling(record.HandlingLooking, "", now)
 	h.Service.inbox.Release()
 	// The lexically later item arrives first, so sorting deferred items by id cannot accidentally satisfy FIFO.
 	first := wakeSlotsStateTestConnectorItem(h, "z-first-replied", "z-first-session")
 	second := wakeSlotsStateTestConnectorItem(h, "a-second-read", "a-second-session")
-	if failed := h.Service.saveInbox(ctx, []*InboxItem{busy, first, second}); len(failed) != 0 {
+	if failed := h.Service.inbox.Save(ctx, h.Service.inbox.inboxRefs([]*record.InboxItem{busy, first, second})); len(failed) != 0 {
 		t.Fatalf("save the fixtures: %v", failed)
 	}
 
@@ -1102,10 +1087,10 @@ func TestInboxWakeSlotsStateDeferredWakesPersistFIFO(t *testing.T) {
 	if firstNote.Name != prompts.NoteSelfReplied || secondNote.Name != prompts.NoteSelfRead {
 		t.Fatalf("deferred notes = %+v / %+v", firstNote, secondNote)
 	}
-	if state, _, _ := wakeSlotsStateTestHandling(h.Service, first); state != HandlingWaiting {
+	if state, _, _ := wakeSlotsStateTestHandling(h.Service, first); state != record.HandlingWaiting {
 		t.Fatalf("first deferred reply has handling %q, want waiting", state)
 	}
-	if state, _, _ := wakeSlotsStateTestHandling(h.Service, second); state != HandlingDone {
+	if state, _, _ := wakeSlotsStateTestHandling(h.Service, second); state != record.HandlingDone {
 		t.Fatalf("second deferred read has handling %q, want done", state)
 	}
 	if len(inboxGroupStateSelfReplies(first)) != 1 || !second.Read {
@@ -1140,10 +1125,10 @@ func TestInboxWakeSlotsStateDeferredWakesPersistFIFO(t *testing.T) {
 	wakeSlotsStateTestRelease(t, reloaded, busyReloaded)
 	firstNotification := renderNote(firstNote, reloaded.owner(ctx))
 	reloaded.handPass(ctx)
-	if state, wake, _ := wakeSlotsStateTestHandling(reloaded, firstReloaded); state != HandlingLooking || wake {
+	if state, wake, _ := wakeSlotsStateTestHandling(reloaded, firstReloaded); state != record.HandlingLooking || wake {
 		t.Fatalf("oldest deferred wake after reload: handling %q, wake %v", state, wake)
 	}
-	if state, _, _ := wakeSlotsStateTestHandling(reloaded, secondReloaded); state != HandlingDone {
+	if state, _, _ := wakeSlotsStateTestHandling(reloaded, secondReloaded); state != record.HandlingDone {
 		t.Fatalf("younger wake was admitted beside the oldest: handling %q", state)
 	}
 	wakeSlotsStateTestNoPending(t, reloaded, firstReloaded)
@@ -1155,7 +1140,7 @@ func TestInboxWakeSlotsStateDeferredWakesPersistFIFO(t *testing.T) {
 	wakeSlotsStateTestRelease(t, reloaded, firstReloaded)
 	secondNotification := renderNote(secondNote, reloaded.owner(ctx))
 	reloaded.handPass(ctx)
-	if state, wake, _ := wakeSlotsStateTestHandling(reloaded, secondReloaded); state != HandlingLooking || wake {
+	if state, wake, _ := wakeSlotsStateTestHandling(reloaded, secondReloaded); state != record.HandlingLooking || wake {
 		t.Fatalf("second deferred wake: handling %q, wake %v", state, wake)
 	}
 	wakeSlotsStateTestNoPending(t, reloaded, secondReloaded)

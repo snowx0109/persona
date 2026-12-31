@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -23,7 +25,7 @@ func TestGuestDeleteWaitsForTheRoomsProcess(t *testing.T) {
 	rec, room := "0f8fad5b-d9cb-469f-a165-70867728950e", "7d4a3c1e-1111-4222-8333-444455556666"
 	rel := ".persona/guest-meeting/" + rec
 	dir := n.assistantDirOf(rel)
-	transcript := filepath.Join(home, ".claude", "projects", claudeProjectName(dir), room+".jsonl")
+	transcript := filepath.Join(home, ".claude", "projects", nodeassistant.W122GuestClaudeProjectName(dir), room+".jsonl")
 	sessionEnv := filepath.Join(home, ".claude", "session-env", room)
 	for _, d := range []string{dir, filepath.Dir(transcript), sessionEnv} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -54,13 +56,14 @@ func TestGuestDeleteWaitsForTheRoomsProcess(t *testing.T) {
 		_ = osproc.StopGroup(cmd.Process.Pid, true)
 		t.Fatal(err)
 	}
-	p := &assistantProc{id: room, agent: "claude", cmd: cmd, stdin: stdin, exited: make(chan struct{}), born: time.Now()}
-	go func() { _ = cmd.Wait(); close(p.exited) }()
+	p := testProc(agentexec.ProcessStart{ID: agentexec.SessionID(room), Agent: "claude", Cmd: cmd, Stdin: stdin, Born: time.Now()})
+	exitWatched(p)
+	go func() { _ = cmd.Wait(); exits(p) }()
 	t.Cleanup(func() {
-		if p.alive() {
+		if p.Alive() {
 			_ = osproc.StopGroup(cmd.Process.Pid, true)
 		}
-		<-p.exited
+		<-p.Exited()
 	})
 	n.mu.Lock()
 	n.processes.Register(room, "", p)
@@ -70,7 +73,7 @@ func TestGuestDeleteWaitsForTheRoomsProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-p.exited:
+	case <-p.Exited():
 	default:
 		t.Fatal("the delete returned while the room's process still ran")
 	}

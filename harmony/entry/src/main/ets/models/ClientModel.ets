@@ -35,6 +35,8 @@ import {
 import { matchesHealthConsentKey } from '../core/HealthKitBridge';
 import type { CollaborationRoleCatalog, CollaborationRoleInput, CollaborationRoleTransport } from '../core/CollaborationRoles';
 import { parseBranchGroup } from '../core/RewindEdit';
+import { HubUrlSigner, createClientUrlSigner, DEMO_HUB_BASE_URL, type HubSignedUrlOutcome, type HubUrlSignHttpResult } from '../core/HubUrlSigner';
+import { resolveHubReaderLink, type ParsedHubFileLink } from '../core/HubFileLinks';
 import type { HubAccess } from '../core/HubAccess';
 import { ConversationMarkdownCache, extractAssistantReplyFiles, liftedMessageWords, markdownVisibleText, parseMarkdown } from '../core/Markdown';
 import {
@@ -1104,7 +1106,7 @@ export class ClientModel {
   refreshDirectory(): Promise<void> { return this.sessionStore.refreshDirectory(); }
   private publishDirectory(): void { this.sessionStore.publishDirectory(); publishClientDirectory(this); }
   private clearOwnerExtras(): void {
-    this.messageSideRequests.clear(); this.messageCardReplies.clear(); this.computerStatusCache.clear();
+    this.urlSigner?.clearCache(); this.messageSideRequests.clear(); this.messageCardReplies.clear(); this.computerStatusCache.clear();
     this.activityOwner = ''; this.activityRounds = []; this.sideLanding = undefined;
     this.resourceRows = []; this.detail = ''; this.reply = '';
   }
@@ -1244,6 +1246,12 @@ export class ClientModel {
   private reconnectPaused: boolean = false;
   private centerRecheckTimer: number = -1;
   private cancelPendingRoute: (() => void) | undefined;
+  private urlSigner: HubUrlSigner | undefined = undefined;
+  private ensureUrlSigner(): HubUrlSigner { return this.urlSigner || (this.urlSigner = createClientUrlSigner({ features: (): readonly string[] => this.features, activeBaseUrl: (): string => this.demo ? DEMO_HUB_BASE_URL : (this.activeRouteUrl() || this.profile.baseUrl), extraHubUrls: (): readonly string[] => (this.profile.addresses || []).concat(this.profile.viaAddresses || []), ownerScope: (): string => [this.scope(), this.demo ? DEMO_HUB_BASE_URL : (this.activeRouteUrl() || this.profile.baseUrl), String(this.pairingRevision()), String(this.connectionGeneration())].join('\u0000'), isConnected: (): boolean => this.connected || this.demo, isDemo: (): boolean => this.demo, callDemo: (p: string, b: string): Promise<Record<string, Object>> => this.repo().call(p, 'POST', Wire.parse(b)), requestLive: (p: string, b: string): Promise<HubUrlSignHttpResult> => this.repo().transport.requestWithResponse(p, 'POST', b) })); }
+  signHubUrl(target: string, fresh: boolean = false): Promise<HubSignedUrlOutcome> { return this.ensureUrlSigner().sign(target, fresh); }
+  resolveHubReaderLink(address: string): ParsedHubFileLink | undefined { return resolveHubReaderLink(address, (this.activeRouteUrl() ? [this.activeRouteUrl()] : []).concat(this.profile.baseUrl ? [this.profile.baseUrl] : [], this.demo ? [DEMO_HUB_BASE_URL] : [], this.profile.addresses || [], this.profile.viaAddresses || [])); }
+  invalidateSignedHubUrl(target: string): void { this.urlSigner?.invalidate(target); }
+  clearSignedUrlCache(): void { this.urlSigner?.clearCache(); }
   activeRouteUrl(): string { return this.connection.activeRouteUrl(); }
   isUsingViaRoute(): boolean { return this.connection.isUsingViaRoute(); }
   recheckPreferredRoute(): Promise<boolean> { return this.connection.recheckPreferredRoute(); }
@@ -1268,7 +1276,7 @@ export class ClientModel {
       }
     }
     if (plan.clearComputerStatusCache) {
-      this.computerStatusCache.clear();
+      this.computerStatusCache.clear(); this.urlSigner?.clearCache();
     } else if (plan.pruneStaleComputerStatus) {
       const curGen = this.generation;
       const curScope = this.scope();
@@ -1881,9 +1889,9 @@ export class ClientModel {
     }
   }
 
-  /** Visibility for an action in any managed placement region using the active form factor. */
-  placementRegionActionVisible(regionId: string, id: string): boolean {
-    return regionActionVisibility(this.publicPlacementRead, this.backgroundFoldFormFactor, regionId, id) !== 'hidden';
+  /** Visibility for an action in any managed placement region using the mounting surface's form factor. */
+  placementRegionActionVisible(formFactor: UIPlacementFormFactor, regionId: string, id: string): boolean {
+    return regionActionVisibility(this.publicPlacementRead, formFactor, regionId, id) !== 'hidden';
   }
 
   async editConversationHeader(formFactor: UIPlacementFormFactor, id: ConversationHeaderAction, edit: UIPlacementChoice): Promise<void> {
@@ -1957,7 +1965,7 @@ export class ClientModel {
     if (patch) await this.placementReads.patch(patch);
   }
 
-  sidebarThreeColumnEnabled(formFactor: UIPlacementFormFactor = this.backgroundFoldFormFactor): boolean {
+  sidebarThreeColumnEnabled(formFactor: UIPlacementFormFactor): boolean {
     return isSidebarThreeColumnActive(
       this.publicPlacementRead,
       formFactor,

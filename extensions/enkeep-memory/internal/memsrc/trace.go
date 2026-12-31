@@ -436,7 +436,7 @@ func hasVerifiedDirectOwnerEvidenceDays(st *store.State, ids []string, lookup fu
 			if (ev.Source != entry.SrcAssistant && ev.Source != entry.SrcAsk && ev.Source != entry.SrcRecording) ||
 				strings.HasPrefix(strings.TrimSpace(ev.Ref), "agents/") ||
 				ev.Authority != entry.AuthDirectSelfCorrection ||
-				entry.ClassifyOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileStrict) != entry.OwnerQuoteDirect {
+				!entry.IsVerifiedOwnerEvidenceResolved(ev, st.QuoteHint(ev.Ref), st.QuoteOf(ev), true) {
 				continue
 			}
 			if day := clipDay(ev.Day); day != "" {
@@ -947,6 +947,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			DemotedByConflict:       r.DemotedByConflict,
 			Scope:                   strings.TrimSpace(r.Scope),
 			LedgerStatus:            status,
+			ruleExecutors:           slices.Clone(r.Executors),
 		}
 		hotPermOK := effPermPol != entry.PermissionGrantOrRelax && (isUserOrSeed || isConfirmedHard || entry.IsPermissionPolarityAllowedForAutoStanding(effPermPol))
 		// Legacy StatusActive rules failing strict promotion (or proposed Band 0 hot-slot corrections)
@@ -1595,17 +1596,32 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 	needCold := !hasMainProfile || !hasMainPrinciple || !hasMainContract
 	var deferredImportant []*entry.Entry
+	pendingBlockReasons := map[string]string{}
 
 	for _, id := range entryIDs {
 		e := st.Entries[id]
 		if e == nil || !idRe.MatchString(e.ID) {
 			continue
 		}
-		hc, ok := hotSlotCandidateCached(st, e, tpl, now, &classifyCache)
-		if !ok && hasMainContract && l1LatestDay != "" {
+		pending := effProfile == StandingProfileNucleus4K && entry.IsPendingDisposition(e)
+		hc, blockReason := hotSlotCandidateCached(st, e, tpl, now, &classifyCache, pending)
+		ok := blockReason == ""
+		if pending && !ok {
+			pendingBlockReasons[e.ID] = blockReason
+		}
+		if !ok && !pending && hasMainContract && l1LatestDay != "" {
 			hc, ok = unabsorbedRuleHotCandidateCached(st, e, tpl, l1LatestDay, now, &classifyCache)
 		}
 		if ok {
+			if pending {
+				hc.Pending = true
+				hc.PersonalDetail = isPersonalDetailEntry(st, e)
+				hc.Subjects = subjectsWithCtx(st, e, false, nil)
+				hc.Domain = deriveWireDomain(e, Entry{Subjects: hc.Subjects})
+				if isPersonalLifeSpace(e.OriginSpace) {
+					hc.Domain = WireDomainLife
+				}
+			}
 			if effOpts.UnifiedLine {
 				it := entryToExitItemWithResolvedSource(e, hc.Bucket, "", candidateIdentity(hc), effOpts.UnifiedLineContext, effSrc)
 				unifiedItems[itemLaneKey(e.ID, hc.Bucket)] = it
@@ -1613,7 +1629,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 					hc.Text = it.Prefix + it.Body
 				}
 			}
-			if !hc.Pinned {
+			if !hc.Pinned && !hc.Pending {
 				refAbsorbed := e.LedgerRef != "" && inCands[strings.TrimSpace(e.LedgerRef)]
 				textAbsorbed := false
 				if !absorbed[baseLineageID(e.ID)] && !refAbsorbed && len(contractTxt) > 0 {
@@ -1744,7 +1760,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			}
 		}
 
-		if wantTrace && isImportantL0Entry(e) && !inCands[e.ID] {
+		if wantTrace && (pending || isImportantL0Entry(e)) && !inCands[e.ID] {
 			deferredImportant = append(deferredImportant, e)
 		}
 	}
@@ -1855,7 +1871,7 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 		} else {
 			tr.Disposition = entry.ExitDispRecallOnly
 			tr.CoveredBy = ""
-			tr.ExcludeReason = entry.ExitReasonBudgetFull
+			tr.ExcludeReason = nucleus4KRecallReason(effOpts.StandingProfile)
 		}
 		addTrace(tr)
 	}
@@ -1883,6 +1899,14 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 	}
 	for _, e := range deferredImportant {
 		if _, exists := byID[e.ID]; exists {
+			continue
+		}
+		if reason := pendingBlockReasons[e.ID]; reason != "" {
+			disp := entry.ExitDispExcluded
+			if reason == entry.ExitReasonOpsRunbookRecallOnly || reason == entry.ExitReasonSensitiveSceneGated || reason == entry.ExitReasonUntrustedAgentOnly {
+				disp = entry.ExitDispRecallOnly
+			}
+			addTrace(entry.ExitTraceItem{ID: e.ID, Kind: TraceKindEntry, Text: tracePreview(recall.Head(e)), Disposition: disp, ExcludeReason: reason})
 			continue
 		}
 		addTrace(classifyExcludedL0Trace(st, e, chosenIdx, effOpts))
@@ -1986,7 +2010,7 @@ func classifyExcludedL0Trace(st *store.State, e *entry.Entry, chosenIdx *standin
 	}
 	return entry.ExitTraceItem{
 		ID: e.ID, Kind: kind, Text: preview,
-		Disposition: entry.ExitDispRecallOnly, ExcludeReason: entry.ExitReasonBudgetFull,
+		Disposition: entry.ExitDispRecallOnly, ExcludeReason: nucleus4KRecallReason(opts.StandingProfile),
 	}
 }
 
@@ -2217,7 +2241,7 @@ func attachShortFallback(dst *Candidate, sec Candidate) {
 	if dst == nil || strings.TrimSpace(sec.Text) == "" {
 		return
 	}
-	if !(sec.UserOwned || sec.SeedConfirmed || sec.UserEdited || sec.IsConfirmedHard() || sec.ConfirmedBy == "user" || sec.ConfirmedBy == "seed") {
+	if !(sec.UserOwned || sec.SeedConfirmed || sec.UserEdited || sec.IsConfirmedHard() || entry.HasConfirmedBy(sec.ConfirmedBy)) {
 		return
 	}
 	if len(sec.Text) >= len(dst.Text) {
@@ -2473,7 +2497,7 @@ func consolidateCanonicalLineageCarriers(
 				continue
 			}
 			sec := cands[j]
-			if sec.ID == "" || sec.FromLedger || sec.L1 || isPortraitClaimCandidate(sec) {
+			if sec.ID == "" || sec.FromLedger || sec.L1 || sec.Pending || isPortraitClaimCandidate(sec) {
 				continue
 			}
 			rawIdx := -1

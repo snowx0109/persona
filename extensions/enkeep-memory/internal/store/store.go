@@ -472,9 +472,10 @@ type State struct {
 
 	// v4: every facet's entries in one structure (internal/entry), and what feeds and uses them. The event log is
 	// not here: it is append-only in events.jsonl (AppendEvents).
-	Entries    map[string]*entry.Entry         `json:"entries,omitempty"`
-	Tombstones []entry.Tombstone               `json:"tombstones,omitempty"`
-	Types      map[entry.Facet][]entry.TypeDef `json:"types,omitempty"`
+	Entries       map[string]*entry.Entry         `json:"entries,omitempty"`
+	Tombstones    []entry.Tombstone               `json:"tombstones,omitempty"`
+	WrongLineages []entry.LineageTombstone        `json:"wrong_lineages,omitempty"`
+	Types         map[entry.Facet][]entry.TypeDef `json:"types,omitempty"`
 	// RulesMerged names the set of rules the rule merge last looked at (curate/rules_merge.go, 0.2.6).
 	RulesMerged   string                         `json:"rules_merged,omitempty"`
 	Contacts      map[string]*entry.Contact      `json:"contacts,omitempty"` // by "person:<id>"
@@ -517,11 +518,9 @@ type State struct {
 	ForgetEpoch             uint64            `json:"forget_epoch,omitempty"`
 	ForgottenSources        map[string]uint64 `json:"forgotten_sources,omitempty"`
 	AuthoritativeReadEpochs map[string]uint64 `json:"authoritative_read_epochs,omitempty"`
-	// Independent migration/cache versions (never bump State.Version):
-	// SessionBackfillVersion tracks historical SeenSessions backfill passes;
+	// Independent migration/cache version (never bump State.Version):
 	// ProvenanceCacheVersion tracks one-shot recomputation of
 	// Entry.ObservedUserWeeks, Entry.ObservedSceneTypes, and MemberSummary.
-	SessionBackfillVersion int `json:"session_backfill_version,omitempty"`
 	ProvenanceCacheVersion int `json:"provenance_cache_version,omitempty"`
 	DomainRelabelVersion   int `json:"domain_relabel_version,omitempty"`
 

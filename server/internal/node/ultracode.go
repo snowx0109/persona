@@ -156,14 +156,10 @@ func ultracodeOutcome(shown string, on bool) (value *bool, note string, modelRej
 	return nil, "", false
 }
 
-func (n *Node) ultracodeMeta(id string) quickMeta {
-	return n.ultracodeMetaIn(id, nil)
-}
-
-func (n *Node) ultracodeMetaIn(id string, pass *codexListPass) quickMeta {
+func (n *Node) ultracodeMetaIn(id string, pass *listRound) quickMeta {
 	var m quickMeta
 	if p := n.transcriptPathIn(id, pass); p != "" {
-		if st, err := pass.stat(p); err == nil {
+		if st, err := pass.files().stat(p); err == nil {
 			m = n.meta(p, st)
 		}
 	}
@@ -173,7 +169,7 @@ func (n *Node) ultracodeMetaIn(id string, pass *codexListPass) quickMeta {
 
 func (n *Node) bgUltracode(path string) (*bool, time.Time) {
 	n.mu.Lock()
-	sc := n.bgScans[path]
+	sc := n.transcriptMetaCache.Scans().Value(path)
 	n.mu.Unlock()
 	if sc == nil {
 		return nil, time.Time{}
@@ -190,15 +186,14 @@ func (n *Node) bgUltracode(path string) (*bool, time.Time) {
 // is loaded: read before, a session not loaded yet would have none, and an empty boundary would let an old process's
 // evidence count for good. Caller holds n.mu.
 func (n *Node) ultracodeLocked(id string) *ultracodeState {
-	if n.modes == nil {
-		n.modes = map[string]sessionModes{}
+	if n.ultracodes == nil {
+		n.ultracodes = map[string]*ultracodeState{}
 	}
-	m := n.modes[id]
-	if m.Ultracode == nil {
-		m.Ultracode = &ultracodeState{}
-		n.modes[id] = m
+	u := n.ultracodes[id]
+	if u == nil {
+		u = &ultracodeState{}
+		n.ultracodes[id] = u
 	}
-	u := m.Ultracode
 	if !u.hydrated && (n.state == nil || !n.state.isLoading()) {
 		u.hydrated = true
 		var rec ultracodeRecord
@@ -224,8 +219,8 @@ func (n *Node) ultracodeStateLoaded() {
 	n.state.endLoad()
 	var dirty []string
 	n.mu.Lock()
-	for id, m := range n.modes {
-		if m.Ultracode != nil && n.ultracodeLocked(id).dirty {
+	for id := range n.ultracodes {
+		if n.ultracodeLocked(id).dirty {
 			dirty = append(dirty, id)
 		}
 	}
@@ -242,10 +237,8 @@ func (n *Node) ultracodeStateLoaded() {
 // LostAt and LostDismissed lost). What stands is written.
 func (n *Node) ultracodeStateReloaded() {
 	n.mu.Lock()
-	for _, m := range n.modes {
-		if m.Ultracode != nil {
-			m.Ultracode.hydrated = false
-		}
+	for _, u := range n.ultracodes {
+		u.hydrated = false
 	}
 	n.mu.Unlock()
 	n.ultracodeStateLoaded()
@@ -302,7 +295,7 @@ func (u *ultracodeState) versionNote(m quickMeta) string {
 // beginUltracodeProcess invalidates every older observation. The hook for a
 // process started here completes its boundary without dropping its start choice.
 func (n *Node) beginUltracodeProcess(id string, resume, own bool, now time.Time) {
-	m := n.ultracodeMeta(id)
+	m := n.ultracodeMetaIn(id, nil)
 	n.mu.Lock()
 	u := n.ultracodeLocked(id)
 	u.observe(m)
@@ -347,8 +340,8 @@ func (n *Node) ultracodeHook(req sockRequest, in hookInput) {
 
 // ultracodeRow fills a Claude row's ultracode fields and runs a queued switch once its turn is over. Only a running
 // row reads its transcript: an offline one shows what was last seen of its process, and no version of the past. pass
-// is the list's (codexListPass; nil: each lookup made again).
-func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
+// is the list's (listRound; nil: each lookup made again).
+func (n *Node) ultracodeRow(s *proto.Session, pass *listRound) {
 	if s.Agent != "claude" {
 		return
 	}
@@ -357,7 +350,7 @@ func (n *Node) ultracodeRow(s *proto.Session, pass *codexListPass) {
 		// An offline row with no in-memory or stored ultracode state leaves all fields zero and triggers no work.
 		// Check this before isAssistantSessionIn so offline Claude sessions do not stat transcript paths every list pass.
 		n.mu.Lock()
-		u := n.modes[s.SessionID].Ultracode
+		u := n.ultracodes[s.SessionID]
 		hasMem := u != nil && (u.ultracodeRecord != (ultracodeRecord{}) || u.note != "" || u.pending != nil || u.dirty)
 		n.mu.Unlock()
 		if !hasMem {
@@ -488,7 +481,7 @@ func (n *Node) setUltracode(ctx context.Context, id string, on *bool, dismiss bo
 	if r := n.ultracodeHostRefusal(pane); r != nil {
 		return r
 	}
-	m := n.ultracodeMeta(id)
+	m := n.ultracodeMetaIn(id, nil)
 	n.mu.Lock()
 	u := n.ultracodeLocked(id)
 	u.observe(m)
@@ -616,7 +609,7 @@ func (n *Node) applyUltracode(ctx context.Context, id, pane string) (typed bool,
 		wait(ultracodeWaitNote(err))
 		return false, nil
 	}
-	m := n.ultracodeMeta(id)
+	m := n.ultracodeMetaIn(id, nil)
 	n.mu.Lock()
 	note := u.versionNote(m)
 	n.mu.Unlock()

@@ -277,7 +277,7 @@ class GuardTests(unittest.TestCase):
         for path, old, new, scope, entry in (
             (parity.HARMONY_CHAT, "formFactor === 'compact'", "formFactor === 'regular'", "harmony:regular", "conversation.files"),
             (parity.ANDROID_HEADER, "UIPlacementVisibility.More", "UIPlacementVisibility.Pinned", "android:regular", "conversation.share"),
-            (parity.APPLE_HEADER, "self != .newChat", "true", "ios:regular", "conversation.new-chat"),
+            (parity.APPLE_HEADER, "self == .overview || self == .files", "self == .overview || self == .newChat || self == .files", "ios:regular", "conversation.new-chat"),
             (parity.APPLE_HEADER, ".mac ? .pinned", ".mac ? .more", "macos:regular", "conversation.terminal"),
             ("web/src/views/chat/conversation-header-placements.ts", 'return "hidden";', 'return "more";',
              "web:regular", "conversation.chat-width"),
@@ -460,7 +460,8 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(problems(swift), [])
         for declaration, before, after, entry in (
             (override, "pinned", "hidden", "agents.directory-search"),
-            ("var defaultVisibility: UIPlacementVisibility { .hidden }", "hidden", "pinned", "conversation-row-direction-badge"),
+            ("public var defaultVisibility: UIPlacementVisibility { .hidden }\n    public var isHostedOnMac: Bool { true }",
+             "hidden", "pinned", "conversation-row-direction-badge"),
         ):
             with self.subTest(entry=entry):
                 drift = problems(swift.replace(declaration, declaration.replace(before, after), 1))
@@ -1295,7 +1296,7 @@ class RegionBudgetTests(unittest.TestCase):
         data = (ROOT / budgets.PATH).read_bytes()
         table = budgets.parse(data)
         # Compare every row and independently pin the current manifest size.
-        self.assertEqual(len(table.regions), 70)
+        self.assertEqual(len(table.regions), 72)
         self.assertEqual(sorted(table.regions), sorted(row["region"] for row in json.loads(data)["regions"]))
         self.assertIsNone(budgets.parse(None).budget_for("core/x", "web:compact"))
 

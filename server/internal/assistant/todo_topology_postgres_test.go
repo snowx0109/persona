@@ -16,8 +16,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/settings/promptprofile"
+	"github.com/nwverse/persona/server/internal/assistant/settings/savedtest"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -555,8 +559,8 @@ func TestTodoTopologyPostgresCriticalPathIgnoresHierarchy(t *testing.T) {
 	e.s.todos.mu.Lock()
 	for i, task := range []Todo{old, step} {
 		at := now.Add(time.Duration(i-2) * time.Hour)
-		e.s.todos.todos[task.ID].Supervision = &Supervision{Supervisor: "conv1", State: reviewNeedsUser,
-			UpdatedAt: at, Reviews: []TaskReview{{At: at, Verdict: reviewNeedsUser, Reason: "Choose a release date"}}}
+		e.s.todos.todos[task.ID].Supervision = &Supervision{Supervisor: "conv1", State: todobook.ReviewNeedsUser,
+			UpdatedAt: at, Reviews: []TaskReview{{At: at, Verdict: todobook.ReviewNeedsUser, Reason: "Choose a release date"}}}
 	}
 	e.s.todos.mu.Unlock()
 
@@ -660,17 +664,17 @@ func TestMatterWatchPostgres(t *testing.T) {
 	}
 	old := now.Add(-time.Hour)
 	for _, v := range []*Supervision{
-		{State: reviewPending, PendingSince: &now},
-		{State: "", AutoReview: &AutoReview{State: autoRunning}},
-		{State: reviewRework, UpdatedAt: old, AutoReview: &AutoReview{State: autoRunning}},
-		{State: reviewRework, UpdatedAt: now},
+		{State: todobook.ReviewPending, PendingSince: &now},
+		{State: "", AutoReview: &AutoReview{State: todobook.AutoRunning}},
+		{State: todobook.ReviewRework, UpdatedAt: old, AutoReview: &AutoReview{State: todobook.AutoRunning}},
+		{State: todobook.ReviewRework, UpdatedAt: now},
 		{Waits: &OwnerWait{At: now}},
 		{Waits: &OwnerWait{InteractionID: "ask", At: old}},
 	} {
 		v.Supervisor, root.Supervision = "lead", v
 		check(now, "ok", nil)
 	}
-	root.Supervision = &Supervision{Supervisor: "lead", State: reviewParked, Reviews: []TaskReview{{Verdict: reviewParked, WaitingOn: parkCoveredBy}}}
+	root.Supervision = &Supervision{Supervisor: "lead", State: todobook.ReviewParked, Reviews: []TaskReview{{Verdict: todobook.ReviewParked, WaitingOn: parkCoveredBy}}}
 	cover := Todo{ID: "cover", Agents: []TodoAgent{{MachineID: "server", SessionID: "new"}}}
 	root.CoveredBy = cover.ID
 	putTodo(s, cover)
@@ -678,7 +682,7 @@ func TestMatterWatchPostgres(t *testing.T) {
 	cover.DoneAt = &now
 	putTodo(s, cover)
 	failSupervisionIf(t, s.matterReviewActive(root, now), "closed coverage")
-	root.Supervision, root.Agents = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}, cover.Agents
+	root.Supervision, root.Agents = &Supervision{Supervisor: "lead", State: todobook.ReviewRework, UpdatedAt: old}, cover.Agents
 	check(now, "ok", machineSessions{"server": {list: []proto.Session{{MachineID: "server", SessionID: "new", Starting: true}}}})
 	check(now, "ok", machineSessions{"server": {err: context.DeadlineExceeded}})
 	e.f.mu.Lock()
@@ -688,16 +692,7 @@ func TestMatterWatchPostgres(t *testing.T) {
 	cache := machineSessions{}
 	check(now, "ok", cache)
 	failSupervisionIf(t, len(cache) != 0, "short read leaked into shared cache")
-	root.Agents, root.Supervision = []TodoAgent{{MachineID: "server", SessionID: "chat"}}, &Supervision{Supervisor: "lead", OwnerWork: []ownerSessionWork{{MachineID: "server", SessionID: "chat", Instruction: &ownerInstruction{At: now.Add(time.Hour)}}}}
-	putTodo(s, root)
-	logf, counted := s.logf, ""
-	s.logf = func(format string, args ...any) { counted += fmt.Sprintf(format, args...) + "\n" }
-	s.signalAgain(ctx, superviseSignal{Todo: root.ID, Kind: sigOrphaned, Key: "held back"}, now.Add(time.Hour))
-	check(now.Add(time.Hour), "ok", nil) // a signal held back for recent owner input counts; only the log tells of the task
-	s.logf = logf
-	failSupervisionIf(t, !strings.Contains(counted, "nothing sent: 1 would be told of") || !strings.Contains(counted, " other=1"), "the count: %s", counted)
-	failSupervisionIf(t, len(storedSupervisePending(t, s)) != 0, "the dry run told somebody")
-	root.Agents, root.Supervision = nil, &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
+	root.Agents = nil
 	check(now, "violation", nil)
 	pending := func(to string) superviseSignal {
 		t.Helper()
@@ -727,7 +722,7 @@ func TestMatterWatchPostgres(t *testing.T) {
 	failSupervisionIf(t, !ok || entry.ID != "" || main.Todo != "" || strings.Contains(entry.Title, root.ID), "entry=%+v main=%+v", entry, main)
 	_, ok = s.digestEntry(ctx, g, "")
 	failSupervisionIf(t, ok, "old incident still deliverable")
-	root.Supervision = &Supervision{Supervisor: "lead", State: reviewPending, PendingSince: &old}
+	root.Supervision = &Supervision{Supervisor: "lead", State: todobook.ReviewPending, PendingSince: &old}
 	check(now.Add(31*time.Minute), "escalated", nil)
 	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{InteractionID: "ask", CardlessToldAt: &now}}
 	check(now.Add(32*time.Minute), "escalated", nil)
@@ -795,11 +790,12 @@ func TestMatterContextPostgres(t *testing.T) {
 	setSettings(t, s, func(v *Settings) {
 		v.Main = "main"
 		v.MachineID = "server"
-		v.OrchestrationPolicy, v.PromptDirect = orchestrationAutonomous, ptr(true)
+		v.Permissions = savedtest.Autonomous(v.Permissions)
+		v.Prompt.Turn(promptprofile.DirectKey, true)
 		v.AutoSupervisionMode = supervisionModeAll
 	})
 	e.f.setSessions("server", proto.Session{SessionID: "main", MachineID: "server", Assistant: true}, proto.Session{SessionID: "lead", MachineID: "server", Assistant: true, Space: "space-alpha"})
-	s.originSet(ctx, "server", "lead", OriginUser, "", "")
+	s.originSet(ctx, "server", "lead", conversationhistory.OriginUser, "", "")
 	mustDo(t, st.InsertTrack(ctx, db.Track{Slug: "space-alpha", Title: "Alpha", Kind: trackKindSpace, Template: trackTemplateSpace}))
 	mustDo(t, st.NoteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: "server", SessionID: "lead", Space: "space-alpha"}}))
 	mustDo(t, s.supervisors(ctx).SetSpaceSupervisor(ctx, "space-alpha", "lead", nil))

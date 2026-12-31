@@ -18,10 +18,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/relay/relaytest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
+	"github.com/nwverse/persona/server/internal/assistant/startdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -885,19 +888,13 @@ func triesOf(f *fakeHub, ids *[]string) []string {
 }
 
 func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg relayMsg) error {
-	if held, err := s.holdMainBackground(ctx, to, msg); held {
-		return err
-	}
-	res, round, err := s.sendRelay(ctx, machine, to, msg)
-	if err != nil || res.Queued {
-		return err
-	}
-	if round {
-		s.superviseRoundAnswered(to, res)
-	}
-	s.relayDelivered(ctx, to, msg)
-	return nil
+	return s.tryDirectRelay(ctx, machine, to, &msg)
 }
+
+// queueIn is what waits for to in q itself, setQueueIn has queue wait there, and queuesIn are the queues with what m has.
+func queueIn(q relay.Lines[relayMsg], to string) []relayMsg            { return relaytest.Queue(q, to) }
+func setQueueIn(q *relay.Lines[relayMsg], to string, queue []relayMsg) { relaytest.Set(q, to, queue) }
+func queuesIn(m map[string][]relayMsg) relay.Lines[relayMsg]           { return relaytest.Lines(m) }
 
 func drainingNow(s *Service, id string) bool {
 	s.relays.mu.Lock()
@@ -907,7 +904,7 @@ func drainingNow(s *Service, id string) bool {
 
 // markSending has the first message of id's queue on its way; the caller holds the lock.
 func markSending(b *relayBook, id string) {
-	relay.Begin(&b.sending, id, append(slices.Clone(b.st.Queue[id]), relayMsg{}), 0)
+	relay.Begin(&b.sending, id, append(slices.Clone(queueIn(b.st.Queue, id)), relayMsg{}), 0)
 }
 
 // relayFacts is what the relay remembers of its tries; the caller holds the lock.
@@ -940,7 +937,7 @@ func advanceRelayLook(t *testing.T, s *Service, to string, looks int) {
 	t.Helper()
 	s.relays.mu.Lock()
 	defer s.relays.mu.Unlock()
-	q := s.relays.st.Queue[to]
+	q := queueIn(s.relays.st.Queue, to)
 	if len(q) == 0 || q[0].Looks != looks || q[0].TriedAt.IsZero() || q[0].LookAfter.IsZero() {
 		t.Fatalf("want a queued relay waiting after %d checks, got %+v", looks, q)
 	}
@@ -950,10 +947,10 @@ func advanceRelayLook(t *testing.T, s *Service, to string, looks int) {
 func savedRelay(t *testing.T, store *memStore, to string) relayMsg {
 	t.Helper()
 	var state relayState
-	if ok, err := store.Setting(t.Context(), relayKey, &state); !ok || err != nil || len(state.Queue[to]) != 1 {
+	if ok, err := store.Setting(t.Context(), relayKey, &state); !ok || err != nil || len(queueIn(state.Queue, to)) != 1 {
 		t.Fatalf("read saved relay to %s: found %v, err %v, state %+v", to, ok, err, state)
 	}
-	return state.Queue[to][0]
+	return queueIn(state.Queue, to)[0]
 }
 
 // Timings can be set before constructing a service (including restarts),
@@ -1027,7 +1024,7 @@ func queuedRelays(s *Service, id string) []relayMsg {
 	b := &s.relays
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]relayMsg(nil), b.st.Queue[id]...)
+	return append([]relayMsg(nil), queueIn(b.st.Queue, id)...)
 }
 
 const quotedWords = "please ship the export fix before Friday, and keep the old format working"
@@ -1210,7 +1207,7 @@ func saveTiers(t *testing.T, s *Service, tiers map[string]models.ModelTier) {
 // fullDefaults asks for everything: ultracode, effort max, a goal from done_when, and these presets in order.
 func fullDefaults(presets ...string) StartDefaults {
 	on := true
-	d := StartDefaults{Ultracode: &on, Effort: "max", Goal: GoalFromDoneWhen, By: "Example"}
+	d := StartDefaults{Ultracode: &on, Effort: "max", Goal: startdefaults.GoalFromDoneWhen, By: "Example"}
 	for _, p := range presets {
 		d.Presets = append(d.Presets, PresetChoice{Name: p})
 	}
@@ -1451,7 +1448,7 @@ func launcherRetryHub(t *testing.T) (*Service, *fakeHub) {
 	f.launcherList = []proto.Launcher{{Name: "work"}, {Name: "work2"}, {Name: "cx", Agent: "codex"}}
 	f.checks = map[string]proto.LauncherCheck{}
 	f.hello.Agents.LauncherHealth.Enabled = new(true)
-	f.settings = &Settings{Timezone: "Asia/Shanghai"}
+	f.settings = &Settings{Zone: timezone.Named("Asia/Shanghai")}
 	return newStorelessService(t, f), f
 }
 
@@ -1486,7 +1483,7 @@ func failOnWork(t *testing.T, s *Service, f *fakeHub, failure error, writable ..
 // retryMoves reports whether conversation's feed records a move of todo's start from launcher from to launcher to.
 func retryMoves(s *Service, conversation, todo, from, to string) bool {
 	items, _, _ := s.feed(context.Background(), conversation, time.Time{})
-	return slices.ContainsFunc(items, func(it FeedItem) bool {
+	return slices.ContainsFunc(items, func(it assistantwire.FeedItem) bool {
 		var b startRemedyBody
 		_ = json.Unmarshal(it.Body, &b)
 		return it.Kind == feedStartRemedy && it.Ref == todo && b.LauncherFrom == from && b.LauncherTo == to
@@ -1538,7 +1535,7 @@ func styleFleet(s *Service, machine string, list ...proto.Session) *fleetDevs {
 	fd := newFleetDevs()
 	fd.add(machine, machine)
 	s.devs = &styleNodes{fleetDevs: fd}
-	m, _ := s.fleetMachine(machine)
+	m, _ := s.fleetMachineByID(machine, false)
 	for i := range list {
 		list[i].Cwd, list[i].Assistant = m.AssistantCwd(), true
 	}

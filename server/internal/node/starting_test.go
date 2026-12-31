@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +37,7 @@ func TestItemsOfStartingSession(t *testing.T) {
 	n.state.put(sessions["just started"], sessionState{Cwd: home + "/.persona/assistant", StartedAt: time.Now().UTC()})
 	n.state.put(sessions["waiting for its first message"], sessionState{Cwd: home + "/.persona/assistant", StartedAt: long, AwaitingFirstMessage: true})
 	seedLiveAgent(n, sessions["a live agent"], host.Agent{PaneID: "w1:p1"})
-	n.processes.Register(sessions["a running assistant process"], "", &assistantProc{})
+	n.processes.Register(sessions["a running assistant process"], "", testProc(agentexec.ProcessStart{}))
 	if err := n.starts.add(sessions["a start under way"], &startRec{done: make(chan struct{})}); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestStartAsyncReportsRequestedModelBeforeProcessStarts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, _ := testNode(t)
-			n.modes = map[string]sessionModes{}
+			resetSettingsBook(n)
 			id := "11111111-2222-3333-4444-555555555556"
 			s, err := n.startAsync(id, "", "claude", "", "", "", "", "", modelExecution{Model: tc.requested})
 			if err != nil {
@@ -104,7 +105,7 @@ func TestStartAsyncReportsRequestedModelBeforeProcessStarts(t *testing.T) {
 // record racing finish).
 func TestStartAsyncAnswersBeforeAFastFailure(t *testing.T) {
 	n, _ := testNode(t)
-	n.modes = map[string]sessionModes{}
+	resetSettingsBook(n)
 	for i := 0; i < 50; i++ {
 		id := fmt.Sprintf("11111111-2222-3333-4444-%012d", i)
 		s, err := n.startAsync(id, "", "", "", "", "", "", "")
@@ -126,7 +127,7 @@ func TestStartAsyncAnswersBeforeAFastFailure(t *testing.T) {
 
 func TestStartAsyncAllowsExpiredFailedID(t *testing.T) {
 	n, _ := testNode(t)
-	n.modes = map[string]sessionModes{}
+	resetSettingsBook(n)
 	const id = "11111111-2222-3333-4444-555555555555"
 	if _, err := n.startAsync(id, "", "", "", "", "", "", ""); err != nil {
 		t.Fatal(err)
@@ -246,7 +247,7 @@ func TestItemsOfMoreSessionsThatHaveNotWrittenYet(t *testing.T) {
 	row := codexWaitID()
 	n.state.put(row, sessionState{Pane: "w1:p1", Launcher: "codex", Cwd: home, StartedAt: long})
 	empty("a Codex waiting row", row)
-	n.state.setPane(row, "")
+	n.state.detachPane(row)
 	gone("a Codex waiting row that left its pane", row)
 }
 

@@ -101,7 +101,7 @@ function CategoryPage({
     case "general":
       return <GeneralPage onModel={() => onNavigate("models", { sub: "translate", view: "uses" })} />;
     case "appearance":
-      return <AppearancePage onOpenInterfaceLayout={() => onNavigate("interface-layout")} />;
+      return <AppearancePage manager={linkedManager} onOpenInterfaceLayout={() => onNavigate("interface-layout")} />;
     case "interface-layout":
       return (
         <InterfaceLayoutPage
@@ -163,7 +163,6 @@ function CategoryPage({
           purpose={sub}
           onNavigate={navigateForAssistant}
           onOpenIntegration={onOpenIntegration}
-          onAssistantProfile={onAssistantProfile}
         />
       );
     case "agents":
@@ -203,7 +202,7 @@ function CategoryPage({
         />
       );
     case "labs":
-      return <LabsPage onNavigate={onNavigate} />;
+      return <LabsPage manager={linkedManager} />;
     default:
       return null;
   }

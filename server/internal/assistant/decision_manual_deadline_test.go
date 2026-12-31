@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance/acceptancetest"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -50,7 +51,7 @@ func TestLegacyTerminalResumeDecisionRemindedOnceAtDeadline(t *testing.T) {
 			if row := e.s.todoAsks(t.Context())["task"]; row.Risk != assistantwire.OwnerAskRiskOpen || row.Default != defaultNever {
 				t.Fatalf("manual recommendation before deadline: risk %q, default %q", row.Risk, row.Default)
 			}
-			if sent, _ := e.s.pushDecisionErr(t.Context(), "task"); !sent {
+			if receipt, _ := e.s.pushDecisionErr(t.Context(), "task"); receipt == nil {
 				t.Fatal("missing initial decision push")
 			}
 			initial := e.f.pushed()[0]
@@ -179,7 +180,7 @@ func TestTerminalResumeDeadlineLoadsTasksBeforeRecordingReminder(t *testing.T) {
 	if err := st.DB.CreateTodo(ctx, db.TodoRow{ID: id, Title: "Resume the task", Origin: "conv", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DB.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: id, Supervisor: "conv", State: reviewNeedsUser, UpdatedAt: now}); err != nil {
+	if err := st.DB.PutTodoSupervision(ctx, db.TodoSupervisionRow{TodoID: id, Supervisor: "conv", State: todobook.ReviewNeedsUser, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	asks := map[string]acceptance.Ask{id: {
@@ -237,7 +238,7 @@ func TestTerminalResumeDeadlineRechecksTaskBeforeReminder(t *testing.T) {
 					if state == "returned" {
 						r.RecheckAt = now
 					} else {
-						r.Verdict, r.WaitingOn = reviewParked, parkOwnerPriority
+						r.Verdict, r.WaitingOn = todobook.ReviewParked, todobook.ParkOwnerPriority
 					}
 					e.s.todos.mu.Unlock()
 				case "agent reply":
@@ -292,9 +293,9 @@ func TestTerminalResumeOverduePushRechecksRoundAndTask(t *testing.T) {
 			case "replace":
 				acceptancetest.Edit(e.s.accept, "task", func(a *acceptance.Ask) { a.AskedAt = a.AskedAt.Add(time.Minute) })
 			}
-			sent, err := e.s.pushDecisionAbout(t.Context(), "task", checked.AskedAt)
-			if err != nil || sent || deadlinePushes(e.f, "task") != 0 {
-				t.Fatalf("obsolete round sent: %v, error %v, pushes %d", sent, err, deadlinePushes(e.f, "task"))
+			receipt, err := e.s.pushDecisionAbout(t.Context(), "task", checked.AskedAt)
+			if err != nil || receipt != nil || deadlinePushes(e.f, "task") != 0 {
+				t.Fatalf("obsolete round receipt: %v, error %v, pushes %d", receipt, err, deadlinePushes(e.f, "task"))
 			}
 		})
 	}

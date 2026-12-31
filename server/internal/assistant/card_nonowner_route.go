@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
@@ -57,7 +58,7 @@ func (s *Service) cardTodoCwd(ctx context.Context, machine, sessionID, cwd strin
 func ownershipOf(t Todo, found, loaded bool) cardpolicy.InboxOwnership {
 	state := ""
 	if t.Supervision != nil {
-		state = t.Supervision.state(t)
+		state = t.Supervision.StateOf(t)
 	}
 	return cardpolicy.OwnershipFromState(loaded, found, t.Supervision != nil, state)
 }
@@ -94,8 +95,8 @@ func (s *Service) cardRouteDecisionCwd(ctx context.Context, machine, sessionID, 
 	}
 	d.ownership, d.standalone = ownershipOf(t, found, loaded), !found
 	if found && t.Supervision != nil {
-		switch t.Supervision.state(t) {
-		case reviewAccepted, reviewCancelled:
+		switch t.Supervision.StateOf(t) {
+		case todobook.ReviewAccepted, todobook.ReviewCancelled:
 		default:
 			if s.agentSupervised(t) {
 				if above, _ := s.supervisorAboveTask(ctx, t); above != "" && above != sessionID {
@@ -370,7 +371,7 @@ func (s *Service) syncGoneBackgroundCardRoutes(old, to string, except cardbook.S
 		if s.cardOwnershipForCard(ctx, ix) != cardpolicy.OwnershipStandalone {
 			continue
 		}
-		if inbox, known := s.inboxOrigin(ctx, ix.MachineID, ix.SessionID); !known || !inbox {
+		if inbox, known := s.origins().Inbox(ctx, ix.MachineID, ix.SessionID); !known || !inbox {
 			continue
 		}
 		if s.fleet.cards.MoveWaiting(ix, old, main) {
@@ -385,7 +386,7 @@ func (s *Service) syncGoneBackgroundCardRoutes(old, to string, except cardbook.S
 
 func scheduleTodoOpen(t Todo) bool {
 	v := t.Supervision
-	return taskOpen(t) && (v == nil || v.State != reviewAccepted && v.State != reviewCancelled)
+	return taskOpen(t) && (v == nil || v.State != todobook.ReviewAccepted && v.State != todobook.ReviewCancelled)
 }
 
 // scheduleFailureTarget resolves who handles a failed scheduled run instead of pushing it to the owner.
@@ -466,6 +467,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	var to, home string
 	var now time.Time
 	var shown proto.Interaction
+	var bounded bool
 	for attempt := 0; attempt < handDispatchGenAttempts; attempt++ {
 		gen := s.fleet.cards.Ownership()
 		route := s.cardRouteDecisionFor(ctx, ix)
@@ -476,7 +478,6 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 			}
 			return s.closeUnavailableInternalReviewer(ix, src, resolvedTo, resolvedHome)
 		}
-		standalone := route.standalone
 		todo := ""
 		if !s.supervisorConversation(ctx, ix.SessionID) {
 			todo = openReviewID(route.todo, route.found)
@@ -485,7 +486,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		review := cardbook.NewReview(todo, resolvedHome, resolvedTo).ResolvedAt(gen)
 		// A question takes the hold too: a review that ends with the card is never let go before it.
 		ownPermission := s.supervisorConversation(ctx, ix.SessionID) && src == cardAgentPermission && ix.Kind == proto.IxPermission
-		if ownPermission || ix.Kind == proto.IxQuestion || src == cardConfirmOutbound || standalone && src == cardAgentPermission && !s.supervisorConversation(ctx, ix.SessionID) && !unattended {
+		if bounded = ownPermission || ix.Kind == proto.IxQuestion || src == cardConfirmOutbound || route.standalone && src == cardAgentPermission && !s.supervisorConversation(ctx, ix.SessionID) && !unattended; bounded {
 			review = review.For(askHoldFor, 2*superviseTick)
 		}
 		if unattended {
@@ -509,7 +510,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		return true
 	}
 	s.show(shown)
-	if v, suppressed := s.cardBurstTracker().ShouldSuppressNotification(ix.ID); suppressed {
+	if v, suppressed := s.cardBurstTracker().ShouldSuppressNonOwnerRelay(ix.ID, unattended || (!bounded && !ix.ExpiresAt.IsZero())); suppressed {
 		s.noteCardBurstCoalesced(ix, v, "nonowner_route")
 		return true
 	}
@@ -609,7 +610,7 @@ func (s *Service) outboundCardTarget(ctx context.Context, ix proto.Interaction, 
 		return prompts.OutboundCardTarget{}
 	}
 	target := prompts.OutboundCardTarget{Machine: address.Machine, SessionID: address.SessionID}
-	todo, open := s.openTodoOfAgent(s.canonical(address.Machine), address.SessionID)
+	todo, open := s.todos.activeTodo([2]string{s.canonical(address.Machine), address.SessionID})
 	if !open {
 		return target
 	}

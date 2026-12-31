@@ -14,7 +14,7 @@ import (
 // #21579: a restart during compaction would orphan its running status.
 func TestAssistantSendKeepsCompactingProcessForRestart(t *testing.T) {
 	f, cwd := cliTestBash(t), t.TempDir()
-	id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "first hello", nil, "", "", cliExec())
+	id, err := f.n.admitAssistant(context.Background(), assistantMessage{cwd: cwd, launcher: "claude", text: "first hello"}, cliExec())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,18 +33,16 @@ func TestAssistantSendKeepsCompactingProcessForRestart(t *testing.T) {
 
 	// Simulate an in-place main-chat compaction on the live process and its session record.
 	startedAt := time.Now().UTC().Add(-time.Second)
-	p.mu.Lock()
-	p.compacting, p.manual = true, true
-	p.lastActive = time.Now()
-	p.mu.Unlock()
-	f.n.setCompaction(id, "", &proto.Compaction{State: proto.CompactionRunning, StartedAt: startedAt})
+	p.CompactionAsked("", startedAt)
+	f.n.state.startCompaction(id, "", startedAt)
+	f.n.notifySessions()
 
 	// A start-only permission mode change would force a fresh process on the next idle send.
-	if _, err := f.n.assistantSend(context.Background(), id, "", "", "owner message while compacting", nil, proto.ModeBypass, "", cliExec()); err != nil {
+	if _, err := f.n.admitAssistant(context.Background(), assistantMessage{id: id, text: "owner message while compacting", mode: proto.ModeBypass}, cliExec()); err != nil {
 		t.Fatalf("send during compaction: %v", err)
 	}
 
-	if f.proc(id) != p || !p.alive() {
+	if f.proc(id) != p || !p.Alive() {
 		t.Fatal("compacting process was stopped or replaced")
 	}
 
@@ -73,7 +71,7 @@ func TestMCPSchemaStaleResumesOnlyWhenIdle(t *testing.T) {
 	f, cwd := cliTestBash(t), t.TempDir()
 	send := func(id string) string {
 		t.Helper()
-		id, err := f.n.assistantSend(t.Context(), id, cwd, "claude", "hello", nil, "", "", cliExec())
+		id, err := f.n.admitAssistant(t.Context(), assistantMessage{id: id, cwd: cwd, launcher: "claude", text: "hello"}, cliExec())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,22 +85,28 @@ func TestMCPSchemaStaleResumesOnlyWhenIdle(t *testing.T) {
 	checkKept := func() {
 		t.Helper()
 		send(id)
-		if f.proc(id) != p || !p.alive() || p.startupCatalog() != "first" {
+		if f.proc(id) != p || !p.Alive() || p.StartupCatalog() != "first" {
 			t.Fatal("active process replaced or marked current")
 		}
 	}
 	checkKept()
-	manual := func(on bool) { p.mu.Lock(); p.manual = on; p.mu.Unlock() }
+	compacts := func(on bool) {
+		if on {
+			p.CompactionAsked("", time.Now())
+		} else {
+			p.CompactionNotSent()
+		}
+	}
 	f.fh.setCatalog("second", nil)
 	checkKept()
 	f.n.contextCompacted(id)
-	manual(true)
+	compacts(true)
 	checkKept()
-	manual(false)
+	compacts(false)
 	// Work begins during the RPC, after the initial idle check.
-	f.fh.setCatalog("second", func() { manual(true) })
+	f.fh.setCatalog("second", func() { compacts(true) })
 	checkKept()
-	manual(false)
+	compacts(false)
 	// A live hook is only visible to stopSettled's final check.
 	leave := make(chan func(), 1)
 	f.fh.setCatalog("second", func() { leave <- f.n.hookFlights.enter(id) })
@@ -115,7 +119,7 @@ func TestMCPSchemaStaleResumesOnlyWhenIdle(t *testing.T) {
 	}
 	send(id)
 	resumed := f.proc(id)
-	if resumed == p || resumed.startupCatalog() != "second" {
+	if resumed == p || resumed.StartupCatalog() != "second" {
 		t.Fatal("idle process did not refresh")
 	}
 	send(id)
@@ -131,18 +135,18 @@ func TestWarmSpareRejectsStaleCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.n.mu.Lock()
-	spare := f.n.spare
+	spare := f.n.processes.Spare()
 	f.n.mu.Unlock()
-	if spare == nil || spare.startupCatalog() != "before" {
+	if spare == nil || spare.StartupCatalog() != "before" {
 		t.Fatal("missing warm snapshot")
 	}
 	f.fh.setCatalog("after", nil)
-	id, err := f.n.assistantSend(t.Context(), "", cwd, "claude", "hello", nil, "", "", cliExec())
+	id, err := f.n.admitAssistant(t.Context(), assistantMessage{cwd: cwd, launcher: "claude", text: "hello"}, cliExec())
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.idle(t, id)
-	if id == spare.id || f.proc(id).startupCatalog() != "after" || spare.startupCatalog() != "before" {
+	if id == spare.ID() || f.proc(id).StartupCatalog() != "after" || spare.StartupCatalog() != "before" {
 		t.Fatal("stale spare was adopted or relabeled")
 	}
 }

@@ -12,24 +12,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 const modelQueueTestPane = "w1:p1"
-
-func TestQueuedModelRestStatuses(t *testing.T) {
-	for status, want := range map[string]bool{
-		proto.StatusIdle: true, proto.StatusDone: true, proto.StatusInterrupted: true,
-		proto.StatusWorking: false, proto.StatusBlocked: false, proto.StatusUnknown: false,
-		proto.StatusOffline: false, "needs_you": false, "starting": false, "": false,
-	} {
-		if got := modelAtRest(status); got != want {
-			t.Errorf("modelAtRest(%q) = %v, want %v", status, got, want)
-		}
-	}
-}
 
 type modelQueueHost struct {
 	bareHost
@@ -101,8 +90,8 @@ func (h *modelQueueHost) typed() []string {
 func modelQueueFixture(t *testing.T, status string, record bool) (*Node, *modelQueueHost, func() []sessionState) {
 	t.Helper()
 	n, home := testNode(t)
-	n.modes, n.driving = map[string]sessionModes{}, map[string]bool{}
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
+	resetSettingsBook(n)
+	n.transcriptMetaCache.ClearMetaAndScans()
 	n.hooks = newHookTurns()
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	f := &modelQueueHost{bareHost: bareHost{kind: host.Herdr}, agent: host.Agent{
@@ -111,7 +100,7 @@ func modelQueueFixture(t *testing.T, status string, record bool) (*Node, *modelQ
 	}}
 	n.hosts = host.NewRegistry(f)
 	f.setScreens(screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-	n.setPath(sidA, writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour), finishedTurn(cwd)...))
+	n.localTranscripts.Paths().SetNow(sidA, writeTranscript(t, home, cwd, sidA, time.Now().Add(-time.Hour), finishedTurn(cwd)...))
 	n.hooks.Agent(sidA, os.Getpid(), procStartMark(os.Getpid()), time.Now())
 	var mu sync.Mutex
 	var puts []sessionState
@@ -209,7 +198,7 @@ func claudeQueue(t *testing.T, status string, record bool) testkit.ModelQueue {
 			defer s.mu.Unlock()
 			return s.modelRetries[sidA].delay
 		},
-		Apply:       func() error { return n.applyQueuedModelLocked(t.Context(), sidA) },
+		Apply:       func() error { return n.terminalEdits().ApplyQueuedModelLocked(t.Context(), sidA) },
 		PickedModel: func() string { return n.pickedModel(sidA) },
 		Permission: func() string {
 			mode, _ := n.modesOf(sidA)
@@ -365,8 +354,8 @@ func TestQueuedModelAbandonsRefusedOrOfflinePick(t *testing.T) {
 		listSessions(t, n)
 		n.execution().Writes().Take(sidA)()
 		row := proto.Session{SessionID: sidA, Agent: "claude", Status: proto.StatusOffline}
-		n.decorate(&row)
-		if q := row.PendingModelValue(); q == nil || q.Error != errQueuedModelGone.Error() {
+		n.decorateIn(&row, nil)
+		if q := row.PendingModelValue(); q == nil || q.Error != modelpool.ErrQueuedModelGone.Error() {
 			t.Fatalf("offline queue = %+v", q)
 		}
 		if r := n.resumeWith(sidA, sendOpts{}); r.execution.Model == "opus" || r.launcher != "claude" {

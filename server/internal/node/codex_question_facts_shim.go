@@ -17,10 +17,16 @@ func (n *Node) nativeQuestionVisible(row proto.Session, own func() ownPersona) b
 			n.restoreSessionCwd(&row, st)
 		}
 	}
-	return row.SessionID != "" && n.sessionSourceVisible(&row, own) && !n.listBlocked(row.SessionID, row.Cwd)
+	return row.SessionID != "" && n.sessionSourceVisible(&row, own) && !n.listBlockedIn(row.SessionID, row.Cwd, nil)
 }
 
 func (n *Node) nativeQuestionRow(ctx context.Context, id string) (proto.Session, bool) {
+	n.mu.Lock()
+	c := n.processes.Session(id).MainCodexQuestions()
+	n.mu.Unlock()
+	if c != nil {
+		return proto.Session{SessionID: id, Cwd: c.Process().StartedWith().Cwd}, true
+	}
 	a, ok := n.panes.View().AgentOK(id)
 	if ok && a.Agent == "codex" && a.PaneID != "" {
 		cwd := n.reportedAgentCwd(ctx, id, a)
@@ -72,7 +78,7 @@ func (n *Node) nativeQuestionFacts(ctx context.Context) []proto.CodexQuestionFac
 		}
 		t.mu.Lock()
 		for _, f := range t.asks.Facts() {
-			if f.CreatedAt.IsZero() || time.Since(f.CreatedAt) > codexAskMaxAge {
+			if f.CreatedAt.IsZero() || time.Since(f.CreatedAt) > codexask.AskMaxAge {
 				continue
 			}
 			f.SessionID = proto.CodexSessionID(id)

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/checkpointrewind"
 	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -200,7 +201,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	res, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 	})
 	if err != nil {
@@ -213,7 +214,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	fileOf(t, res, "shell.txt")
 
 	r.write("live.txt", "live\n")
-	live, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	live, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Live: true,
 	})
 	if err != nil {
@@ -229,7 +230,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	}
 	fileOf(t, live, "live.txt")
 	r.write("carry.txt", "changed carry\n")
-	changed, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	changed, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Live: true,
 	})
 	if err != nil {
@@ -240,7 +241,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 		t.Fatalf("changed untracked checkpoint file = %+v, want added/untracked", carry)
 	}
 
-	pinned, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	pinned, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 		Base: res.Base.Hash, Target: res.Target.Hash, Paths: []string{"shell.txt"},
 	})
@@ -250,7 +251,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	if len(pinned.Files) != 1 || pinned.Files[0].Path != "shell.txt" {
 		t.Fatalf("pinned turn review: %+v", pathsOf(pinned))
 	}
-	targetOnly, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	targetOnly, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Target: second.Hash,
 	})
 	if err != nil {
@@ -259,7 +260,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	if targetOnly.Base.Hash != first.Hash {
 		t.Fatalf("target-only base = %s, want previous checkpoint %s", targetOnly.Base.Hash, first.Hash)
 	}
-	legacy, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	legacy, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Base: r.git("rev-parse", "--short", first.Hash), Live: true,
 	})
 	if err != nil {
@@ -268,7 +269,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	if legacy.Base.Hash != first.Hash || legacy.Target == nil || !legacy.Target.Working {
 		t.Fatalf("legacy turn short base: %+v", legacy)
 	}
-	legacyCompleted, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	legacyCompleted, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Base: r.git("rev-parse", "--short", first.Hash),
 	})
 	if err != nil {
@@ -277,7 +278,7 @@ func TestCheckpointTurnReviewFindsShellChangesAndLiveWork(t *testing.T) {
 	if legacyCompleted.Base.Hash != first.Hash || legacyCompleted.Target == nil || legacyCompleted.Target.Hash != second.Hash {
 		t.Fatalf("legacy completed turn short base: %+v", legacyCompleted)
 	}
-	_, err = r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	_, err = gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Base: r.git("rev-parse", "--short", second.Hash),
 	})
 	if e, ok := err.(*rpc.Error); !ok || e.Code != proto.CodeNoCheckpoint {
@@ -296,7 +297,7 @@ func TestCheckpointFirstTurnComparesWithHead(t *testing.T) {
 	r.write("a.txt", "a later user commit\n")
 	r.git("add", "a.txt")
 	r.git("commit", "-q", "-m", "later")
-	got, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	got, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 	})
 	if err != nil {
@@ -305,7 +306,7 @@ func TestCheckpointFirstTurnComparesWithHead(t *testing.T) {
 	if got.Turn != 1 || got.Base.Hash != parent || got.Target == nil || got.Target.Hash != res.Hash {
 		t.Fatalf("first turn review chose %+v", got)
 	}
-	pinned, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	pinned, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 		Base: got.Base.Hash, Target: got.Target.Hash, Paths: []string{"a.txt"},
 	})
@@ -315,7 +316,7 @@ func TestCheckpointFirstTurnComparesWithHead(t *testing.T) {
 	if len(pinned.Files) != 1 || pinned.Files[0].Path != "a.txt" {
 		t.Fatalf("pinned first turn review: %+v", pathsOf(pinned))
 	}
-	shortBase, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	shortBase, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 		Base: r.git("rev-parse", "--short", got.Base.Hash), Target: got.Target.Hash, Paths: []string{"a.txt"},
 	})
@@ -337,7 +338,7 @@ func TestCheckpointFirstTurnBeforeAnyCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	got, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: dir, Scope: proto.ReviewTurn, Session: "session-1",
 	})
 	if err != nil {
@@ -347,7 +348,7 @@ func TestCheckpointFirstTurnBeforeAnyCommit(t *testing.T) {
 		t.Fatalf("unborn turn review: %+v", got)
 	}
 	fileOf(t, got, "new.txt")
-	pinned, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	pinned, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: dir, Scope: proto.ReviewTurn, Session: "session-1", Target: res.Hash, Paths: []string{"new.txt"},
 	})
 	if err != nil {
@@ -360,15 +361,15 @@ func TestCheckpointFirstTurnBeforeAnyCommit(t *testing.T) {
 
 func TestCheckpointReviewRefusals(t *testing.T) {
 	r := newReviewRepo(t, map[string]string{"a.txt": "one\n"})
-	_, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1"})
+	_, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1"})
 	if e, ok := err.(*rpc.Error); !ok || e.Code != proto.CodeNoCheckpoint {
 		t.Fatalf("no checkpoint: %v", err)
 	}
-	_, err = r.node.gitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Live: true})
+	_, err = gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Live: true})
 	if e, ok := err.(*rpc.Error); !ok || e.Code != proto.CodeNoCheckpoint {
 		t.Fatalf("live without a checkpoint: %v", err)
 	}
-	if _, err := r.node.gitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn}); err == nil {
+	if _, err := gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{Cwd: r.dir, Scope: proto.ReviewTurn}); err == nil {
 		t.Fatal("turn without a session was accepted")
 	}
 	one, err := r.node.captureCheckpoint(context.Background(), r.dir, "session-1", 1)
@@ -380,7 +381,7 @@ func TestCheckpointReviewRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = r.node.gitReview(context.Background(), proto.GitReviewRequest{
+	_, err = gitopsService(r.node).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1", Base: one.Hash, Target: two.Hash,
 	})
 	if e, ok := err.(*rpc.Error); !ok || e.Code != proto.CodeBadBase {
@@ -699,7 +700,7 @@ func TestCheckpointRefsSurviveANewNode(t *testing.T) {
 	if second.Turn != 2 {
 		t.Fatalf("turn after restart = %d, want 2", second.Turn)
 	}
-	got, err := restarted.gitReview(context.Background(), proto.GitReviewRequest{
+	got, err := gitopsService(restarted).GitReview(context.Background(), proto.GitReviewRequest{
 		Cwd: r.dir, Scope: proto.ReviewTurn, Session: "session-1",
 	})
 	if err != nil {
@@ -892,10 +893,9 @@ func TestCheckpointPathBytesLimitAndConcurrencyCap(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Stops as soon as total exceeds limit (100+200=300 > 150) without adding c.bin (5000).
-	got, err := pathBytesLimit(context.Background(), dir, []string{"a.bin", "b.bin", "c.bin"}, 150)
-	if err != nil || got != 300 {
-		t.Fatalf("pathBytesLimit = (%d, %v), want (300, nil)", got, err)
+	// Stops as soon as total exceeds limit (100+200=300 > 150) without adding c.bin (5000), and marks truncated.
+	if got, scanned, totalFiles, truncated, err := checkpointrewind.MeasurePathBytes(context.Background(), dir, []string{"a.bin", "b.bin", "c.bin"}, 150); err != nil || got != 300 || scanned != 2 || totalFiles != 3 || !truncated {
+		t.Fatalf("MeasurePathBytes = (%d, %d/%d, trunc=%v, %v), want (300, 2/3, true, nil)", got, scanned, totalFiles, truncated, err)
 	}
 
 	// noteCheckpointEnds bounds concurrent background captures to checkpointMaxConcurrent.

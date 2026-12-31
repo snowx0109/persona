@@ -45,7 +45,7 @@ func TestMessageSourcesRelayQueueRestart(t *testing.T) {
 	if n := restarted.queuedFor("receiver"); n != 1 {
 		t.Fatalf("restored queue %d", n)
 	}
-	restored := restarted.relays.st.Queue["receiver"][0]
+	restored := queueIn(restarted.relays.st.Queue, "receiver")[0]
 	if restored.From != msg.From || restored.FromTitle != msg.FromTitle {
 		t.Fatalf("lost queued identity/title: %+v", restored)
 	}
@@ -168,7 +168,7 @@ func TestMessageSourcesUserEntryAndFilters(t *testing.T) {
 			t.Fatal("an automated source appeared as user-message navigation")
 		}
 	}
-	if _, err := s.startConversation(ctx, startParams{Text: "Read the result.", Source: source, Origin: OriginSpawned}); err != nil {
+	if _, err := s.startConversation(ctx, startParams{Text: "Read the result.", Source: source, Origin: conversationhistory.OriginSpawned}); err != nil {
 		t.Fatal(err)
 	}
 	assertSentSource(t, f, source)

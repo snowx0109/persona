@@ -168,10 +168,10 @@ func TestCardLedgerSkipsHeldPushes(t *testing.T) {
 	if _, err := s.pushResult(withCard(ctx, cardAskHeld), Notification{Title: "held reminder", SessionID: "conv1"}); err != nil {
 		t.Fatalf("pushResult held: %v", err)
 	}
-	s.deliverCard(cardAgentDone, Notification{Kind: assistantwire.NotifyDone, Title: "done held", SessionID: "sess1"})
+	s.deliverCardThen(cardAgentDone, Notification{Kind: assistantwire.NotifyDone, Title: "done held", SessionID: "sess1"}, nil)
 	waitFor(t, "deliverCard held recorded", func() bool { return cardsToday(t, s)[cardAgentDone].Held == 1 })
-	if sent, err := s.pushDecisionErr(ctx, "todo_held"); err != nil || !sent {
-		t.Fatalf("pushDecisionAbout held: sent=%v err=%v", sent, err)
+	if receipt, err := s.pushDecisionErr(ctx, "todo_held"); err != nil || receipt == nil || !receipt.Held {
+		t.Fatalf("pushDecisionAbout held: receipt=%v err=%v", receipt, err)
 	}
 	if err := s.remindReply("mac", proto.Session{SessionID: "sess_reply", Title: "Agent", Asks: "ready?", UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("remindReply held: %v", err)
@@ -221,7 +221,7 @@ func TestCardLedgerSkipsHeldPushes(t *testing.T) {
 	if _, err := s.pushResult(withCard(ctx, cardTodoRemind), Notification{Title: "err remind", SessionID: "conv1"}); err == nil {
 		t.Fatal("expected pushResult error")
 	}
-	s.deliverCard(cardBriefFallback, Notification{Kind: assistantwire.NotifyDone, Title: "err brief", SessionID: "sess2"})
+	s.deliverCardThen(cardBriefFallback, Notification{Kind: assistantwire.NotifyDone, Title: "err brief", SessionID: "sess2"}, nil)
 	select {
 	case <-errLogged:
 	case <-time.After(3 * time.Second):
@@ -273,8 +273,8 @@ func TestDecisionAndEscalatedCategorizedByWhyOwner(t *testing.T) {
 	for i, tc := range cases {
 		todoID := "todo_why_" + strconv.Itoa(i)
 		seedDecisionForLedgerTest(s, todoID, tc.why)
-		if sent, err := s.pushDecisionErr(ctx, todoID); err != nil || !sent {
-			t.Fatalf("why=%q pushDecisionAbout: sent=%v err=%v", tc.why, sent, err)
+		if receipt, err := s.pushDecisionErr(ctx, todoID); err != nil || receipt == nil {
+			t.Fatalf("why=%q pushDecisionAbout: receipt=%v err=%v", tc.why, receipt, err)
 		}
 		if got := decisionCardSource(tc.why); got != tc.wantDecisionSrc {
 			t.Errorf("decisionCardSource(%q) = %q, want %q", tc.why, got, tc.wantDecisionSrc)

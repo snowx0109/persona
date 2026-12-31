@@ -143,7 +143,7 @@ func (o *sendsOut) holds(id string, doneAt time.Time) bool {
 // lost with a manager restart while the node holds the text, so the send must not go: the note is taken back as a send
 // that never went out, and the caller returns the error (the note is nil then).
 func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text string) (*agentSendNote, error) {
-	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now(), exit: exitText(text), taken: s.tasks.sendsTaken.Out(mid, sid)}
+	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now(), exit: exitText(text), taken: s.tasks.sendsTaken.Out(mid, sid, time.Now())}
 	if n.exit {
 		return n, nil
 	}
@@ -331,7 +331,7 @@ func (s *Service) sendsSettle(ctx context.Context, key [2]string, id string, don
 	s.tasks.mu.Unlock()
 	s.saveSendsOut(ctx)
 	if followed && (ended || look) {
-		s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, mid, sid) })
+		s.tasks.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.taskTurnSettled(ctx, mid, sid) })
 	}
 }
 
@@ -558,11 +558,11 @@ func (s *Service) saveSendsOut(ctx context.Context) error {
 	})
 	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := s.tasks.turns.judging.Write(wctx, func(ctx context.Context) error { return st.PutSetting(ctx, sendsOutKey, list) }); err != nil {
+	if err := s.tasks.judging.Write(wctx, func(ctx context.Context) error { return st.PutSetting(ctx, sendsOutKey, list) }); err != nil {
 		s.logf("sends of more for accepted tasks: write: %v", err)
 		s.tasks.sendsDirty = true
 		if !s.tasks.sendsRetrying {
-			s.tasks.sendsRetrying = s.tasks.turns.judging.Go(s.runCtx(), "", s.retrySendsOut)
+			s.tasks.sendsRetrying = s.tasks.judging.Go(s.runCtx(), "", s.retrySendsOut)
 		}
 		return fmt.Errorf("write the sends: %w", err)
 	}

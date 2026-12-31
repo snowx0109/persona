@@ -44,18 +44,14 @@ export function ShimmerBand({ text }: { text: string }) {
   return <span aria-hidden className="chat-shimmer-band" data-text={text} />;
 }
 
-// A light sweep across a label: work in progress.
+// A light sweep across a label: work in progress. Reuses the compositor-only `.chat-shimmer` + `ShimmerBand`
+// transforms so loading and preparing labels never restyle or paint on the main thread 60 times a second.
 export function Shimmer({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  const text = typeof children === "string" || typeof children === "number" ? String(children) : null;
   return (
-    <span
-      className={`bg-clip-text text-transparent ${BUSY_MOTION} ${className}`}
-      style={{
-        backgroundImage: "linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%)",
-        backgroundSize: "200% 100%",
-        animation: "shimmer-text 1.4s linear infinite",
-      }}
-    >
+    <span className={cx("inline-block max-w-full text-ink-3", text !== null && "chat-shimmer", className)}>
       {children}
+      {text !== null && <ShimmerBand text={text} />}
     </span>
   );
 }
@@ -393,7 +389,7 @@ export function Kbd({ children }: { children: React.ReactNode }) {
  *  not every Agent (with 400 Agents its folded groups kept about 8,800 elements, laid out on every page switch). The
  *  groups in it then miss a "Collapse / Expand all" while it is folded; opened, it has them take the last one
  *  (`FoldMissed`, lib/fold-all.ts, #7440). */
-export function Collapse({ open, children, className = "", clipClassName = "", lazy: lazyProp, unclipped = false, sidebarFold = false }: { open: boolean; children: React.ReactNode; className?: string; clipClassName?: string; lazy?: boolean; /** Once open and still, the content isn't clipped: sticky headers inside it stick to the scroller, not to this box. */ unclipped?: boolean; /** Sidebar groups fold by clipping fully visible content, with the shared sidebar timing; lazy by default. */ sidebarFold?: boolean }) {
+export function Collapse({ open, children, className = "", clipClassName = "", lazy: lazyProp, unclipped = false, sidebarFold = false, onSettled }: { open: boolean; children: React.ReactNode; className?: string; clipClassName?: string; lazy?: boolean; /** Once open and still, the content isn't clipped: sticky headers inside it stick to the scroller, not to this box. */ unclipped?: boolean; /** Sidebar groups fold by clipping fully visible content, with the shared sidebar timing; lazy by default. */ sidebarFold?: boolean; /** Called once a fold transition settles (via transitionend or its fallback timer). */ onSettled?: (open: boolean) => void }) {
   const lazy = lazyProp ?? sidebarFold;
   const [moving, setMoving] = useState(false);
   const mounted = collapseMounted(lazy, open, moving && !open);
@@ -409,6 +405,13 @@ export function Collapse({ open, children, className = "", clipClassName = "", l
     if (open && lazy && !moving) setLaidOut(false);
   }
   const settle = () => setMoving(false);
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
+  const wasMoving = useRef(false);
+  useEffect(() => {
+    if (wasMoving.current && !moving) onSettledRef.current?.(open);
+    wasMoving.current = moving;
+  }, [moving, open]);
   useEffect(() => {
     if (!moving) return;
     const t = setTimeout(settle, 450); // transitionend may not come (hidden tab, interrupted, no change in height)
@@ -1560,8 +1563,8 @@ export function Dialog({
 /** `second`: one more button before it (e.g. View beside Undo, #25811), the same look. */
 export type ToastAction = { label: string; run: () => void; sticky?: boolean; durationMs?: number; second?: { label: string; run: () => void }; /** Called once when this toast is closed, evicted or removed. */ onClose?: () => void };
 /** `leaving`: timed out or closed, playing its exit before it is gone (the stack removes it when that ends). */
-type Toast = { id: number; text: string; tone: "info" | "error" | "ok"; action?: ToastAction; leaving?: boolean };
-let toasts: Toast[] = [];
+type Toast = { id: number; text: string; tone: "info" | "error" | "ok"; action?: ToastAction; onClose?: () => void; leaving?: boolean };
+const toasts: Toast[] = [];
 const toastListeners = new Set<() => void>();
 let toastId = 0;
 /** Each toast's timer: what is left of its time, since when that has been running, and the pending timeout. */
@@ -1570,28 +1573,26 @@ let toastsPaused = false;
 
 const toastsChanged = () => toastListeners.forEach((l) => l());
 
-function removeToast(id: number) {
-  const item = toasts.find((t) => t.id === id);
-  if (!item) return;
-  toasts = toasts.filter((t) => t.id !== id);
-  item.action?.onClose?.();
-  toastsChanged();
-}
-
-function dropToast(id: number) {
+function dropToast(id: number, immediate = false) {
+  const i = toasts.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const item = toasts[i];
   clearTimeout(toastTimers.get(id)?.handle);
   toastTimers.delete(id);
-  const item = toasts.find((t) => t.id === id);
-  if (!item || item.leaving) return;
-  if (!exitsPlay() || !toastListeners.size) return removeToast(id);
-  toasts = toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t));
+  if (immediate || !exitsPlay() || !toastListeners.size) {
+    toasts.splice(i, 1);
+    item.onClose?.();
+  } else {
+    if (item.leaving) return;
+    item.leaving = true;
+    setTimeout(dropToast, EXIT_MS.toast + 120, id, true); // the exit's end may never come (a hidden tab)
+  }
   toastsChanged();
-  setTimeout(() => removeToast(id), EXIT_MS.toast + 120); // the exit's end may never come (a hidden tab)
 }
 
 /** Takes off the toasts showing `text`: a later toast that says it and more replaces them instead of stacking on them. */
 export function dropToastsSaying(text: string) {
-  for (const t of toasts) if (t.text === text) dropToast(t.id);
+  for (const t of [...toasts]) if (t.text === text) dropToast(t.id);
 }
 
 /** Holds every toast's time while a mouse pointer or the focus is on one (WCAG 2.2.1), and lets it run on after. */
@@ -1606,7 +1607,7 @@ function pauseToasts(on: boolean) {
       timer.left -= now - timer.since;
     } else {
       timer.since = now;
-      timer.handle = setTimeout(() => dropToast(id), Math.max(0, timer.left));
+      timer.handle = setTimeout(dropToast, Math.max(0, timer.left), id);
     }
   }
 }
@@ -1621,28 +1622,29 @@ export const UNDO_TOAST_MS = 5000;
 /** Shows a line at the bottom. While the hub is out of reach an error that is about it (lib/feedback.ts
  *  isOfflineError) is one calm "didn't go through" at most every few seconds; any other error keeps its words. The
  *  same line again within a few seconds is folded; one with a button always shows. At most three at a time: a fourth
- *  sends the oldest away. */
-export function toast(text: string, tone: Toast["tone"] = "info", action?: ToastAction) {
+ *  sends the oldest away. A shown toast returns a handle for immediate removal. */
+export function toast(text: string, tone: Toast["tone"] = "info", action?: ToastAction, onClose = action?.onClose): void | (() => void) {
   const shown = action ? { text, tone } : gate.pass(text, tone, offlineNow(), Date.now());
   if (!shown) return;
   const id = ++toastId;
   // Make room without evicting a sticky recovery notice: ordinary errors yield first, even when the notice is oldest.
   const active = toasts.filter((t) => !t.leaving);
-  let excess = Math.max(0, active.length - 2);
+  let excess = active.length - 2;
   for (const item of active) {
     if (excess <= 0) break;
     if (item.action?.sticky) continue;
     dropToast(item.id);
     excess--;
   }
-  toasts = [...toasts, { id, text: shown.text, tone: shown.tone, action }];
+  toasts.push({ ...shown, id, action, onClose });
   // One with a button stays long enough to reach it.
   const ms = action ? Math.max(UNDO_TOAST_MS, action.durationMs ?? 0) : shown.tone === "error" ? 5200 : 2800;
-  if (!action?.sticky) toastTimers.set(id, { left: ms, since: Date.now(), handle: toastsPaused ? undefined : setTimeout(() => dropToast(id), ms) });
+  if (!action?.sticky) toastTimers.set(id, { left: ms, since: Date.now(), handle: toastsPaused ? undefined : setTimeout(dropToast, ms, id) });
   toastsChanged();
+  return () => dropToast(id, true);
 }
 
-const keyboardUp = () => keyboardFrame(window.innerHeight, window.visualViewport) !== undefined;
+const keyboardUp = () => !!keyboardFrame(window.innerHeight, window.visualViewport);
 
 /** The toasts. `lift` places them on a narrow screen (ui/toast-lift.tsx): phone-only, so the app hands it in from a
  *  chunk of its own, loaded once the screen is narrow; until it is in, they sit at the bottom of the page, then move. */
@@ -1650,7 +1652,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
   const [, force] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<number, HTMLDivElement>());
-  const lifting = useMedia(NARROW_QUERY) && toasts.length > 0 && Lift !== undefined;
+  const lifting = useMedia(NARROW_QUERY) && toasts.length > 0;
   // where each row was on screen just before the list changed, and the glides and exits that are running
   const before = useRef(new Map<number, number>());
   const glides = useRef(new Map<number, Animation>());
@@ -1688,7 +1690,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
       if (!item.leaving || !el || exiting.current.has(item.id)) continue;
       exiting.current.add(item.id);
       glides.current.get(item.id)?.cancel();
-      el.animate(TOAST_OUT, { duration: EXIT_MS.toast, easing: EASE, fill: "forwards" }).finished.then(() => removeToast(item.id), () => {});
+      el.animate(TOAST_OUT, { duration: EXIT_MS.toast, easing: EASE, fill: "forwards" }).finished.then(() => dropToast(item.id, true), () => {});
     }
     for (const id of [...glides.current.keys(), ...exiting.current]) {
       if (toasts.some((t) => t.id === id)) continue;
@@ -1697,8 +1699,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
     }
   });
   // held while the pointer or the focus is on a toast that is still there (one that went takes its hold with it)
-  const live = (id: number | null) => id !== null && toasts.some((t) => t.id === id && !t.leaving);
-  const paused = live(hovered) || live(focused);
+  const paused = toasts.some((t) => !t.leaving && (t.id === hovered || t.id === focused));
   useEffect(() => pauseToasts(paused), [paused]);
   useEffect(() => () => pauseToasts(false), []);
   return createPortal(
@@ -1734,7 +1735,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
             </button>
           )}
           {item.action && (
-            <button type="button" className="touch-hit ml-1 shrink-0 whitespace-nowrap font-semibold text-accent hover:underline [@media(pointer:coarse)]:before:inset-x-[min(--spacing(-2),calc(50%-22px))]"
+            <button type="button" className="touch-hit ml-1 shrink-0 whitespace-nowrap font-semibold underline [@media(pointer:coarse)]:before:inset-x-[min(--spacing(-2),calc(50%-22px))]"
               onClick={() => { item.action?.run(); dropToast(item.id); }}>
               {item.action.label}
             </button>

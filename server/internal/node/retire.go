@@ -14,12 +14,17 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexwrapper"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -389,9 +394,7 @@ func (n *Node) verifyRetireActivityGuardLocked(ctx context.Context, id string, g
 		} else if guard.ExpectedRev > 0 {
 			return false, refusal(notRetirable, "session activity version could not be verified", nil)
 		} else {
-			n.mu.Lock()
-			lastRev := n.lastRevs[id]
-			n.mu.Unlock()
+			lastRev := n.inventory.Rev(id)
 			if lastRev != guard.ExpectedRev {
 				return false, refusal(notRetirable, "session activity version changed", nil)
 			}
@@ -595,12 +598,6 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 	if err := admissionFrom(ctx).Check(); err != nil {
 		return false, err
 	}
-	if cause == proto.StopUser {
-		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
-			return false, err
-		}
-		defer n.state.stopped(id, cause)
-	}
 	unlock, a, ok, err := n.stoppable(ctx, id, retire)
 	if err != nil {
 		return false, err
@@ -618,6 +615,17 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if cause == proto.StopUser {
+		if err := n.saveStopCause(ctx, id, proto.StopUser); err != nil {
+			return false, err
+		}
+		defer n.state.stopped(id, cause)
+		if n.peer != nil {
+			if ok, rerr := sessionexec.RecheckStopPane(ctx, id, a.PaneID, n.refreshPaneStrict, func(s string) (string, bool) { cur, ok := n.agent(s); return cur.PaneID, ok }, func(p string) (bool, string) { v := n.panes.View(); return v.AgentIn(p), v.Session(p) }, func() error { return n.agyStopAbsentVerdict(origID, id) }, orca.TerminalChangedRefusal); rerr != nil || !ok {
+				return false, rerr
+			}
+		}
+	}
 	if conversation, isCompanion := agyConversationID(origID); isCompanion && id != origID {
 		// The routed unique pane could gain a twin or move while saveStopCause/stoppable ran; never
 		// Ctrl+C one pane while raw attribution now shows more than one.
@@ -633,16 +641,12 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 		before = func() error { return n.checkAutomaticStop(ctx, id) }
 	}
 	stopped, err = n.quitAgentChecked(ctx, id, a.PaneID, before)
-	exited := false
 	if herdr.IsPaneNotFound(err) {
 		if err := n.confirmHerdrPaneGone(ctx, id, a.PaneID); err != nil {
 			return false, err
 		}
-		exited = true
 	} else if err != nil || !stopped {
 		return stopped, err
-	} else {
-		exited = true
 	}
 	if conversation, isCompanion := agyConversationID(origID); isCompanion && id != origID {
 		// A twin pane can have appeared during the quit verification; quitAgent only proves the
@@ -654,33 +658,31 @@ func (n *Node) stopWithGuard(ctx context.Context, id string, retire bool, cause 
 	if stopped {
 		n.state.stopped(id, cause)
 	}
-	if exited {
-		n.readonlyReports.Make().RevokeSession(id)
-	}
+	n.readonlyReports.Make().RevokeSession(id)
 	return stopped, nil
 }
 
-// confirmHerdrPaneGone reconciles a pane_not_found reply with current discovery. The session may have
-// moved to another pane, or the old pane may already be back in use.
-func (n *Node) confirmHerdrPaneGone(ctx context.Context, id, pane string) error {
+func (n *Node) refreshPaneStrict(ctx context.Context, pane string) error {
 	h, _, err := n.paneHost(pane)
 	if err != nil {
 		return err
 	}
-	if err := n.refreshHostForPaneStrict(ctx, h, pane); err != nil {
-		return err
-	}
-	v := n.panes.View()
-	if _, running := v.AgentOK(id); running {
-		return orca.TerminalChangedRefusal()
-	}
-	l, _ := v.LayoutOf(h.Kind())
-	for p := range l.Panes() {
-		if p.PaneID == pane {
-			return orca.TerminalChangedRefusal()
-		}
-	}
-	return nil
+	return n.refreshHostForPaneStrict(ctx, h, pane)
+}
+
+// confirmHerdrPaneGone reconciles pane_not_found against current discovery for moved or reused panes.
+func (n *Node) confirmHerdrPaneGone(ctx context.Context, id, pane string) error {
+	return sessionexec.ConfirmPaneGone(ctx, id, pane, n.refreshPaneStrict,
+		func(s string) bool { _, running := n.panes.View().AgentOK(s); return running },
+		func(p string) bool {
+			l, _ := n.panes.View().LayoutOf(host.ParsePane(p).Kind)
+			for row := range l.Panes() {
+				if row.PaneID == p {
+					return true
+				}
+			}
+			return false
+		}, orca.TerminalChangedRefusal)
 }
 
 // stoppable checks that session id's agent may be stopped now (retire: only a still one) and holds its typing lock
@@ -904,6 +906,26 @@ type resumed struct {
 	execution                           modelExecution
 }
 
+func (n *Node) transcriptMeta(p string) (start, cwd, title string, ok bool) {
+	if p == "" {
+		return "", "", "", false
+	}
+	if fi, err := os.Stat(p); err == nil {
+		m := n.meta(p, fi)
+		return m.start, m.cwd, m.title, true
+	}
+	return "", "", "", false
+}
+
+func (n *Node) claudePinsOtherProfile(launcher, profile string) bool {
+	m, hasManaged := n.managed.Launcher(launcher)
+	managedDir, hasDir := "", false
+	if hasManaged {
+		managedDir, hasDir = providerEnv(m, "", "", false)["CLAUDE_CONFIG_DIR"]
+	}
+	return claude.LauncherPinsOtherProfile(launcher, profile, n.home, managedDir, hasManaged, hasDir, n.cachedLaunchers(), sameScopePath)
+}
+
 // resumeWith is how a Claude session that is not running comes back, by a message (send) or by a start that resumes
 // it and leaves these out (session.start, fillResume).
 func (n *Node) resumeWith(id string, opts sendOpts) resumed {
@@ -913,17 +935,11 @@ func (n *Node) resumeWith(id string, opts sendOpts) resumed {
 		r.taskID, r.workspaceID, r.workspaceLabel = opts.TaskID, opts.WorkspaceID, opts.WorkspaceLabel
 	}
 	r.launcher, r.execution = n.resumeLauncher(st, id, opts)
-	r.execution.Source, r.execution.EnforceReadonly, r.execution.Visitor = st.ModelSource, st.DispatchReadonly, r.execution.Visitor || st.Visitor
+	r.execution.Source, r.execution.EnforceReadonly, r.execution.Visitor, r.execution.SkipLiveReplies = st.ModelSource, st.DispatchReadonly, r.execution.Visitor || st.Visitor, st.SkipLiveReplies
 	if filepath.IsAbs(st.ConfigDir) && !n.isAssistantSession(id) {
 		r.execution.ConfigDir = st.ConfigDir
 	}
-	if r.cwd == "" {
-		if p := n.transcriptPath(id); p != "" {
-			if fi, err := os.Stat(p); err == nil {
-				r.cwd = n.meta(p, fi).cwd
-			}
-		}
-	}
+	r.cwd, r.execution.ConfigDir = claude.ResolveResume(n.claudeTranscript(id, true), n.transcriptPath(id), n.home, r.launcher, r.cwd, r.execution.ConfigDir, n.isAssistantSession(id), n.transcriptMeta, n.claudePinsOtherProfile, nodeassistant.W122GuestClaudeProjectName, sameScopePath)
 	r.mode, r.effort = n.modesOf(id)
 	return r
 }
@@ -953,25 +969,12 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	if out.launcher == r.launcher && asked.execution.Model == "" && asked.execution.Fingerprint == "" {
 		out.execution.Model, out.execution.Fingerprint = r.execution.Model, r.execution.Fingerprint
 	}
-	if out.launcher == r.launcher {
-		out.execution.ConfigDir = r.execution.ConfigDir
-	}
+	out.execution.ConfigDir = agentexec.KeepConfigDirOnSwitch(out.launcher, r.launcher, out.execution.ConfigDir, r.execution.ConfigDir, n.claudePinsOtherProfile)
 	// Plain claude the start did not ask for is resumeLauncher's guess; the sign-in gate says so if it refuses.
 	out.execution.launcherGuessed = asked.launcher == "" && r.execution.launcherGuessed
-	out.execution.EnforceReadonly = asked.execution.EnforceReadonly || r.execution.EnforceReadonly
-	out.cwd = cmp.Or(asked.cwd, r.cwd)
-	out.mode = cmp.Or(asked.mode, r.mode)
-	out.effort = cmp.Or(asked.effort, r.effort)
-	out.tab = cmp.Or(asked.tab, r.tab)
-	out.taskID = cmp.Or(asked.taskID, r.taskID)
-	if r.taskID != "" && out.taskID == r.taskID {
-		// The node's own task record is authoritative; a conflicting user workspace is never adopted.
-		out.workspaceID = cmp.Or(r.workspaceID, asked.workspaceID)
-		out.workspaceLabel = cmp.Or(r.workspaceLabel, asked.workspaceLabel)
-	} else {
-		out.workspaceID = cmp.Or(asked.workspaceID, r.workspaceID)
-		out.workspaceLabel = cmp.Or(asked.workspaceLabel, r.workspaceLabel)
-	}
+	out.execution.EnforceReadonly, out.execution.SkipLiveReplies = asked.execution.EnforceReadonly || r.execution.EnforceReadonly, asked.execution.SkipLiveReplies || r.execution.SkipLiveReplies
+	out.cwd, out.mode, out.effort, out.tab, out.taskID = cmp.Or(asked.cwd, r.cwd), cmp.Or(asked.mode, r.mode), cmp.Or(asked.effort, r.effort), cmp.Or(asked.tab, r.tab), cmp.Or(asked.taskID, r.taskID)
+	out.workspaceID, out.workspaceLabel = agentexec.MergeResumeWorkspace(out.taskID, r.taskID, asked.workspaceID, r.workspaceID, asked.workspaceLabel, r.workspaceLabel)
 	return out
 }
 
@@ -997,15 +1000,8 @@ func (n *Node) traexResumeWith(id string) resumed {
 // resumeTabName names the tab a session is resumed in: its title (Claude's AI title, or the one it was given), so
 // the tab reads as it did before it was closed rather than agent-<n>.
 func (n *Node) resumeTabName(id string) string {
-	p := n.transcriptPath(id)
-	if p == "" {
-		return ""
-	}
-	fi, err := os.Stat(p)
-	if err != nil {
-		return ""
-	}
-	return n.meta(p, fi).title
+	_, _, title, _ := n.transcriptMeta(n.transcriptPath(id))
+	return title
 }
 
 // resumeOtherWith resumes a Codex or a compatible CLI that is not running, with text as its first message, the user's
@@ -1037,7 +1033,7 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	if st.Launcher == "" {
 		return refusal(codexResumeRefused, "Cannot resume Codex thread safely: no verified Codex launcher is available.", nil)
 	}
-	if filepath.IsAbs(st.Launcher) && codexCLIExecutable(st.Launcher) {
+	if filepath.IsAbs(st.Launcher) && codexdiscovery.IsCLIExecutable(st.Launcher) {
 		argv, ok = []string{st.Launcher}, true
 	} else {
 		argv, ok = n.codexLauncher(ctx, st.Launcher)
@@ -1047,12 +1043,12 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	}
 	// An ordinary session Persona started through a script it could not verify goes back through the same script, to the home it was made in.
 	doubt, _ := n.codexWrapperDoubt(st.Launcher, argv, false)
-	if doubt != nodekit.CodexWrapperUnverified || !n.state.ownsLaunch(id) || st.Visitor || st.DispatchReadonly || codexModeIsReadOnly(st.AppMode) || launchhook.Configured(os.Environ()) {
+	if doubt != codexwrapper.CodexWrapperUnverified || !n.state.ownsLaunch(id) || st.Visitor || st.DispatchReadonly || codexModeIsReadOnly(st.AppMode) || launchhook.Configured(os.Environ()) {
 		if argv, err = n.codexResumeSafeArgv(argv); err != nil {
 			return err
 		}
 		if doubt, script := n.codexWrapperDoubt(st.Launcher, argv, false); doubt != "" {
-			return nodekit.CodexWrapperError(codexResumeRefused, nodekit.CodexWrapperResume, script, "")
+			return codexwrapper.CodexWrapperError(codexResumeRefused, codexwrapper.CodexWrapperResume, script, "")
 		}
 	}
 	if st.Visitor {
@@ -1070,7 +1066,7 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	}
 	argv = codexTaskArgs(codexExecutionArgs(argv, n.codexOwnEffort(ctx, argv, codexPaneEnv(launch), st.Cwd, modelExecution{Model: st.Model, Effort: st.ModelEffort})), codexKeptTaskInstructions(st))
 	if src, ok := n.codexSource(id); ok {
-		argv = codexHomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
+		argv = codextakeover.HomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
 	}
 	if err := n.restoreArchivedCodex(ctx, id); err != nil {
 		return err
@@ -1101,7 +1097,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		if codexOnRemote(argv) || n.codexScriptRemote(st.Launcher, argv) {
 			return errors.New("cannot resume a visitor on a remote Codex server")
 		}
-		argv = insertBeforeDashDash(argv, agentexec.VisitorCodexArgs(n.bin, n.dir, id, false))
+		argv = codexstart.InsertBeforeDashDash(argv, agentexec.VisitorCodexArgs(n.bin, n.dir, id, false))
 	}
 	var reportToken string
 	keepReports := false
@@ -1111,7 +1107,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		if err != nil {
 			return err
 		}
-		argv = insertBeforeDashDash(argv, readonlyReportArgs(n.bin))
+		argv = codexstart.InsertBeforeDashDash(argv, readonlyReportArgs(n.bin))
 		defer func() {
 			if !keepReports {
 				n.readonlyReports.Make().Revoke(reportToken)
@@ -1126,6 +1122,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		thread = raw
 	}
 	argv = append(argv, "resume", thread)
+	prompt, filePrompt, deferPrompt := codexstart.PlanPromptDelivery(runtime.GOOS, argv, prompt, inertControls)
 	dir, err := os.MkdirTemp(n.dir, "codex-start-")
 	if err != nil {
 		return err
@@ -1135,7 +1132,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	// In an Orca terminal the resumed Codex keeps that terminal's hooks, as a new start there does (codex_start.go).
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Visitor: st.Visitor, Source: sourceSession(st.ModelSource, id), SourceHosts: modelswitch.SourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, ReadonlyReportToken: reportToken})
+	b, _ := json.Marshal(codexStartFile{Visitor: st.Visitor, Source: sourceSession(st.ModelSource, id), SourceHosts: modelswitch.SourceHostsFor(st.ModelSource), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, ReadonlyReportToken: reportToken})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return err
 	}
@@ -1160,14 +1157,14 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	shells := n.startPaneShells(ctx, launch, created)
 	typed, err := n.runAgentCommand(ctx, launch, created, ws, "", n.agentStartCommand(localInvocation(n.bin, shellQuote)+" codex-start "+localShellQuote(file), shellQuote, shells...), shells...) // typedstart.go
 	if err != nil {
-		if adoptedPane(ctx) != nil && prompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
-			return unconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
+		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
+			return modelswitch.UnconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
 		}
 		return err // the tab is closed: no pane to bind
 	}
 	defer typed.done()
 	n.bindPaneSeen(pane, id, func() time.Time { return time.Time{} }) // the pane runs this thread (kept in its state): no guessing another rollout for it
-	n.panes.BindGrant(n.paneGrants(), reportToken, pane, id)
+	n.panes.BindGrant(n.paneGrants(), reportToken, pane, id, 0)
 	if src, ok := n.codexSource(id); ok && src.home != "" && n.codices != nil {
 		n.codices.mu.Lock()
 		if n.codices.byPane == nil {
@@ -1176,7 +1173,11 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		n.codices.byPane[pane] = src.home
 		n.codices.mu.Unlock()
 	}
-	wait, cancel := context.WithTimeout(ctx, codexResumeWait)
+	resumeWait := codexResumeWait
+	if deferPrompt && codexStartWait > resumeWait {
+		resumeWait = codexStartWait
+	}
+	wait, cancel := context.WithTimeout(ctx, resumeWait)
 	defer cancel()
 	for {
 		if err := n.refreshHosts(wait); err == nil {
@@ -1184,6 +1185,13 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 				// Codex may come up behind its own update offer, whose default is Update now: the next Enter (a
 				// message, a /compact) would install it and quit Codex (#11316). Skipped as a new start skips it.
 				n.settleCodexStartup(wait, pane)
+				if deferPrompt {
+					if err := codexstart.DeliverDeferredResume(wait, pane, prompt, resumeWait,
+						func(c context.Context, p string, d time.Duration) error { return n.waitCodexBox(c, p, d) },
+						n.codexFirstInputPorts(wait, 0), n.codexSubmitted, adoptedPane(ctx) != nil, modelswitch.UnconfirmedStart); err != nil {
+						return err
+					}
+				}
 				n.state.confirmPaneRun(id, pane, n.boot.node)
 				keepReports = true
 				return nil
@@ -1191,7 +1199,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		}
 		if text, err := n.readPane(wait, pane, "visible", screen.DialogLines); err == nil {
 			if codexstart.SignInScreen(text) {
-				return codexNotLoggedIn()
+				return codexstart.NotSignedIn()
 			}
 			if reason := startupErrorLine(text, "Error: Failed to resume session", "Failed to resume session"); reason != "" {
 				return refusal(codexResumeRefused, reason, nil)
@@ -1201,8 +1209,8 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		case <-wait.Done():
 			paneText, _ := n.readPane(context.WithoutCancel(ctx), pane, "recent-unwrapped", 30)
 			err := fmt.Errorf("Codex 没有在新标签页里接上会话 %s\n%s", id, lastLines(paneText, 12))
-			if adoptedPane(ctx) != nil && prompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
-				return unconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
+			if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
+				return modelswitch.UnconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
 			}
 			return err
 		case <-time.After(500 * time.Millisecond):

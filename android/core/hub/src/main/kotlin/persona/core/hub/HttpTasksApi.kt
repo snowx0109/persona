@@ -45,6 +45,7 @@ import persona.core.contracts.TodoDecisionBatchResult
 import persona.core.contracts.TodoDecisionResponse
 import persona.core.contracts.TodoDecisionsResponse
 import persona.core.contracts.TodoDue
+import persona.core.contracts.endOfDayInstant
 import persona.core.contracts.TodoImageUpload
 import persona.core.contracts.TodoItemRead
 import persona.core.contracts.TodoImagesNotSavedException
@@ -81,6 +82,8 @@ import persona.core.contracts.generated.ExtensionViewChangedError
 
 private const val START_ANSWER_READ_TIMEOUT_SECONDS = 30L
 private const val TODO_REVISION_FEATURE = "todo_revision"
+/** The hub hello aggregate lists Core Task contracts only when every connected manager offers them. */
+private const val TASKS_CONTRACTS_FEATURE = "tasks_contracts_v1"
 private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
 internal const val TASKS_REVISION_HEADER = "X-Persona-Tasks-Revision"
 internal const val TASKS_OWNER_ROWS_HEADER = "X-Persona-Tasks-Owner-Rows"
@@ -143,6 +146,8 @@ private val PRE_HANDLER_WRITE_CODES = setOf("tasks_contracts_unavailable")
 
 /** The feature a feed read declares: the app clips the feed itself, so a read without since gets all of it (#23048). */
 internal const val FeedFullFeature = "feed_full"
+/** The timeline cards a tail read asks for: a few screens of a busy conversation (the hub allows 500). */
+private const val FeedTailItems = 200
 
 private val JsonMediaType = "application/json".toMediaType()
 
@@ -187,6 +192,12 @@ class HttpTasksApi internal constructor(
     private val detailCacheVersions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val taskDomains = java.util.concurrent.ConcurrentHashMap<String, TaskDomain>()
     private val knownTodos = java.util.concurrent.ConcurrentHashMap<String, Todo>()
+    /** History cursors the Core `/tasks` interface issued; legacy cursors are discarded once contracts are declared. */
+    private val coreHistoryCursors = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** LEGACY ids confirmed on a hub that already declared Core contracts (owner-rows-less managers still serve /todos). */
+    private val legacyConfirmedAfterContracts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Ids whose domain was re-resolved from a pre-declaration legacy mark; schedule-field writes keep /todos. */
+    private val legacyTransitionWriteIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val todoCacheVersions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private enum class TaskDomain { TASK, PERSONAL, LEGACY }
@@ -198,6 +209,8 @@ class HttpTasksApi internal constructor(
         val etag: String?,
         val core: Boolean = false,
         val singleActivePage: List<CoreTaskRowWire>? = null,
+        /** The legacy ledger was fetched after the hello already declared Core contracts (an owner-rows-less manager). */
+        val legacyAfterContracts: Boolean = false,
     )
 
     private suspend fun call(
@@ -408,6 +421,20 @@ class HttpTasksApi internal constructor(
         is StreamGetResult.NotModified -> error("Unexpected 304 without If-None-Match")
     }
 
+    /** Whether the current hello advertises the Core Task read contract (and therefore the task routes). */
+    private fun coreContractsDeclared(): Boolean =
+        features?.value?.contains(TASKS_CONTRACTS_FEATURE) == true
+
+    /**
+     * Discards state taken from the legacy `/todos` ledger once the hub declares the Core Task contract: its revision,
+     * cursors and per-id legacy source marks are incompatible with the new routes. Called under [todosFetchLock].
+     * Row data in [knownTodos] is kept and re-stamped by the next list/detail read.
+     */
+    private fun retireLegacyStateLocked() {
+        cachedTodoList = null
+        taskDomains.entries.removeIf { it.value == TaskDomain.LEGACY }
+    }
+
     private suspend fun isRevisionCurrent(revision: String, core: Boolean): Pair<Boolean, Long?> = withContext(Dispatchers.IO) {
         try {
             val segments = if (core) listOf("tasks", "revision") else listOf("todos", "revision")
@@ -523,7 +550,11 @@ class HttpTasksApi internal constructor(
     private fun legacyTodoPath(vararg suffix: String, query: Map<String, String> = emptyMap()): String =
         path(*(listOf("todos") + suffix.toList()).toTypedArray(), query = query)
 
-    private suspend fun fetchLegacyTodosStreaming(cached: CachedTodoList?, supportsRevision: Boolean): CachedTodoList {
+    private suspend fun fetchLegacyTodosStreaming(
+        cached: CachedTodoList?,
+        supportsRevision: Boolean,
+        afterContracts: Boolean = false,
+    ): CachedTodoList {
         suspend fun fetch(bounded: Boolean): CachedTodoList {
             val sameRead = cached?.takeIf { it.bounded == bounded && !it.core }
             val query = if (bounded) mapOf("closed_limit" to TODO_CLOSED_LIMIT) else emptyMap()
@@ -548,6 +579,7 @@ class HttpTasksApi internal constructor(
                     revision = result.revision.takeIf { supportsRevision },
                     etag = result.etag,
                     core = false,
+                    legacyAfterContracts = afterContracts,
                 )
             }
         }
@@ -1076,7 +1108,12 @@ class HttpTasksApi internal constructor(
                     )
                 val matchesAskedAt = clearAskAt != null && clearAskAt.isNotBlank() && rowAsk.askedAt == clearAskAt
                 if (matchesExpected || matchesAskedAt) {
-                    next = next.copy(ask = null)
+                    val sup = next.supervision
+                    next = next.copy(
+                        ask = null,
+                        askPending = false,
+                        supervision = if (sup?.state == "needs_user") sup.copy(state = "") else sup,
+                    )
                 }
             }
             if (!planId.isNullOrBlank() && next.planId == planId) {
@@ -1178,13 +1215,36 @@ class HttpTasksApi internal constructor(
         previous: CachedTodoList?,
         activeNotModifiedCount: Int = 0,
     ): List<Todo> {
+        val prevById = previous?.snapshot?.todos?.associateBy { it.id }.orEmpty()
+        // Snapshot per-row cache state once to select up to MAX_BOUNDED_DETAIL_ENRICHMENT candidates, prioritizing
+        // owner-waiting rows (NeedsYou / PendingReview / ask_pending) so user_check and decision transitions are never
+        // starved behind background working tasks.
+        val priorityCandidates = ArrayList<Int>()
+        val regularCandidates = ArrayList<Int>()
+        synchronized(todoCacheLock) {
+            for ((idx, row) in rows.withIndex()) {
+                val known = knownTodos[row.id]
+                val hasDetailRev = detailRevisions.containsKey(row.id)
+                val old = known ?: prevById[row.id]
+                if (!row.needsBoundedDetail(old, hasDetailRev)) continue
+                if (row.isOwnerWaiting()) priorityCandidates += idx else regularCandidates += idx
+            }
+        }
+        val enrichIndices = HashSet<Int>(MAX_BOUNDED_DETAIL_ENRICHMENT)
+        for (idx in priorityCandidates) {
+            if (enrichIndices.size >= MAX_BOUNDED_DETAIL_ENRICHMENT) break
+            enrichIndices += idx
+        }
+        for (idx in regularCandidates) {
+            if (enrichIndices.size >= MAX_BOUNDED_DETAIL_ENRICHMENT) break
+            enrichIndices += idx
+        }
         val merged = ArrayList<Todo>(rows.size)
-        var detailReads = 0
         for ((idx, row) in rows.withIndex()) {
             val (known, hasDetailRev, rowStartVersion) = synchronized(todoCacheLock) {
                 Triple(knownTodos[row.id], detailRevisions.containsKey(row.id), todoCacheVersions[row.id] ?: 0L)
             }
-            val old = known ?: previous?.snapshot?.todos?.firstOrNull { it.id == row.id }
+            val old = known ?: prevById[row.id]
             val owner = row.manager ?: old?.manager
             var next = row.mergeInto(old, owner)
             if (old != null && isOlderTodoRevision(next.updatedAt, old.updatedAt)) {
@@ -1198,8 +1258,7 @@ class HttpTasksApi internal constructor(
                 merged += known
                 continue
             }
-            if (detailReads < MAX_BOUNDED_DETAIL_ENRICHMENT && row.needsBoundedDetail(old, hasDetailRev)) {
-                detailReads++
+            if (idx in enrichIndices && row.needsBoundedDetail(old, hasDetailRev)) {
                 val enrichedCommit = readBoundedCoreDetail(row.id, owner, old, floorUpdatedAt = next.updatedAt)
                 if (enrichedCommit != null) {
                     val (enriched, committedVersion) = enrichedCommit
@@ -1323,7 +1382,17 @@ class HttpTasksApi internal constructor(
     override suspend fun todoList(): TodoListSnapshot = withContext(RequestManager("")) {
         todosFetchLock.withLock {
             val supportsRevision = features?.value?.contains(TODO_REVISION_FEATURE) == true
-            val cached = cachedTodoList
+            val coreDeclared = coreContractsDeclared()
+            var cached = cachedTodoList
+            // A legacy ledger cached before the hub advertised Core Tasks must not be revalidated through the old
+            // /todos/revision route: retire its revision, cursors and legacy source marks and fetch the task list.
+            if (cached != null && !cached.core && coreDeclared && !cached.legacyAfterContracts) {
+                // This ledger predates the capability declaration: retire it and read the task list. A legacy ledger
+                // fetched after declaration is the authoritative fallback for an owner-rows-less manager and keeps
+                // its revision/304 validation.
+                retireLegacyStateLocked()
+                cached = null
+            }
             val revision = cached?.revision
             if (cached != null && revision != null && (cached.core || supportsRevision)) {
                 val (current, writeSeq) = isRevisionCurrent(revision, cached.core)
@@ -1350,7 +1419,7 @@ class HttpTasksApi internal constructor(
                 CoreTaskFetch.UseLegacy
             }
             val fetched = when (coreFetch) {
-                is CoreTaskFetch.UseLegacy -> fetchLegacyTodosStreaming(cached, supportsRevision)
+                is CoreTaskFetch.UseLegacy -> fetchLegacyTodosStreaming(cached, supportsRevision, coreDeclared)
                 is CoreTaskFetch.Pages -> {
                     val personal = fetchPersonalTodos(cached)
                     val coreRows = mergeCoreRows(coreFetch.rows, cached, coreFetch.activeNotModifiedCount)
@@ -1361,6 +1430,7 @@ class HttpTasksApi internal constructor(
                         coreFetch.historyCursor,
                         null,
                     )
+                    coreFetch.historyCursor?.takeIf { it.isNotBlank() }?.let { coreHistoryCursors.add(it) }
                     CachedTodoList(
                         snapshot = snapshot,
                         bounded = true,
@@ -1375,6 +1445,9 @@ class HttpTasksApi internal constructor(
                 fetched.snapshot.todos.forEach { row ->
                     val domain = if (row.itemType == "personal") TaskDomain.PERSONAL else TaskDomain.LEGACY
                     rememberTodo(row, domain, row.manager)
+                    if (domain == TaskDomain.LEGACY && coreDeclared) {
+                        legacyConfirmedAfterContracts.add(row.id)
+                    }
                 }
                 val (alignedRows, versions) = synchronized(todoCacheLock) {
                     val freshRows = ArrayList<Todo>(fetched.snapshot.todos.size)
@@ -1416,10 +1489,17 @@ class HttpTasksApi internal constructor(
 
     override suspend fun todoHistory(cursor: TodoHistoryCursor): TodoHistoryPage = withContext(RequestManager("")) {
         val core = cachedTodoList?.core == true
-        if (!core) return@withContext legacyTodoHistory(cursor)
+        val coreDeclared = coreContractsDeclared()
+        val cursorFromCore = cursor.cursor in coreHistoryCursors
+        if (!core && !coreDeclared) return@withContext legacyTodoHistory(cursor)
         try {
+            // Judge the position by where it came from, not the current cache: a legacy cursor is discarded once
+            // Core is advertised and the first page is re-read; a Core-issued cursor (even while the legacy list is
+            // still cached) is reused so the second page is not re-fetched from the start.
+            val restartFirstPage = coreDeclared && !cursorFromCore
+            val pageCursor = if (restartFirstPage) null else cursor.cursor
             val result = streamGetConditional(
-                path("tasks", query = coreListQuery(cursor.cursor, filter = "closed", limit = TODO_CLOSED_LIMIT)),
+                path("tasks", query = coreListQuery(pageCursor, filter = "closed", limit = TODO_CLOSED_LIMIT)),
                 CoreTaskPageWire.serializer(),
                 extraHeaders = managerHeaders(cursor.manager),
                 revisionHeader = TASKS_REVISION_HEADER,
@@ -1431,7 +1511,9 @@ class HttpTasksApi internal constructor(
                 val owner = wire.manager ?: cursor.manager ?: old?.manager
                 rememberTodo(wire.mergeInto(old, owner), TaskDomain.TASK, owner)
             }
-            TodoHistoryPage(rows, page.nextCursor?.takeIf(String::isNotBlank))
+            val nextCursor = page.nextCursor?.takeIf(String::isNotBlank)
+            nextCursor?.let { coreHistoryCursors.add(it) }
+            TodoHistoryPage(rows, nextCursor)
         } catch (failure: HubFailure) {
             if (!failure.allowsLegacyTwinRetry()) throw failure
             legacyTodoHistory(cursor)
@@ -1489,7 +1571,10 @@ class HttpTasksApi internal constructor(
             listOf(null) + olderOwners.filterNot { it == defaultManager }.distinct()
         }
         var offline: HubFailure? = null
-        var legacy = knownDomain == TaskDomain.LEGACY
+        // A legacy source mark is stale once the hub declares Core Task routes: probe the new detail routes first and
+        // only select the legacy detail after a provable pre-handler miss. A hub that never declared the contract keeps
+        // reading the legacy row directly.
+        var legacy = knownDomain == TaskDomain.LEGACY && !coreContractsDeclared()
         for (manager in managers) {
             val owner = manager ?: knownManager
             if (!legacy && knownDomain != TaskDomain.PERSONAL) {
@@ -1796,7 +1881,17 @@ class HttpTasksApi internal constructor(
      * legacy twin, and no write has been issued at this point.
      */
     private suspend fun resolveWriteDomain(id: String): TaskDomain {
-        taskDomains[id]?.let { return it }
+        val cachedDomain = taskDomains[id]
+        var staleLegacyMark = false
+        if (cachedDomain == TaskDomain.LEGACY) {
+            if (!coreContractsDeclared() || id in legacyConfirmedAfterContracts) return TaskDomain.LEGACY
+            // Read once on the new routes; the result is cached either way so later writes do not re-probe.
+            taskDomains.remove(id)
+            staleLegacyMark = true
+            legacyTransitionWriteIds.add(id)
+        } else if (cachedDomain != null) {
+            return cachedDomain
+        }
         when (knownTodos[id]?.itemType) {
             "personal" -> return TaskDomain.PERSONAL.also { taskDomains[id] = it }
             "task" -> return TaskDomain.TASK.also { taskDomains[id] = it }
@@ -1816,6 +1911,7 @@ class HttpTasksApi internal constructor(
             when {
                 failure.allowsLegacyTwinRetry() || failure.status == 501 -> {
                     taskDomains[id] = TaskDomain.LEGACY
+                    if (coreContractsDeclared()) legacyConfirmedAfterContracts.add(id)
                     return TaskDomain.LEGACY
                 }
                 failure.status == 404 -> coreMissing = failure
@@ -1835,6 +1931,13 @@ class HttpTasksApi internal constructor(
             }
         } catch (failure: HubFailure) {
             if (failure.status != 404 && failure.status != 405 && failure.status != 501) throw failure
+        }
+        if (staleLegacyMark) {
+            // The row was read from the legacy ledger before the declaration and neither new detail route owns it;
+            // its known home is /todos, so keep the write there after the single read probe instead of dropping it.
+            taskDomains[id] = TaskDomain.LEGACY
+            if (coreContractsDeclared()) legacyConfirmedAfterContracts.add(id)
+            return TaskDomain.LEGACY
         }
         throw coreMissing ?: HubFailure(HubError.Protocol, message = "Task detail contained no item")
     }
@@ -1874,6 +1977,8 @@ class HttpTasksApi internal constructor(
         preserveHydratedNotes: Boolean = true,
         submittedNotes: String? = null,
         requireHydratedBaseline: Todo? = null,
+        coreBody: JsonElement? = null,
+        coreTransform: ((Todo, Todo?) -> Todo)? = null,
         transform: (Todo, Todo?) -> Todo = { row, _ -> row },
     ): persona.core.contracts.api.TodoWriteOutcome {
         val domain = resolveWriteDomain(id)
@@ -1885,42 +1990,76 @@ class HttpTasksApi internal constructor(
             }
             knownTodos[id] to (todoCacheVersions[id] ?: 0L)
         }
+        var scheduleLegacyRoute = false
+        val taskScheduleLegacy = domain == TaskDomain.TASK &&
+            id in legacyTransitionWriteIds &&
+            (body as? JsonObject)?.hasTaskRejectedScheduleFields() == true
+        // A task-only body (e.g. due_at instead of the rejected due_date) replaces [body] only on the Core route.
+        // Personal/Legacy domains and the upgrade-window schedule-field legacy route keep the original body.
+        val sendBody = if (domain == TaskDomain.TASK && !taskScheduleLegacy) coreBody ?: body else body
+        val coreTransformActive = domain == TaskDomain.TASK && !taskScheduleLegacy && coreTransform != null
         val response = withContext(RequestManager(owner ?: "")) {
             when (domain) {
                 TaskDomain.PERSONAL -> call(
                     path("modules", PersonalTodosModule.ID, "items", id),
                     method,
-                    body,
+                    sendBody,
                     headers = managerHeaders(owner),
                 )
                 TaskDomain.LEGACY -> call(
                     path(*legacySegments.toTypedArray()),
                     method,
-                    body,
+                    sendBody,
                     headers = managerHeaders(owner),
                 )
-                TaskDomain.TASK -> callTasksTwin(
-                    coreSegments,
-                    legacySegments,
-                    method = method,
-                    body = body,
-                    manager = owner,
-                    beforeLegacyRetry = {
-                        synchronized(todoCacheLock) {
-                            if (requireHydratedBaseline != null &&
-                                (isWriteBaselineStaleLocked(requireHydratedBaseline) ||
-                                    (todoCacheVersions[id] ?: 0L) != startCacheVersion)
-                            ) {
-                                throw persona.core.contracts.api.TodoDetailStaleException(id)
-                            }
-                        }
-                    },
-                )
+                TaskDomain.TASK -> {
+                    // A stale legacy item re-resolved to a task after the declaration: the task boundary rejects
+                    // due_date/remind_at/someday_until (even null) with a non-replayable 400. Keep such a write on
+                    // the legacy route this item was read from; other task writes still use the twin.
+                    if (taskScheduleLegacy) {
+                        scheduleLegacyRoute = true
+                        call(
+                            path(*legacySegments.toTypedArray()),
+                            method,
+                            sendBody,
+                            headers = managerHeaders(owner),
+                        )
+                    } else {
+                        callTasksTwin(
+                            coreSegments,
+                            legacySegments,
+                            method = method,
+                            body = sendBody,
+                            // A proven pre-handler twin miss replays the legacy route with the original body;
+                            // the task-only projection must never reach /todos.
+                            legacyBody = body,
+                            manager = owner,
+                            beforeLegacyRetry = {
+                                synchronized(todoCacheLock) {
+                                    if (requireHydratedBaseline != null &&
+                                        (isWriteBaselineStaleLocked(requireHydratedBaseline) ||
+                                            (todoCacheVersions[id] ?: 0L) != startCacheVersion)
+                                    ) {
+                                        throw persona.core.contracts.api.TodoDetailStaleException(id)
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
         val coreReceipt = domain == TaskDomain.TASK && response["task"] is JsonObject
         val legacyFallbackReceipt = domain == TaskDomain.TASK && !coreReceipt && response["todo"] is JsonObject
-        val effectiveDomain = if (legacyFallbackReceipt) TaskDomain.LEGACY else domain
+        // An explicit schedule-field legacy route keeps the confirmed Core domain: the legacy receipt format is
+        // expected here, not a twin fallback, so it must not make the next write re-probe.
+        val effectiveDomain = if (scheduleLegacyRoute) domain
+            else if (legacyFallbackReceipt) TaskDomain.LEGACY else domain
+        val effectiveTransform = if (coreTransformActive && effectiveDomain == TaskDomain.TASK) {
+            coreTransform!!
+        } else {
+            transform
+        }
         val raw = when (domain) {
             TaskDomain.PERSONAL -> response["item"] ?: response["todo"]
             TaskDomain.TASK -> response["task"] ?: response["todo"]
@@ -1939,7 +2078,7 @@ class HttpTasksApi internal constructor(
         } else {
             madeRaw
         }
-        val changed = transform(made, previous)
+        val changed = effectiveTransform(made, previous)
         val remembered = rememberTodoWithStatus(
             changed,
             effectiveDomain,
@@ -2054,25 +2193,68 @@ class HttpTasksApi internal constructor(
         }
     }
 
-    override suspend fun setTodoDue(id: String, due: TodoDue): Todo =
-        setTodoDueChecked(id, due).todo
+    override suspend fun setTodoDue(id: String, due: TodoDue, zone: java.time.ZoneId): Todo =
+        setTodoDueChecked(id, due, zone).todo
 
-    override suspend fun setTodoDueChecked(id: String, due: TodoDue): persona.core.contracts.api.TodoWriteOutcome =
-        writeDomainTodoChecked(id, "PATCH", listOf("tasks", id), listOf("todos", id), buildJsonObject {
+    override suspend fun setTodoDueChecked(
+        id: String,
+        due: TodoDue,
+        zone: java.time.ZoneId,
+    ): persona.core.contracts.api.TodoWriteOutcome {
+        val legacyBody = buildJsonObject {
             when (due) {
                 is TodoDue.At -> put("due_at", due.at.toString())
                 is TodoDue.Day -> put("due_date", due.day.toString())
             }
-        }) { row, _ -> row.withDue(due) }
+        }
+        // The Core task boundary rejects due_date even as null. A day therefore becomes the last second of that
+        // calendar day in the caller's zone (not plus 24 hours, which mishandles DST); an instant stays due_at.
+        val coreBody = buildJsonObject {
+            val moment = when (due) {
+                is TodoDue.At -> due.at
+                is TodoDue.Day -> due.day.endOfDayInstant(zone)
+            }
+            put("due_at", moment.toString())
+        }
+        return writeDomainTodoChecked(
+            id,
+            "PATCH",
+            listOf("tasks", id),
+            listOf("todos", id),
+            legacyBody,
+            coreBody = coreBody,
+            transform = { row, _ -> row.withDue(due) },
+            coreTransform = { row, _ ->
+                row.copy(
+                    dueAt = (when (due) {
+                        is TodoDue.At -> due.at
+                        is TodoDue.Day -> due.day.endOfDayInstant(zone)
+                    }).toString(),
+                    dueDate = null,
+                )
+            },
+        )
+    }
 
     override suspend fun clearTodoDue(id: String): Todo =
         clearTodoDueChecked(id).todo
 
     override suspend fun clearTodoDueChecked(id: String): persona.core.contracts.api.TodoWriteOutcome =
-        writeDomainTodoChecked(id, "PATCH", listOf("tasks", id), listOf("todos", id), buildJsonObject {
-            put("due_at", JsonNull)
-            put("due_date", JsonNull)
-        }) { row, _ -> row.withoutDue() }
+        writeDomainTodoChecked(
+            id,
+            "PATCH",
+            listOf("tasks", id),
+            listOf("todos", id),
+            buildJsonObject {
+                put("due_at", JsonNull)
+                put("due_date", JsonNull)
+            },
+            // The task route accepts only due_at; due_date is a personal-only request field. The server applies a
+            // due_at write (including null) to both stored fields, so an existing legacy all-day date is cleared too.
+            coreBody = buildJsonObject { put("due_at", JsonNull) },
+            coreTransform = { row, _ -> row.withoutDue() },
+            transform = { row, _ -> row.withoutDue() },
+        )
 
     override suspend fun setTodoPriority(id: String, priority: String): Todo =
         setTodoPriorityChecked(id, priority).todo
@@ -2335,14 +2517,54 @@ class HttpTasksApi internal constructor(
         readFeed(conversation, since, null, feedOwner(conversation), paginated = false)
 
     override fun feedPages(conversation: String): persona.core.contracts.api.FeedPageReader {
-        val owner = feedOwner(conversation)
-        var snapshotLoaded = false
-        return persona.core.contracts.api.FeedPageReader { since, cursor ->
-            val skipSnapshot = cursor != null && snapshotLoaded
-            readFeed(conversation, since, cursor, owner, paginated = true, skipSnapshot = skipSnapshot).also {
-                if (cursor == null) snapshotLoaded = true
+        val feedOwner = feedOwner(conversation)
+        return object : persona.core.contracts.api.FeedPageReader {
+            private var snapshotLoaded = false
+            override val owner = feedOwner
+
+            override suspend fun read(since: String?, cursor: String?): FeedResponse {
+                val skipSnapshot = cursor != null && snapshotLoaded
+                return readFeed(conversation, since, cursor, owner, paginated = true, skipSnapshot = skipSnapshot).also {
+                    if (cursor == null) snapshotLoaded = true
+                }
             }
+
+            override suspend fun tail(cursor: String?) = feedTail(conversation, owner, cursor)
         }
+    }
+
+    /** Whether [owner] says it has tail reads. A start may ask before the roster is there: it is read first then. */
+    private suspend fun hasFeedTail(owner: String): Boolean {
+        val hub = AssistantManagerChoice.current.value.hubId
+        val roster = AssistantManagerChoice.roster(hub) ?: try {
+            JsonCodec.decodeFromJsonElement(ManagerRoster.serializer(), call(path("managers")))
+                .also { AssistantManagerChoice.noteRoster(it, hub) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null // A hub without managers, or none to be had now: the ordinary read goes everywhere.
+        }
+        return roster?.manager(owner)?.feedTail == true
+    }
+
+    private suspend fun feedTail(conversation: String, owner: String, cursor: String?): persona.core.contracts.api.FeedTail? {
+        if (!cursor.isNullOrEmpty()) return persona.core.contracts.api.FeedTail(readFeedTail(conversation, owner, "pending_cursor" to cursor), null)
+        if (!hasFeedTail(owner)) return null
+        val first = readFeedTail(conversation, owner, "tail" to FeedTailItems.toString())
+        // Rolled back since the roster was read: it ignores the parameter and answers with its ordinary window.
+        if (first.watermark.isNullOrEmpty()) return null
+        return persona.core.contracts.api.FeedTail(first, oldest = first.items.firstOrNull()?.at.takeUnless { first.olderCursor.isNullOrEmpty() })
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    private suspend fun readFeedTail(conversation: String, owner: String, selector: Pair<String, String>): FeedResponse {
+        val (response, _) = streamGet(
+            path("assistant", "conversations", conversation, "feed", query = mapOf(ManagerQuery to owner, selector)),
+            FeedResponse.streamingSerializer(),
+        ) { FeedResponse() }
+        (response.items + response.pendingItems).forEach { feedOwners.putIfAbsent(it.id, owner) }
+        conversationOwners.putIfAbsent(conversation, owner)
+        return response
     }
 
     @OptIn(ExperimentalSerializationApi::class)
@@ -2802,6 +3024,10 @@ class HttpTasksApi internal constructor(
     private fun plan(o: JsonObject): TaskPlan = JsonCodec.decodeFromJsonElement(o["plan"] ?: error("no plan in the answer"))
     private fun item(o: JsonObject): FeedItem = JsonCodec.decodeFromJsonElement(o["item"] ?: error("no item in the answer"))
 }
+
+/** Schedule fields the Core Task write boundary rejects with 400 even when present as null. */
+internal fun JsonObject.hasTaskRejectedScheduleFields(): Boolean =
+    keys.any { it == "due_date" || it == "remind_at" || it == "someday_until" }
 
 /** The PATCH body of a to-do's plan (#4636), as iOS `TodoPlanChange` encodes it: every field sent, null clears. */
 internal fun todoPlanBody(plan: persona.core.contracts.TodoPlan) = buildJsonObject {

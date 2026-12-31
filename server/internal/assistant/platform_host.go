@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"iter"
 	"net/http"
 	"sync/atomic"
@@ -11,6 +12,8 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/devicelist/machinetools"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
@@ -108,10 +111,10 @@ func (h settingsHost) CopyManager() assistantwire.ManagerID {
 }
 func (v *Settings) copyPreferences(resolvedFold bool) settings.CopyPreferences {
 	return settings.CopyPreferences{
-		assistantwire.CopyMainTasksQuiet:             settings.BindCopyPreference(&v.MainTasksQuiet, quietOn(v.MainTasksQuiet)),
+		assistantwire.CopyMainTasksQuiet:             settings.OwnedCopyPreference(v.TaskQuiet.Saved(), v.TaskQuiet.Main(), v.TaskQuiet.Turn),
 		assistantwire.CopySupervisedTasksQuietUnread: settings.BindCopyPreference(&v.SupervisedTasksQuietUnread, v.supervisedTasksQuietUnreadOn()),
-		assistantwire.CopyMainBackgroundFolded:       settings.BindCopyPreference(&v.MainBackgroundFolded, resolvedFold),
-		assistantwire.CopyRecentTaskChats:            settings.BindCopyPreference(&v.RecentTaskChats, v.RecentTaskChats != nil && *v.RecentTaskChats),
+		assistantwire.CopyMainBackgroundFolded:       settings.OwnedCopyPreference(v.MainBackground.SavedFold() != nil, resolvedFold, func(on bool) { v.MainBackground.SaveFold(&on) }),
+		assistantwire.CopyRecentTaskChats:            settings.OwnedCopyPreference(v.Lists.SavedRecentTasks() != nil, v.Lists.RecentTasks(), func(on bool) { v.Lists.ListRecentTasks(&on) }),
 		assistantwire.CopyIdleAutoCompact:            settings.OwnedCopyPreference(v.IdleCompact.Saved(idlecompact.OnKey), v.IdleCompact.On(idlecompact.OnKey), func(on bool) { v.IdleCompact.Turn(idlecompact.OnKey, on) }),
 	}
 }
@@ -120,13 +123,13 @@ func (h settingsHost) ReadCopyPreferences(ctx context.Context) (settings.CopyPre
 	if !ok {
 		return nil, errAssistantSettingsUnread
 	}
-	return v.copyPreferences(h.s.resolvedMainBackgroundFolded(ctx, quietOn(v.MainBackgroundFolded))), nil
+	return v.copyPreferences(h.s.resolvedMainBackgroundFolded(ctx, v.MainBackground.Folded())), nil
 }
 func (h settingsHost) UpdateCopyPreferences(ctx context.Context, fn func(settings.CopyPreferences) error) error {
 	return settings.ApplyCopyWithFold(ctx, func(ctx context.Context, edit func(*Settings, settings.ProfileEdit) error) error {
 		_, err := h.s.updateProfile(ctx, edit, profileEditOptions{})
 		return err
-	}, func(v *Settings) **bool { return &v.MainBackgroundFolded }, func(ctx context.Context, p *bool) bool { return h.s.resolvedMainBackgroundFolded(ctx, quietOn(p)) }, func(v *Settings, folded bool) settings.CopyPreferences { return v.copyPreferences(folded) }, h.s.applyLegacyBackgroundFold, fn)
+	}, func(v *Settings) settings.BackgroundFold { return &v.MainBackground }, func(ctx context.Context, p *bool) bool { return h.s.resolvedMainBackgroundFolded(ctx, quietOn(p)) }, func(v *Settings, folded bool) settings.CopyPreferences { return v.copyPreferences(folded) }, h.s.applyLegacyBackgroundFold, fn)
 }
 func (h settingsHost) CopySettingsChanged(ctx context.Context) {
 	h.s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{Type: assistantwire.SettingsChangedEventType, Manager: h.CopyManager()})
@@ -196,13 +199,12 @@ func (h settingsHost) EnsureSettingsReadable(ctx context.Context) error {
 	return h.s.ensureSettingsReadable(ctx)
 }
 
-func (h settingsHost) UpdateLabsSeen(ctx context.Context, update func([]string) ([]string, error)) ([]string, error) {
-	saved, err := h.s.updateSettings(ctx, func(v *Settings) error {
-		var err error
-		v.LabsSeen, err = update(v.LabsSeen)
+func (h settingsHost) AcknowledgeLabs(ctx context.Context, receipts []string) (seen []string, added bool, err error) {
+	saved, err := h.s.updateSettings(ctx, func(v *Settings) (err error) {
+		added, err = v.Features.Acknowledge(receipts)
 		return err
 	})
-	return saved.LabsSeen, err
+	return saved.Features.LabsSeen(), added, err
 }
 
 func (h settingsHost) BroadcastLabsSeen(ctx context.Context, event assistantwire.LabsSeenEvent) {
@@ -295,7 +297,7 @@ func (s *Service) mainRouteForResume(ctx context.Context) (string, string) {
 }
 
 func (s *Service) turnResumeComponent() *turnresume.Component {
-	return turnresume.New(s.turnResumeHost(),
+	return turnresume.New(s.turnResumeHost(), turnresume.WithSystemTurnDone(s.schedule().ReconcileAnswer),
 		turnresume.WithConversationDisabled(s.healthWriteDisabled),
 		turnresume.WithFinishRestart(missingreply.RestartNotice(s, s.broadcastFeedItem)),
 		turnresume.WithReplyAttempted(missingreply.ReplyAttempted(s)),
@@ -387,16 +389,17 @@ func (s *Service) viewsComp() *views.Component {
 		DetachPendingApprovalsOnOwnerMessage: func(machine, session string) {
 			clarifyFlow.OwnerSpoke(resolvePortFor(s), machine, session)
 		},
-		ExitRedacts:                  s.exitRedacts,
-		GuestOf:                      s.guestOf,
-		HealthCardAction:             s.healthTell().CardAction,
-		InfoTagFailure:               infotag.Failure,
-		IsBackground:                 s.isBackground,
-		IsTimelineImportanceEligible: s.isTimelineImportanceEligible,
+		ExitRedacts:      s.exitRedacts,
+		GuestOf:          s.guestOf,
+		HealthCardAction: s.healthTell().CardAction,
+		InfoTagFailure:   infotag.Failure,
+		IsBackground:     s.isBackground,
+		TimelineHistory: func(ctx context.Context) views.TimelineHistoryStore {
+			return s.historyDB(ctx)
+		},
 		LastTurnAPIError: func(ctx context.Context, machine, sid string) string {
 			return s.schedule().LastTurnAPIError(ctx, machine, sid)
 		},
-		LoadHighlightItemMeta:         s.loadHighlightItemMeta,
 		MainChat:                      s.mainChat,
 		ModelPaused:                   modelPaused,
 		OpenTaskPlansForSession:       s.openTaskPlansForSession,
@@ -406,8 +409,23 @@ func (s *Service) viewsComp() *views.Component {
 		PageRoutines:                  func() views.PageRoutines { return guardedPageRoutines{Component: s.pageRoutine(), s: s} },
 		PendingInteractionsForSession: s.pendingInteractionsForSession,
 		PushPageAlert:                 s.pushPageAlert,
-		ReadTimelineImportanceItems:   s.readTimelineImportanceItems,
-		RedactedNotice:                s.redactedNotice,
+		LogicalTimelinePage: func(ctx context.Context, conv *db.LogicalConversation, before *int, limit int) ([]proto.Item, bool, error) {
+			st, ok := s.store().(logicalhistory.LogicalConversationStore)
+			if !ok {
+				return nil, false, nil
+			}
+			page, err := s.logicalHistory().Page(ctx, st, conv, historyParams{
+				SessionID:  conv.SessionID,
+				Before:     before,
+				Limit:      limit,
+				LazyImages: true,
+			})
+			if err != nil {
+				return nil, false, err
+			}
+			return page.Items, page.HasMore != nil && *page.HasMore, nil
+		},
+		RedactedNotice: s.redactedNotice,
 		RunTaskNow: func(ctx context.Context, id string, now time.Time) (proto.Session, error) {
 			return s.schedule().RunTaskNow(ctx, id, now)
 		},
@@ -417,11 +435,13 @@ func (s *Service) viewsComp() *views.Component {
 		ShowInSidebar: s.showInSidebar,
 		StartingPageScope: func(ctx context.Context, machine, session string) (outward, routine, starting bool) {
 			start, known, _ := s.startingToolCatalog(ctx, machine, session)
-			return known && (start.Outward() || s.visitor(ctx, machine, session) != ""), start.Origin() == OriginTask && known, known
+			return known && (start.Outward() || s.visitor(ctx, machine, session) != ""), start.Origin() == conversationhistory.OriginTask && known, known
 		},
-		SupervisionHoldKey:             s.supervisionHoldKey,
-		TimelineHighlightsEnabled:      s.timelineHighlightsEnabled,
-		TimelineImportanceFingerprint:  s.timelineImportanceFingerprint,
+		SupervisionHoldKey:        s.supervisionHoldKey,
+		TimelineHighlightsEnabled: s.timelineHighlightsEnabled,
+		PurposeModelFingerprint: func(ctx context.Context, purpose string) (string, error) {
+			return s.models().ModelFingerprint(ctx, purpose)
+		},
 		TimelineImportancePurposeModel: s.timelineImportancePurposeModel,
 		UserSpoke:                      s.UserSpoke,
 		ViewActionRetryable:            viewActionRetryable,
@@ -497,11 +517,10 @@ func (s *Service) models() *models.Component {
 		SpaceDispatchDefaults: func(ctx context.Context, space string) assistantwire.LaunchDefaultsInput {
 			return trackdispatch.LaunchDefaults(s.spaceConversationDispatch(ctx, space))
 		},
-		Standalone:                 s.standalone,
-		StartEventWrite:            s.startEventWrite,
-		StartResolvedFrom:          s.startResolvedFrom,
-		StoreInstalled:             s.storeInstalled,
-		SupervisionPickerLaunchers: s.supervisionPickerLaunchers,
+		Standalone:        s.standalone,
+		StartEventWrite:   s.startEventWrite,
+		StartResolvedFrom: s.startResolvedFrom,
+		StoreInstalled:    s.storeInstalled,
 		TaskModelOn: func(ctx context.Context, machine string, inherited ModelBinding) (ModelBinding, error) {
 			return s.schedule().TaskModelOn(ctx, machine, inherited)
 		},
@@ -510,7 +529,7 @@ func (s *Service) models() *models.Component {
 		},
 		TaskViews:             func(ctx context.Context) []TaskView { return s.schedule().TaskViews(ctx) },
 		LimitOfTurn:           limitOfTurn,
-		LatestTurnError:       latestTurnError,
+		LatestTurnError:       models.LatestTurnError,
 		LogicalRefusal:        logicalRefusal,
 		IsVisitorConversation: s.isConfirmedVisitor,
 		SwitchAllConversation: func(ctx context.Context, machine, sid string) (string, assistantwire.ModelConversationRole, string) {
@@ -541,7 +560,7 @@ func (s *Service) agentNaming() *agentnaming.Component {
 		Ask:         s.ask,
 		FindAgent:   s.findAgent,
 		FleetMachine: func(id string) (string, func(proto.Session) bool, bool) {
-			m, ok := s.fleetMachine(id)
+			m, ok := s.fleetMachineByID(id, false)
 			if !ok {
 				return "", nil, false
 			}
@@ -559,7 +578,7 @@ func (s *Service) agentNaming() *agentnaming.Component {
 		Models: s.models,
 		NamingPrefs: func(ctx context.Context) (agentnaming.Prefs, bool) {
 			v, ok := s.savedSettings(ctx)
-			return namingPrefs(v), ok
+			return v.Naming.Prefs(), ok
 		},
 		PublishSessions: s.publishSessions,
 		UseHerdrTabName: s.useHerdrTabName,
@@ -576,20 +595,8 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		return c
 	}
 	c := assembly.NewLogicalHistory(s, s, assembly.LogicalHistoryPorts{
-		CachedFeed: func(conversation string, ids []proto.FeedID) []FeedItem {
-			want := make(map[string]bool, len(ids))
-			for _, id := range ids {
-				want[string(id)] = true
-			}
-			var items []FeedItem
-			s.tasks.mu.Lock()
-			for _, it := range s.tasks.feed[conversation] {
-				if want[it.ID] {
-					items = append(items, it)
-				}
-			}
-			s.tasks.mu.Unlock()
-			return items
+		CachedFeed: func(conversation string, ids []proto.FeedID) []assistantwire.FeedItem {
+			return s.tasks.memory.History(conversation, ids)
 		},
 		Canonical:             s.canonical,
 		ConversationAvailable: s.conversationAvailable,
@@ -624,7 +631,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		PhysicalDevices: func() ports.Devices {
 			return s.logicalHistory().PhysicalDevices()
 		},
-		PresentFeed: func(ctx context.Context, items []FeedItem) {
+		PresentFeed: func(ctx context.Context, items []assistantwire.FeedItem) {
 			for i, item := range items {
 				items[i] = s.presentFeedItem(ctx, item, nil)
 			}
@@ -669,9 +676,10 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		TrackStrictness: func(ctx context.Context, space string) int {
 			return s.trackPolicy(ctx, space).Strictness()
 		},
-		DirectionClearFacts: func(ctx context.Context, id string) (outside, ended, loaded bool) {
-			d, _, loaded := s.directions().Snapshot(ctx, id)
-			return d.Outside != nil, d.EndedAt != nil, loaded
+		DirectionClearFacts: func(ctx context.Context, id string) (bool, bool, bool) {
+			seat, active := s.activeSupervisor(ctx, id)
+			d, hasDir, loaded := s.directions().Snapshot(ctx, id)
+			return convpins.DirectionClearFacts(active, seat.IsSpace(), !active && s.ordinarySideEligible(ctx, id), hasDir, loaded, d.Outside != nil, d.EndedAt != nil)
 		},
 		LogicalTargetCheck: func(ctx context.Context, machine, launcher string) (supervisionPolicy bool, engine string, err error) {
 			target, err := s.logicalTarget(ctx, machine, launcher)
@@ -690,7 +698,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		FleetInteractionLive:    s.fleet.cards.Has,
 		PersistentOwnerProposal: persistentOwnerProposal,
 		ReservedCardError: func(ix proto.Interaction) error {
-			if reservedCard(ix) {
+			if approvaldurable.ReservedCard(ix) {
 				return errReservedCard
 			}
 			return nil
@@ -719,9 +727,9 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		HistorySignal:               s.historySignal,
 		PublishSoon:                 s.publishSoon,
 		AppendFeedItem:              s.appendFeedItem,
-		SetSessions:                 s.setSessions,
+		SetSessions:                 func(m string, rows []proto.Session) { s.setSessionsFromNode(m, rows, logicalhistory.FullProjection()) },
 		SetSessionsFromNode:         s.setSessionsFromNode,
-		InOrder:                     s.inOrder,
+		InOrder:                     func(fn func()) { s.logicalHistory().InOrder(fn) },
 		ForgetSearchRefusals: func() {
 			if search := s.search.Load(); search != nil {
 				search.ForgetRefusals()
@@ -737,7 +745,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 	}, logicalhistory.WithPendingInteractions(s.pendingInteractionsForSession),
 		logicalhistory.WithOpenPlanIDs(s.openPlanIDsForSession),
 		logicalhistory.WithReplyMarks(s.mainBackgroundFolded, func(ctx context.Context) bool {
-			return s.settings(ctx).mainBackgroundToNotifications()
+			return s.settings(ctx).MainBackground.ToNotifications()
 		}), logicalhistory.WithRewound(&s.supervise.digestMu, s.raiseRewound, s.tellRewound))
 	s.branches.CompareAndSwap(nil, c)
 	return s.branches.Load()

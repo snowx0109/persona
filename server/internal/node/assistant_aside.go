@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -75,31 +76,19 @@ func (n *Node) assistantAsideRPC(ctx context.Context, p assistantAsideParams) (a
 		}
 		// Its only turn still running, or a transcript the copy cannot read: a record instead, below.
 	}
-	var st sessionState
-	if n.state != nil {
-		st, _ = n.state.get(parent.SessionID)
-	}
+	st, _ := n.state.get(parent.SessionID)
+	_, owned := n.state.personaStart(parent.SessionID)
 	n.mu.Lock()
-	m := n.modes[parent.SessionID]
+	m, _ := n.settings.View(parent.SessionID)
 	n.mu.Unlock()
 	mode := firstValidMode(agent, n.assistantModeOf(parent.SessionID), parent.PermissionMode)
 	if agent == "codex" {
 		mode = firstValidMode(agent, n.codexPermissionMode(parent.SessionID), parent.PermissionMode)
 	}
-	launcher := firstNonEmpty(parent.Launcher, st.Launcher)
-	model := firstNonEmpty(st.Model, parent.Model)
-	if agent == agyAgent {
-		model = firstNonEmpty(parent.Model, st.Model)
-	}
-	cwd := firstNonEmpty(parent.Cwd, st.Cwd)
-	notedEffort := ""
-	if m.Effort != "" && (m.agyEffortModel == "" || model == "" || agySameModel(model, m.agyEffortModel)) {
-		notedEffort = m.Effort
-	}
-	modelEffort := st.ModelEffort
-	if model != "" && st.Model != "" && !agySameModel(model, st.Model) {
-		modelEffort = ""
-	}
+	launcher, cwd := firstNonEmpty(parent.Launcher, st.Launcher), firstNonEmpty(parent.Cwd, st.Cwd)
+	model := modelswitch.InheritedModelForAgent(agent, parent.SourceKind, parent.RequestedModel, firstNonEmpty(n.pickedModel(parent.SessionID), st.Model), parent.Model, owned)
+	notedEffort := m.EffortFor(model)
+	modelEffort := modelswitch.InheritedModelEffort(model, st.Model, st.ModelEffort, agySameModel)
 	effort := ""
 	if !proto.IsOrchestratorModelID(model) {
 		effort = firstValidEffort(agent, parent.Effort, notedEffort, st.AppEffort, modelEffort)

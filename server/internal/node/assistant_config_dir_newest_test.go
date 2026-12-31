@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -36,8 +38,7 @@ func TestAssistantResumeStaysInAWrapperProfileWithAnOlderCopy(t *testing.T) {
 	n := f.n
 	n.home = os.Getenv("HOME")
 	n.dir = filepath.Join(n.home, ".persona")
-	n.cdirs = newClaudeDirs()
-	n.cdirs.scan = func() map[int]procEnv { return nil }
+	testSetScan(n, func() map[int]claude.ProcEnv { return nil })
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
 	profile := filepath.Join(n.home, ".config", "claude-code", "profiles", "work")
@@ -53,7 +54,7 @@ func TestAssistantResumeStaysInAWrapperProfileWithAnOlderCopy(t *testing.T) {
 	if _, err := nodeCall(t, n, "assistant.send", params); err != nil {
 		t.Fatalf("resume refused: %v", err)
 	}
-	if got := envValue(f.proc(id).cmd.Environ(), "CLAUDE_CONFIG_DIR"); got != profile {
+	if got := envValue(nowOf(f.proc(id)).Cmd.Environ(), "CLAUDE_CONFIG_DIR"); got != profile {
 		t.Fatalf("process profile %q, want %q", got, profile)
 	}
 	if st, _ := n.state.get(id); st.ConfigDir != profile {
@@ -80,7 +81,7 @@ func TestAssistantResumeKeepsARunningProcessProfile(t *testing.T) {
 	ageTranscript(t, private, id)
 	writeProfileTranscript(t, filepath.Join(real, ".claude"), cwd, id)
 	n.mu.Lock()
-	delete(n.pathsAt, id) // past the half minute the remembered path is trusted for
+	n.localTranscripts.Paths().ForgetFresh(id) // past the half minute the remembered path is trusted for
 	n.mu.Unlock()
 	if got := n.transcriptPath(id); !sameScopePath(got, filepath.Join(real, ".claude", "projects", "-assistant", id+".jsonl")) {
 		t.Fatalf("newest copy found at %q, want the one in ~/.claude", got)
@@ -92,7 +93,7 @@ func TestAssistantResumeKeepsARunningProcessProfile(t *testing.T) {
 	if p != first {
 		t.Fatal("the second message started another process")
 	}
-	if got := envValue(p.cmd.Environ(), "CLAUDE_CONFIG_DIR"); !sameScopePath(got, private) {
+	if got := envValue(nowOf(p).Cmd.Environ(), "CLAUDE_CONFIG_DIR"); !sameScopePath(got, private) {
 		t.Fatalf("process profile %q, want %q", got, private)
 	}
 	if st, _ := n.state.get(id); !sameScopePath(st.ConfigDir, private) {

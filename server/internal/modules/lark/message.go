@@ -75,6 +75,10 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 			s.feishuElsewhere(ev, st) // the owner's "@bot /ai …" from a group that is not opted in (elsewhere.go)
 			return
 		}
+		if p.From == assistantwire.FeishuFromMentionWake {
+			s.feishuReadWake(ev, st, p.Wake)
+			return
+		}
 		if p.From == FeishuFromRead {
 			s.feishuRead(ev, st) // the owner's "@bot /read …" from a group (read.go)
 			return
@@ -225,7 +229,16 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 	}()
 	hello := s.hello(ctx)
 	lang := i18n.Lang(hello.Locale)
-	in := prompts.BotMessage{Persona: !t.Agent(), Topic: topic != nil, Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Language: s.h.AnswerLanguage(hello.Locale), Text: content.Text}
+	in := prompts.BotMessage{
+		Persona:     !t.Agent(),
+		Topic:       topic != nil,
+		ImagesOut:   !t.Agent(),
+		LocalImages: !t.Agent() && topic == nil && t.Space == "" && s.h.canSendLocalImage(ctx, rt.Machine, rt.Session.Cwd, rt.IsNew),
+		Owner:       strings.TrimSpace(hello.Owner),
+		Assistant:   hello.AssistantName,
+		Language:    s.h.AnswerLanguage(hello.Locale),
+		Text:        content.Text,
+	}
 	if topic != nil {
 		in.UnboundTopic = topic.UnboundMode != ""
 		if topic.UnboundMode == assistantwire.TopicMainDecides {

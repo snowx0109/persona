@@ -14,7 +14,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ["general", { category: "general" }, [
     "general-basics", "language", "account-language", "reply-motion", "starred-messages", "needs-you-auto-open",
     "main-chat-return-position", "start-page", "open-on", "settings-translation", "translate-allow", "translate-auto", "translate-model",
-    "translate-reply-display", "templates", "about-persona",
+    "translate-reply-display", "templates", "developing-persona", "about-persona",
   ]],
   ["general", { category: "appearance" }, ["recent-chats", "sidebar-usage", "sidebar-usage-alert", "usage", "sidebar-pages"]],
   ["general", { category: "agents" }, ["agent-preferences", "agent-open", "agent-default-view", "agent-details"]],
@@ -22,64 +22,70 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ["general", { category: "hub" }, ["hubs"]],
   ["general", { category: "safety" }, ["outward-confirmation"]],
   ["appearance", { category: "appearance" }, [
-    "appearance", "theme", "surface-style", "theme-color", "reply-highlight", "extension-theme", "typography", "text-size", "chat-width", "chat-composer-width", "tray-height", "font",
-    "icons-nav", "agent-icon-backdrop", "agent-engine-badge", "sidebar-icons", "directions-order", "sidebar-time-sort", "phone-nav", "turn-loading",
-    "turn-loading-icon", "turn-loading-surface", "assistant-token-speed", "xiumi-pet", "conversation-topics-bar", "nav-rail-side",
+    "appearance", "theme", "tone", "surface-style", "glass-translucency", "theme-color", "reply-highlight", "extension-theme", "typography", "text-size", "chat-width", "chat-composer-width", "tray-height", "font",
+    "icons-nav", "agent-icon-backdrop", "agent-engine-badge", "sidebar-icons", "sidebar-conversation-tree", "directions-order", "sidebar-time-sort", "phone-nav", "turn-loading",
+    "turn-loading-icon", "turn-loading-surface", "assistant-token-speed", "xiumi-pet", "conversation-topics-bar", "message-reactions", "nav-rail-side", "interface-layout-entry", "preference-scope-toggle", "surface-host", "composer-quota-window",
   ]],
   ["persona", { category: "automation" }, [
-    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "watch-stall-guard", "quiet-tasks", "background-folded", "follow-up-behavior",
+    "inbox-twin", "routines", "watches", "park-watch-auto-approve", "watch-stall-guard", "quiet-tasks", "background-folded", "main-background-to-notifications", "follow-up-behavior",
     // relay-replies was retired into the unified default background fold (#35466); old deep links still resolve via
     // compat-routes, but it is no longer a current searchable anchor.
     "recent-task-chats", "next-suggestions", "dashboards", "start-requested", "workspace-preference", "workspace-cleanup-retention", "workspace-naming", "task-trust", "task-attention",
     "reply-wake-default",
     "agents", "wait-until", "inbox-todo-forward", "advanced-automation", "main-supervises", "auto-supervision-mode", "supervision-triage",
-    "supervision-digest", "delivery-gate", "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay", "schedule-launcher-fallback",
+    "supervision-digest", "delivery-gate", "orchestration-policy", "usage-task-outcomes", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay", "schedule-launcher-fallback",
     "claude-interactive", "main-auto-rotate", "auto-fresh-segment", "triage", "triage-decide",
-    "triage-auto-continue", "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-reply-reminder",
+    "triage-auto-continue", "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-transient-retry", "triage-reply-reminder",
     // Landing guards sit on their own line a few stable lines below the prompt/schedule line
     // where upstream keeps appending anchors, so those appends merge without touching this block.
     "accept-goal-landing-check", "accept-unlanded-followup", "handoff-requires-structure",
     "stale-todo-enabled", "stale-todo-after-minutes", "stale-todo-brief-after-minutes", "stale-todo-owner-after-minutes",
+    "direction-decisions-wait",
+    "main-compact-window", "idle-auto-compact", "idle-release",
   ]],
-  ["persona", { category: "models" }, ["main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release"]],
   ["persona", { category: "safety" }, [
-    "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing", "default-permissions", "readonly-mode", "approval-mirror-main", "rule-suggestions", "owner-reply-approval", "standing-authorizations",
+    "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing", "default-permissions", "assistant-write-boundary", "readonly-mode", "approval-mirror-main", "approval-inline-preview", "rule-suggestions", "owner-reply-approval", "standing-authorizations",
   ]],
-  ["persona", { category: "memory" }, ["knows", "memory-dreaming", "memory-turn-display", "standing-memory", "direction-notes", "task-lessons"]],
-  ["persona", { category: "repositories" }, ["repositories", "repository-mirror-defaults"]],
-  ["persona", { category: "skills" }, ["skills"]],
+  ["persona", { category: "memory" }, [
+    "knows", "memory-dreaming", "memory-turn-display", "memory-quality",
+    "memory-quality-repeat-memory-cooldown", "memory-quality-preference-source-evidence", "memory-quality-task-outcome-evidence",
+    "memory-quality-style-regression-gate", "memory-quality-weighted-lexical-ranking", "memory-quality-unique-project-alias",
+    "memory-quality-budget-fairness", "memory-quality-quality-report",
+    "standing-memory", "direction-notes", "task-lessons",
+  ]],
+  ["persona", { category: "repositories" }, ["repositories", "repository-mirror-defaults", "repository-mirror-default-mode"]],
+  ["persona", { category: "skills" }, ["skills", "cli-skills"]],
   ["persona", { category: "assistant" }, ["runs-on", "runs-on-machine", "runs-on-cwd"]],
   ["avatar", { category: "assistant" }, ["avatar"]],
   ["hub", { category: "hub" }, [
     "hub-recovery", "hub-version", "hub-channel", "hub-check-interval", "hub-update", "hub-auto-update", "hub-computer-auto-update", "hub-hide-update-notice", "hub-dev-backup", "hub-sharing-site",
   ]],
   ["models", { category: "models" }, [
-    "settings-providers", "settings-model-config", "settings-voice-model", "settings-runtimes", "settings-execution-channels", "settings-model-groups", "model-profiles",
+    "settings-providers", "settings-model-config", "settings-voice-model", "settings-runtimes", "settings-model-groups", "model-profiles",
   ]],
   ["agents", { category: "agents" }, [
-    "workflow-board",
+    "workflow-board", "terminal-mode", "sidebar-agents-always-show", "sidebar-terminals", "sidebar-shell", "put-in-terminal",
     "settings-claude", "settings-codex", "settings-agy", "settings-omp", "settings-grok", "turn-changes-card",
     "botmux-display", "botmux-transcript-format", "agents-sort-by-activity", "herdr-tab-session-name",
     "agents-keep-seen-unread", "quiet-agent-introduced-unread", "quiet-background-unread", "quiet-routine-task-unread",
     "quiet-unread-origins", "quiet-unread-prefixes", "quiet-unread-settle-hours", "settings-herdr-sessions", "hide-dispatched-agents",
   ]],
   ["knowledge", { category: "knowledge" }, [
-    "knowledge-topics", "knowledge-topics-switch", "knowledge-items", "knowledge-messages", "knowledge-docs", "knowledge-source-overrides",
+    "knowledge-topics", "knowledge-map", "knowledge-items", "knowledge-messages", "knowledge-docs", "knowledge-source-overrides",
   ]],
-  ["messaging", { category: "notifications" }, ["messages-entry", "messages-sources", "messages-collab", "messages-agents"]],
+  ["messaging", { category: "notifications" }, ["messages-entry", "messages-sources", "messages-collab", "messages-agents", "messages-mix-coding"]],
   ["notifications", { category: "notifications" }, [
     "system", "notify-system", "notify-system-always", "notify-sound", "notify-urgent-computers", "notify-input",
     "done", "notify-quiet", "low-distraction", "attention-decay", "extension-alerts", "read-group",
   ]],
   ["shortcuts", { category: "shortcuts" }, [
-    "shortcuts-all", "shortcuts-terminal", ...[...SHORTCUTS, ...LOCAL_SHORTCUTS].map((shortcut) => `shortcut-${shortcut.id}`),
+    "shortcuts-all", "shortcuts-escape", "shortcuts-terminal", ...[...SHORTCUTS, ...LOCAL_SHORTCUTS].map((shortcut) => `shortcut-${shortcut.id}`),
   ]],
   ["labs", { category: "labs" }, [
     "labs", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
     "main-tray-exclude-directions-lab",
     "meeting-auto-join-lab",
     "online-meetings-lab",
-    "compaction-single-editor-lab",
     "task-detail-tabs-lab",
     "collaboration-workspace-lab",
     "configuration-assistant-main-context-menu-main_context_menu",
@@ -90,7 +96,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "configuration-terminal-local-output-local_output",
     "health-main-chat-lab",
   ]],
-  ["devices", { category: "devices" }, ["devices", "browser-extension"]],
+  ["devices", { category: "devices" }, ["devices", "browser-extension", "device-local-appearance", "device-local-shortcuts", "device-local-scope"]],
   ["integrations", { category: "integrations" }, [
     "", "mirrors", "mail", "lark-display", "sent", "inbox-sources", "inbox-todo-forward", "integrations",
     "meetings", "meeting-companion", "meeting-reminders", "recordings", "voice-dictation",
@@ -149,6 +155,8 @@ describe("Settings v2 search destinations", () => {
     const extraOwners: Record<string, SettingsV2Route["category"]> = {
       // AppearanceCustomization + AppearancePage (and its Show in sidebar & More group)
       "ui-customization": "appearance", "safe-ui-escape": "appearance", "scroll-mode": "appearance", "sidebar-visibility": "appearance",
+      "keep-panel-composer-open": "appearance",
+      "hide-reply-model-mismatch": "appearance",
       "interface-layout": "interface-layout",
       // MemoryPage, RepositoriesPage, SkillsPage, AutomationPage (Admission subpage)
       knows: "memory", repositories: "repositories", "main-tool-surface": "skills", "tools-mcp": "skills", "cli-skills": "skills", "saved-prompts": "skills", admission: "automation", "admission-global": "automation", "admission-per-machine": "automation",
@@ -194,43 +202,36 @@ describe("Settings v2 search destinations", () => {
     }
   });
 
-  it("keeps legacy compaction search on persona while routing Settings v2 search and Modified-only to Automation when single-editor trial is on", () => {
+  it("finds the Escape preference by key name", () => {
+    for (const key of ["Esc", "Escape"]) {
+      expect(searchV2Settings(key, false, true, false, null).items).toContainEqual(
+        expect.objectContaining({ category: "shortcuts", anchor: "shortcuts-escape" }),
+      );
+    }
+  });
+
+  it("keeps legacy compaction search on persona while routing Settings v2 search and Modified-only to Automation", () => {
     const compactionAnchors = [
       "main-compact-window",
       "idle-auto-compact",
-      "agy-idle-auto-compact",
       "idle-release",
     ] as const;
 
-    // Trial OFF: V2 search and Modified-only stay on Models.
     for (const anchor of compactionAnchors) {
       const entry = SEARCH_INDEX.find((item) => item.anchor === anchor)!;
       expect(searchSettings(entry.group).groups, anchor).toContainEqual(expect.objectContaining({ tab: "persona", anchor }));
-      expect(searchV2Settings(entry.group, false, true, false, null, false).items, anchor).toContainEqual(
-        expect.objectContaining({ category: "models", anchor }),
-      );
-    }
-    const offModified = detectModifiedCategories({ main_compact_window: 250_000 }, false, false);
-    expect(offModified.has("models")).toBe(true);
-    expect(offModified.has("automation")).toBe(false);
-    expect(detectModifiedCategories({ main_compact_window: 0 }, false, false).has("models")).toBe(true);
-
-    // Trial ON: legacy search stays on persona, V2 search and Modified-only move to Automation.
-    for (const anchor of compactionAnchors) {
-      const entry = SEARCH_INDEX.find((item) => item.anchor === anchor)!;
-      expect(searchSettings(entry.group).groups, anchor).toContainEqual(expect.objectContaining({ tab: "persona", anchor }));
-      expect(searchV2Settings(entry.group, false, true, false, null, true).items, anchor).toContainEqual(
+      expect(searchV2Settings(entry.group, false, true, false, null).items, anchor).toContainEqual(
         expect.objectContaining({ category: "automation", anchor }),
       );
       expect(
-        searchV2Settings(entry.group, false, true, false, null, true).items.some(
+        searchV2Settings(entry.group, false, true, false, null).items.some(
           (item) => item.category === "models" && item.anchor === anchor,
         ),
         anchor,
       ).toBe(false);
     }
 
-    const onModified = detectModifiedCategories({ main_compact_window: 250_000 }, false, true);
+    const onModified = detectModifiedCategories({ main_compact_window: 250_000 }, false);
     expect(onModified.has("automation")).toBe(true);
     expect(onModified.has("models")).toBe(false);
 
@@ -239,12 +240,9 @@ describe("Settings v2 search destinations", () => {
       { idle_auto_compact: false },
       { idle_auto_compact_minutes: 45 },
       { idle_auto_compact_tokens: 450_000 },
-      { agy_idle_auto_compact: false },
-      { agy_idle_auto_compact_minutes: 15 },
-      { agy_idle_auto_compact_tokens: 250_000 },
       { idle_release_minutes: 35 },
     ]) {
-      const set = detectModifiedCategories(customized, false, true);
+      const set = detectModifiedCategories(customized, false);
       expect(set.has("automation"), JSON.stringify(customized)).toBe(true);
       expect(set.has("models"), JSON.stringify(customized)).toBe(false);
     }
@@ -253,10 +251,7 @@ describe("Settings v2 search destinations", () => {
       idle_auto_compact: true,
       idle_auto_compact_minutes: 30,
       idle_auto_compact_tokens: 300_000,
-      agy_idle_auto_compact: true,
-      agy_idle_auto_compact_minutes: 10,
-      agy_idle_auto_compact_tokens: 200_000,
       idle_release_minutes: 20,
-    }, false, true).has("automation")).toBe(false);
+    }, false).has("automation")).toBe(false);
   });
 });

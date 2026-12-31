@@ -53,7 +53,7 @@ func TestPromptFilesBindExecutionAndFailBeforeDelivery(t *testing.T) {
 		t.Fatalf("resolve: %+v %v", selected, err)
 	}
 	for _, changed := range []string{strings.Replace(text, `launcher="claude"`, `launcher="other"`, 1), strings.Replace(text, `cwd="`+cwd+`"`, `cwd="/another"`, 1), strings.Replace(text, `machine="`+f.n.machineID+`"`, `machine="other"`, 1)} {
-		if _, err := f.n.assistantSend(ctx, "", cwd, "claude", changed, nil, "default", "", modelExecution{}); err == nil {
+		if _, err := f.n.admitAssistant(ctx, assistantMessage{cwd: cwd, launcher: "claude", text: changed, mode: "default"}, modelExecution{}); err == nil {
 			t.Fatal("stale selection delivered")
 		}
 	}
@@ -84,7 +84,7 @@ func TestPromptFilesBindExecutionAndFailBeforeDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.file("stdin.jsonl")
-	if _, err := f.n.assistantSend(ctx, id, cwd, "claude", text, nil, "default", "", modelExecution{}); err == nil {
+	if _, err := f.n.admitAssistant(ctx, assistantMessage{id: id, cwd: cwd, launcher: "claude", text: text, mode: "default"}, modelExecution{}); err == nil {
 		t.Fatal("deleted file delivered")
 	}
 	if f.file("stdin.jsonl") != before {
@@ -151,7 +151,7 @@ func TestPromptFileRefusalKeepsWarmSpareAndConversationState(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	spare := n.spare
+	spare := n.processes.Spare()
 	n.mu.Unlock()
 	if spare == nil {
 		t.Fatal("missing warm spare")
@@ -165,12 +165,12 @@ func TestPromptFileRefusalKeepsWarmSpareAndConversationState(t *testing.T) {
 	_, err := nodeCall(t, n, "assistant.send", send)
 	assertFileRefusalDelivery(t, err)
 	n.mu.Lock()
-	stillSpare := n.spare == spare
+	stillSpare := n.processes.Spare() == spare
 	n.mu.Unlock()
-	if !stillSpare || !spare.alive() || f.proc(spare.id) != nil {
+	if !stillSpare || !spare.Alive() || f.proc(spare.ID()) != nil {
 		t.Fatal("rejected send moved the warmed process into the conversation registry")
 	}
-	if _, ok := n.state.get(spare.id); ok {
+	if _, ok := n.state.get(spare.ID()); ok {
 		t.Fatal("rejected send persisted the spare as a conversation")
 	}
 
@@ -192,7 +192,7 @@ func TestPromptFileRefusalKeepsWarmSpareAndConversationState(t *testing.T) {
 	var started struct {
 		ID string `json:"session_id"`
 	}
-	if err := json.Unmarshal(reply, &started); err != nil || started.ID != spare.id || f.proc(spare.id) != spare {
+	if err := json.Unmarshal(reply, &started); err != nil || started.ID != spare.ID() || f.proc(spare.ID()) != spare {
 		t.Fatalf("valid selection did not reuse the spare: %s (%v)", reply, err)
 	}
 	f.idle(t, started.ID)
@@ -245,17 +245,12 @@ func TestPromptFilesLocalBuiltinAgyValidationAndDelivery(t *testing.T) {
 	n.dir = filepath.Join(n.home, ".persona")
 	assistantHub(hub)
 	fr, conn := dialBuiltinAgyForPromptFiles(t, n, "builtin-files-1", nil)
-	if !n.runtimeSupportsPromptFiles(conn) {
-		t.Fatal("verified local built-in agy should satisfy runtimeSupportsPromptFiles")
+	if !n.promptFilesSupported(conn) {
+		t.Fatal("verified local built-in agy should satisfy the localPromptFiles capability")
 	}
 
 	// Register a Persona-managed agy launcher backed by the same verified built-in companion.
-	n.managed.mu.Lock()
-	if n.managed.byID == nil {
-		n.managed.byID = map[string]proto.ManagedLauncher{}
-	}
-	n.managed.byID["my-agy"] = proto.ManagedLauncher{Name: "my-agy", Agent: agyAgent}
-	n.managed.mu.Unlock()
+	n.setManaged(append(n.managed.Entries(), proto.ManagedLauncher{Name: "my-agy", Agent: agyAgent}))
 
 	cwd := resolved(t, t.TempDir())
 	notesPath := filepath.Join(cwd, "notes.txt")
@@ -662,9 +657,7 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 		assistantHub(hub)
 		cwd := resolved(t, t.TempDir())
 		writeFile(t, filepath.Join(cwd, "notes.txt"), "data")
-		n.managed.mu.Lock()
-		n.managed.byID = map[string]proto.ManagedLauncher{"my-agy": {Name: "my-agy", Agent: agyAgent}}
-		n.managed.mu.Unlock()
+		setManagedEntries(n, map[string]proto.ManagedLauncher{"my-agy": {Name: "my-agy", Agent: agyAgent}})
 
 		for _, launcher := range []string{"agy", "my-agy"} {
 			sel := makeSelection(n.machineID, cwd, launcher)
@@ -786,9 +779,7 @@ func TestPromptFilesManagedAgyStrictMultiTurnAndCwdDriftAndSecrets(t *testing.T)
 		n, hub := runtimeNode(t)
 		n.machineID = "box"
 		assistantHub(hub)
-		n.managed.mu.Lock()
-		n.managed.byID = map[string]proto.ManagedLauncher{"my-agy": {Name: "my-agy", Agent: agyAgent}}
-		n.managed.mu.Unlock()
+		setManagedEntries(n, map[string]proto.ManagedLauncher{"my-agy": {Name: "my-agy", Agent: agyAgent}})
 		host, _ := dialBuiltinAgyForPromptFiles(t, n, "managed-strict-inst", nil)
 
 		cwdA := resolved(t, t.TempDir())

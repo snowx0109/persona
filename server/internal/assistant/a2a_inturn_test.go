@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -313,7 +314,7 @@ func seedChainCard(t *testing.T, s *Service, id, session, parent string, heldAt 
 	msg.CardRouted = true
 	s.relays.mu.Lock()
 	s.relayLocked(t.Context())
-	s.relays.st.Queue = map[string][]relayMsg{parent: {msg}}
+	s.relays.st.Queue = queuesIn(map[string][]relayMsg{parent: {msg}})
 	s.relays.mu.Unlock()
 	s.a2aInTurn.Hold(parent, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: msg.At, Text: text, Relayed: true})
 	return ix
@@ -649,7 +650,7 @@ func checkInTurnHook(t *testing.T, cwd string) {
 		if _, err := s.pullInTurn(ctx, "server", req); err == nil {
 			t.Fatal("custom directory without manager origin was trusted")
 		}
-		s.originSet(ctx, "server", row.SessionID, OriginUser, "", "")
+		s.originSet(ctx, "server", row.SessionID, conversationhistory.OriginUser, "", "")
 	}
 	raw, _ := json.Marshal(req)
 	out, handled, err := s.NodeRequest(ctx, "server", assistantwire.NodeInTurn, raw)

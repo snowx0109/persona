@@ -18,11 +18,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -43,10 +43,11 @@ const conversationSegmentsKey = convswitch.SegmentsKey
 type logicalSwitchRequest = convswitch.LogicalSwitchRequest
 
 type logicalInput struct {
-	Method    string               `json:"method"`
-	Params    map[string]any       `json:"params"`
-	Transport *devicewire.NodeCall `json:"transport,omitempty"`
-	Wake      *routedWake          `json:"card_wake,omitempty"`
+	Method    string                    `json:"method"`
+	Params    map[string]any            `json:"params"`
+	Memory    *memoryapp.QueuedDispatch `json:"memory,omitempty"`
+	Transport *devicewire.NodeCall      `json:"transport,omitempty"`
+	Wake      *routedWake               `json:"card_wake,omitempty"`
 }
 
 // mainHandoff is a conversation's handoff as its node answers it (assistant.handoff), for a segment switch and a
@@ -316,7 +317,7 @@ func (s *Service) conversationExecutionViewWith(ctx context.Context, machine, id
 	if !loaded && (s.store() != nil || b.st.Queue == nil) {
 		loaded = s.relayLocked(ctx)
 	}
-	mq, known, draining, held := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.sending.Sending(id), supervisequeue.QueueYieldsToSwitch(b.holdsLocked(&b.st), id, b.st.Queue[id], b.sentByLocked(id), b.clock(), !fresh && s.convswitch().HasPendingBatch(id))
+	mq, known, draining, held := b.st.Queue.Waiting(id), loaded || b.st.Queue != nil, b.sending.Sending(id), supervisequeue.QueueYieldsToSwitch(b.holdsLocked(&b.st), id, b.st.Queue.Of(id), b.sentByLocked(id), b.clock(), !fresh && s.convswitch().HasPendingBatch(id))
 	b.mu.Unlock()
 	rec, blocker := s.relays.patrol.Load().Status(id)
 	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker).Held(held && !draining))
@@ -703,9 +704,9 @@ func (l logicalSwitches) beginWithBinding(ctx context.Context, machine, id strin
 func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalhistory.LogicalConversationStore, machine, id string, row proto.Session, known, offlineSource bool) (*db.LogicalConversation, error) {
 	var err error
 	var historyGen string
-	var sourceEngine string
+	var sourceEngine, sourceLauncher string
 	if known && models.AssistantKind(sessionEngineAgent(row)) != "" {
-		sourceEngine = proto.AssistantExecutionIdentity(sessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher)
+		sourceEngine, sourceLauncher = proto.AssistantExecutionIdentity(sessionEngineAgent(row), row.SourceKind, row.SourceInstanceID, row.Launcher), row.Launcher
 	}
 	if !offlineSource {
 		if models.AssistantKind(sessionEngineAgent(row)) == "" {
@@ -739,7 +740,7 @@ func (s *Service) adoptLogicalSwitchSource(ctx context.Context, st logicalhistor
 	if known && !row.LogicalPlaceholder && s.isAssistantRow(row) {
 		s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: machine, SessionID: id, Space: runSpace(row)}})
 	}
-	if err := st.AdoptConversationAliases(ctx, machine, id, randomHex(16), sourceEngine, historyGen, s.physicalAliases(machine)); err != nil {
+	if err := st.AdoptConversationAliases(ctx, machine, id, randomHex(16), sourceEngine, sourceLauncher, historyGen, s.physicalAliases(machine)); err != nil {
 		return nil, err
 	}
 	return st.LogicalConversation(ctx, machine, id)
@@ -1138,7 +1139,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 		} else if len(handoff) == 0 {
 			// Resolve once for both forwarding and creation. The original carry still controls explicit rotation.
 			carry := p.Carry
-			if carry == assistantwire.SegmentCarryUnset && settings.BoolOn(s.settings(ctx).SwitchReferenceHandoff) {
+			if carry == assistantwire.SegmentCarryUnset && s.settings(ctx).Carry.ByReference() {
 				carry = assistantwire.SegmentCarryReference
 			}
 			summaryTarget := s.convswitch().SummaryTarget(ctx, c.MachineID, c.SessionID, op.OperationID)
@@ -1160,7 +1161,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 					return err
 				}
 				h.OpenTodos = s.segmentTodos(ctx, c.SessionID, c.MachineID, h.Summary)
-				if s.settings(ctx).workGuideOn() {
+				if s.settings(ctx).Prompt.WorkGuide() {
 					h.WorkflowProtocols = segmentrotate.FormatWorkflowProtocols([]string{segmentrotate.DefaultWorkGuideProtocolSummary(string(s.lang(ctx)))})
 				}
 				handoff, err = json.Marshal(boundLogicalHandoff(h))
@@ -1563,6 +1564,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 	if err = json.Unmarshal(input.Payload, &queued); err != nil {
 		return err
 	}
+	ctx = queued.Memory.Restore(ctx, queued.Params, memoryapp.TodoStateLookup(s.store(), s.location))
 	if queued.Transport != nil {
 		ctx = context.WithValue(ctx, logicalTransportKey{}, *queued.Transport)
 	}
@@ -1675,7 +1677,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 			}
 		}
 		dispatched = true
-		_, sendErr = s.logicalPhysical(leasedPhysical(lease), a.MachineID, queued.Method, cloneLogicalParams(queued.Params, a))
+		_, sendErr = s.logicalPhysical(leasedPhysical(lease), a.MachineID, queued.Method, logicalhistory.CloneLogicalParams(queued.Params, a))
 		if !preparedApplied && (sendErr == nil || (!errors.Is(sendErr, errStandalonePermissionStale) && !logicalNotTaken(sendErr))) {
 			notesTaken = true
 		}
@@ -1807,22 +1809,11 @@ func (s *Service) segmentTodos(ctx context.Context, sid, machine, summary string
 	if sid == "" || s.ensureTodosLoaded(ctx) != nil {
 		return receipts
 	}
-	var todos []Todo
 	hidden := s.privateSeats(ctx, sid)
 	if hidden == nil {
 		return receipts
 	}
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		sup := ""
-		if t.Supervision != nil {
-			sup = t.Supervision.Supervisor
-		}
-		if !hidden[sup] && !hidden[t.Origin] && !hidden[t.DirectionID] && !hidden[t.ConversationID] && truth.InScope(sid, sup, t.Origin, t.DirectionID, t.ConversationID) {
-			todos = append(todos, copyTodoLocked(t))
-		}
-	}
-	s.todos.mu.RUnlock()
+	todos := s.todos.segmentTasks(sid, hidden)
 	waits := truth.Read(ctx, waitHost{s, todos, machine, sid, nil, hidden, nil})
 	waits.AuditSummary(summary, s.logf)
 	var ptrs []segmentrotate.OpenTodoPointer

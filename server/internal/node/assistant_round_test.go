@@ -11,13 +11,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/compaction"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // The background supervisor's rounds (#7315, assistant_round.go). The transcripts below are reduced to what Claude Code
-// 2.1.322 writes and roundAnchor reads.
+// 2.1.322 writes and nodeassistant.ParseRoundAnchor reads.
 
 const roundConversation = "7c1e2d3f-4a5b-4c6d-8e7f-901a2b3c4d5e"
 
@@ -126,17 +127,17 @@ func TestRoundAnchor(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := c.lines.write(t, filepath.Join(t.TempDir(), "t.jsonl"))
-			got, err := roundAnchor(path)
+			got, err := nodeassistant.ParseRoundAnchor(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			st, _ := os.Stat(path)
-			if got.anchor != c.want || got.version != "2.1.322" || got.size != st.Size() {
-				t.Fatalf("roundAnchor = %+v, want anchor %q, version 2.1.322, size %d", got, c.want, st.Size())
+			if got.Anchor() != c.want || got.Version() != "2.1.322" || got.Size() != st.Size() {
+				t.Fatalf("ParseRoundAnchor = %+v, want anchor %q, version 2.1.322, size %d", got, c.want, st.Size())
 			}
 		})
 	}
-	if _, err := roundAnchor(filepath.Join(t.TempDir(), "none.jsonl")); err == nil {
+	if _, err := nodeassistant.ParseRoundAnchor(filepath.Join(t.TempDir(), "none.jsonl")); err == nil {
 		t.Fatal("a file that is not there has an anchor")
 	}
 }
@@ -226,16 +227,13 @@ func sendRound(t *testing.T, n *Node, onceID string) map[string]any {
 	return out.(map[string]any)
 }
 
-// idleRound makes the conversation's process idle, as a while after its turn's result: settled (stopSettled).
-func idleRound(n *Node) *assistantProc {
+// idleRound makes the conversation's process idle, as after its turn's result: it settles a moment later (stopSettled).
+func idleRound(n *Node) *nodeassistant.Process {
 	n.mu.Lock()
 	p := n.processes.Session(roundConversation)
 	n.mu.Unlock()
 	if p != nil {
-		p.mu.Lock()
-		p.busy = false
-		p.lastOut.Store(int64(time.Since(p.born) - settleFor())) // its last line a settle ago (printed)
-		p.mu.Unlock()
+		p.ReleaseTurn()
 	}
 	return p
 }
@@ -248,7 +246,7 @@ const fullSnapshot = "实时快照（这条消息发出时的" // i18n-ignore: t
 // replaces it with a plain resume (assistant_round_switch_test.go).
 func TestAssistantSendSuperviseRoundResumesAtTheFirstTurn(t *testing.T) {
 	n, argv, input := roundTestNode(t, roundStarted("2.1.322", 2), false)
-	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "the owner's message", nil, "", ""); err != nil {
+	if _, err := n.admitAssistant(context.Background(), assistantMessage{id: roundConversation, text: "the owner's message"}); err != nil {
 		t.Fatal(err)
 	}
 	roundRead(t, input, 1) // before the round stops its process
@@ -260,7 +258,7 @@ func TestAssistantSendSuperviseRoundResumesAtTheFirstTurn(t *testing.T) {
 	if size, _ := out["transcript_bytes"].(int64); size <= 0 {
 		t.Fatalf("no transcript size in %v", out)
 	}
-	if before.alive() {
+	if before.Alive() {
 		t.Fatal("the idle process before the round still runs")
 	}
 	all := roundStarts(t, argv)
@@ -293,15 +291,13 @@ func TestAssistantSendSuperviseRoundResumesAtTheFirstTurn(t *testing.T) {
 		t.Fatalf("the round got %q", msgs)
 	}
 	p := idleRound(n)
-	p.mu.Lock()
-	p.context = assistantIdleCompact * 2
-	compactable := p.idleCompactable()
-	p.mu.Unlock()
-	if !p.round || compactable {
-		t.Fatalf("the round's process: round %v, compactable %v", p.round, compactable)
+	p.CompactedTo(nodeassistant.IdleCompactDefault * 2)
+	compactable := p.IdleCompactable()
+	if !p.StartedWith().Round || compactable {
+		t.Fatalf("the round's process: round %v, compactable %v", p.StartedWith().Round, compactable)
 	}
 	// The owner writing to it: a plain resume of the latest round with every tool, not the round's process.
-	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "and this one?", nil, "", ""); err != nil {
+	if _, err := n.admitAssistant(context.Background(), assistantMessage{id: roundConversation, text: "and this one?"}); err != nil {
 		t.Fatal(err)
 	}
 	if all := roundStarts(t, argv); len(all) != 3 || argAfter(all[2], "--resume") != roundConversation || hasArg(all[2], "--resume-session-at") ||
@@ -321,7 +317,7 @@ func TestAssistantSendSuperviseRoundResumesAtTheFirstTurn(t *testing.T) {
 // stopping it would lose its work.
 func TestAssistantSendSuperviseRoundWhileBusyKeepsContext(t *testing.T) {
 	n, argv, input := roundTestNode(t, roundStarted("2.1.322", 1), false)
-	if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "the owner's message", nil, "", ""); err != nil {
+	if _, err := n.admitAssistant(context.Background(), assistantMessage{id: roundConversation, text: "the owner's message"}); err != nil {
 		t.Fatal(err)
 	}
 	out := sendRound(t, n, "once-busy") // the first message's turn has not ended: busy
@@ -329,9 +325,7 @@ func TestAssistantSendSuperviseRoundWhileBusyKeepsContext(t *testing.T) {
 		t.Fatalf("busy: %v", out)
 	}
 	p := idleRound(n)
-	p.mu.Lock()
-	p.tasks = []string{"a background command"}
-	p.mu.Unlock()
+	feedAssistant(n, p, oneTaskLine)
 	if out := sendRound(t, n, "once-tasks"); out["context"] != roundKept || out["why"] != roundWhyBusy {
 		t.Fatalf("with a background task: %v", out)
 	}
@@ -341,7 +335,7 @@ func TestAssistantSendSuperviseRoundWhileBusyKeepsContext(t *testing.T) {
 	if msgs := roundRead(t, input, 3); len(msgs) != 3 || strings.Contains(msgs[1], fullSnapshot) {
 		t.Fatalf("messages %q", msgs)
 	}
-	if p.round {
+	if p.StartedWith().Round {
 		t.Fatal("the process is marked a round's")
 	}
 }
@@ -364,7 +358,7 @@ func TestAssistantSendSuperviseRoundWithoutAnchorResumesAsBefore(t *testing.T) {
 	if argAfter(args, "--resume") != roundConversation || hasArg(args, "--resume-session-at") || argAfter(args, "--tools") != claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools) || hasArg(args, "--strict-mcp-config") {
 		t.Fatalf("started as %q", args)
 	}
-	if p := idleRound(n); p.round {
+	if p := idleRound(n); p.StartedWith().Round {
 		t.Fatal("the process is marked a round's")
 	}
 }
@@ -386,13 +380,13 @@ func TestAssistantSendSuperviseRoundStartFailureRetriesPlain(t *testing.T) {
 	if msgs := roundRead(t, input, 1); len(msgs) != 1 || !strings.Contains(msgs[0], "一个任务要你处理") {
 		t.Fatalf("messages %q", msgs)
 	}
-	if p := idleRound(n); p == nil || p.round {
+	if p := idleRound(n); p == nil || p.StartedWith().Round {
 		t.Fatal("the plain process is missing or marked a round's")
 	}
 }
 
 // Only Claude Code takes a round: Codex and a guest conversation keep their context, with no anchor read. (Agent
-// runtimes never get here: assistantSend refuses supervision on one before it looks at a round.)
+// runtimes never get here: admitAssistant refuses supervision on one before it looks at a round.)
 func TestSuperviseRoundOnCodexOrGuestKeepsContext(t *testing.T) {
 	n := codexTestNode(t)
 	for _, c := range []struct {
@@ -415,7 +409,7 @@ func TestSuperviseRoundOnCodexOrGuestKeepsContext(t *testing.T) {
 	}
 	// A live process of another agent's, the same.
 	_, r := withSuperviseRound(context.Background())
-	p := &assistantProc{agent: "codex", exited: make(chan struct{})}
+	p := testProc(agentexec.ProcessStart{Agent: "codex"})
 	if got := n.superviseRound(context.Background(), r, roundConversation, p, "claude", false); got.anchor != "" {
 		t.Fatalf("a round on another agent's process: %+v", got)
 	}
@@ -444,15 +438,14 @@ func TestSuperviseRoundOldClaudeKeepsContext(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, argv, _ := roundTestNode(t, roundStarted(c.version, 1), false)
-			var p *assistantProc
+			var p *nodeassistant.Process
 			if c.running != "" {
-				if _, err := n.assistantSend(context.Background(), roundConversation, "", "", "hello", nil, "", ""); err != nil {
+				if _, err := n.admitAssistant(context.Background(), assistantMessage{id: roundConversation, text: "hello"}); err != nil {
 					t.Fatal(err)
 				}
 				p = idleRound(n)
-				p.mu.Lock()
-				p.claudeVersion = c.running
-				p.mu.Unlock()
+				p.InitRead(c.running)
+				p.ReleaseTurn()
 			}
 			_, r := withSuperviseRound(context.Background())
 			got := n.superviseRound(context.Background(), r, roundConversation, p, "claude", false)
@@ -476,12 +469,12 @@ func TestSuperviseRoundOldClaudeKeepsContext(t *testing.T) {
 // A round's process is not compacted when it is let go idle: that would cut the first turn off the chain the next
 // round resumes on.
 func TestRoundProcessIsNotIdleCompacted(t *testing.T) {
-	p := &assistantProc{agent: "claude", context: assistantIdleCompact + 1}
-	if !p.idleCompactable() {
+	p := testProcAt(agentexec.ProcessStart{Agent: "claude"}, agentexec.ProcessRun{Context: nodeassistant.IdleCompactDefault + 1}, modelExecution{})
+	if !p.IdleCompactable() {
 		t.Fatal("an ordinary long conversation is not compacted")
 	}
-	p.round = true
-	if p.idleCompactable() {
+	p = testProcAt(agentexec.ProcessStart{Agent: "claude", Round: true}, agentexec.ProcessRun{Context: nodeassistant.IdleCompactDefault + 1}, modelExecution{})
+	if p.IdleCompactable() {
 		t.Fatal("a round's process is compacted")
 	}
 }

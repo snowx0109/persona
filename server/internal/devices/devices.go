@@ -241,6 +241,7 @@ type Devices struct {
 	fleetUpdates fleetUpdates
 	tailcat      tailcatDialer
 	engines      engineChoices
+	linkRouting  linkRoutingBook // the owner-wide cross-machine link routing config (link_routing.go)
 	// clipboard: the machines the user turned clipboard sharing on for (clipboard.go).
 	clipboard machineSwitches
 	// fileTransfer: the machines the user turned file transfer on for (transfer_settings.go).
@@ -260,6 +261,10 @@ type Devices struct {
 
 	// nodeSpans: the traces handed to each computer lately and the spans taken from their nodes (node_spans.go).
 	nodeSpans nodeSpanRelay
+
+	// annualReviewSeenMu guards cross-device annual review seen_year updates and the no-DB in-memory fallback.
+	annualReviewSeenMu   sync.Mutex
+	annualReviewSeenYear int
 
 	cfgChanged chan struct{} // closed when the hub's handover changes (meshWait)
 
@@ -809,6 +814,11 @@ func (d *Devices) forward(machine, event string, params any) {
 	if !ok {
 		raw, _ = json.Marshal(params)
 	}
+	if event == "session.items" {
+		if stripped, changed := proto.StripSessionItemsPayloadMemoryInjectionsJSON(raw); changed {
+			raw = stripped
+		}
+	}
 	if f := d.opts.Event; f != nil && !f(machine, event, raw) {
 		return
 	}
@@ -848,7 +858,23 @@ func (d *Devices) Call(ctx context.Context, p devicewire.NodeCall) (json.RawMess
 	if err = settle(err); err != nil {
 		return nil, buswire.EncodeDispatchError(err, wireError(err))
 	}
-	return out, nil
+	return stripSessionReadMemoryInjections(p.Method, out), nil
+}
+
+// stripSessionReadMemoryInjections removes legacy turn memory capsules from
+// session transcript reads before they leave the manager.
+func stripSessionReadMemoryInjections(method string, out json.RawMessage) json.RawMessage {
+	switch method {
+	case assistantwire.DeviceSessionItems, proto.MethodSessionItemsWindow, assistantwire.DeviceSessionBranchSubtree:
+		if stripped, changed := proto.StripSessionItemsPayloadMemoryInjectionsJSON(out); changed {
+			return stripped
+		}
+	case assistantwire.DeviceSessionItem:
+		if stripped, changed := proto.StripItemMemoryInjectionsJSON(out); changed {
+			return stripped
+		}
+	}
+	return out
 }
 
 // callNode is Call with its errors as they are: a held message's delivery tells what wrote nothing apart (held.go).
@@ -1524,7 +1550,7 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if method == "node.doctor" || method == "node.doctor.fix" {
 		out = m.enrichDoctor(ctx, method, params, out)
 	}
-	return out, nil
+	return stripSessionReadMemoryInjections(method, out), nil
 }
 
 // Both a direct check and one relayed by the hub can publish a new snapshot on this manager's node.

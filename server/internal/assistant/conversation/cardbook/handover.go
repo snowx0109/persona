@@ -2,6 +2,7 @@ package cardbook
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
@@ -40,6 +41,7 @@ func (b *Book) ReleaseToUser(ids []string, d *proto.Delegate, esc Escalation, fi
 			out.MaybeTold[id] = true
 		}
 		c.unrouteLocked()
+		c.told = true
 		if esc.level != "" {
 			c.ix.PushLevel = esc.level
 		}
@@ -55,6 +57,43 @@ func (b *Book) ReleaseToUser(ids []string, d *proto.Delegate, esc Escalation, fi
 	for _, ix := range out.Cards {
 		b.escalations.noteLocked(ix.ID, fingerprint(ix), esc.stamped(now))
 	}
+	slices.SortStableFunc(out.Cards, func(a, b proto.Interaction) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	out.Save = b.escalations.snapshotLocked(now)
+	return out
+}
+
+// ReleaseExhausted takes exhausted parked rule cards off their way for the user, only while each check still names
+// the same current, open, unexpired card on the same parked route occurrence. fingerprint must not call Book.
+func (b *Book) ReleaseExhausted(checks []OwnerCheck, esc Escalation, fingerprint func(proto.Interaction) string, now time.Time) Released {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := Released{MaybeTold: map[string]bool{}}
+	for _, ch := range checks {
+		c := ch.card
+		if !ch.parked || c == nil || ch.route == nil || !b.isCurrentLocked(c) || c.claimed || c.told || !now.Before(c.ix.ExpiresAt) {
+			continue
+		}
+		r := c.route
+		if r != ch.route || !r.Parked() || r.OnChain() || r.Todo() != ch.Todo || r.At() != ch.at || r.Step() != ch.step || !r.Held().Equal(ch.held) || r.Reminders() < ch.reminders {
+			continue
+		}
+		if r.MaybeTold() {
+			out.MaybeTold[c.ix.ID] = true
+		}
+		c.unrouteLocked()
+		c.told = true
+		if esc.level != "" {
+			c.ix.PushLevel = esc.level
+		}
+		out.Cards = append(out.Cards, c.ix)
+	}
+	if len(out.Cards) == 0 {
+		return out
+	}
+	for _, ix := range out.Cards {
+		b.escalations.noteLocked(ix.ID, fingerprint(ix), esc.stamped(now))
+	}
+	slices.SortStableFunc(out.Cards, func(a, b proto.Interaction) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	out.Save = b.escalations.snapshotLocked(now)
 	return out
 }
@@ -188,9 +227,9 @@ type transferred struct {
 }
 
 type routeUndo struct {
-	card   *Card
-	route  *cardroute.Route
-	before cardroute.Snapshot
+	card         *Card
+	route        *cardroute.Route
+	before, left cardroute.Snapshot
 }
 
 // Transferred are the cards a change of supervisor moved; UndoTransfer puts them back when it could not be saved.
@@ -214,20 +253,21 @@ func (b *Book) Transfer(target string, now time.Time, moves func(todo, from stri
 		if todo == "" {
 			continue
 		}
-		out.undo = append(out.undo, routeUndo{card: c, route: r, before: r.Snapshot()})
+		before := r.Snapshot()
 		r.Retarget(target, todo, now)
+		out.undo = append(out.undo, routeUndo{card: c, route: r, before: before, left: r.Snapshot()})
 		out.Moves = append(out.Moves, RouteMove{Ix: c.ix, Todo: r.Todo(), From: from, To: target})
 	}
 	return out
 }
 
-// UndoTransfer puts back each route t moved, while the same card is still on the same route where t left it.
+// UndoTransfer puts back each route t moved, while the same card is on the same route and nothing happened to it since.
 func (b *Book) UndoTransfer(t Transferred) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, u := range t.undo {
 		if b.isCurrentLocked(u.card) && u.card.route == u.route {
-			u.route.RestoreAt(u.before, t.to)
+			u.route.Restore(u.before, u.left)
 		}
 	}
 }

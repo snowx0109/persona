@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -147,10 +148,10 @@ func TestWindowsReadCodexAppModelsAsksTheAppsCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := models["gpt-x"]; !reflect.DeepEqual(m.levels, []string{"low", "ultra"}) || m.def != "low" {
+	if m := models["gpt-x"]; !reflect.DeepEqual(m.Levels, []string{"low", "ultra"}) || m.Def != "low" {
 		t.Fatalf("hidden model's efforts = %+v", models)
 	}
-	if m, found := models["gpt-plain"]; !found || len(m.levels) != 0 || m.def != "" || len(models) != 2 {
+	if m, found := models["gpt-plain"]; !found || len(m.Levels) != 0 || m.Def != "" || len(models) != 2 {
 		t.Fatalf("the second model page was not read: %+v", models)
 	}
 	record := codexapptest.ReadWindowsDesktopSeed(t, seen)
@@ -244,15 +245,13 @@ func TestWindowsSeedRetryWithoutFollower(t *testing.T) {
 			n.codices = newCodexRegistry()
 			home, dir := n.codexHome(), t.TempDir()
 			n.configureCodex(proto.CodexConfig{LegacyHome: home})
-			oldCLI := codexDesktopQueueCLI
-			t.Cleanup(func() { codexDesktopQueueCLI = oldCLI })
-			codexDesktopQueueCLI = func(h string) string {
+			useCodexQueueCLI(t, func(h string) string {
 				if h != home {
 					return ""
 				}
 				return cli
-			}
-			openCodexThread = func(thread string) error {
+			})
+			codexdesktop.OpenCodexThread = func(thread string) error {
 				if thread != codexapptest.DesktopSeedThread {
 					t.Fatalf("opened %q", thread)
 				}

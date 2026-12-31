@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/turns"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -26,9 +27,7 @@ func newRetractionTestTask(t *testing.T) (*Service, *fakeHub, Todo, TodoAgent) {
 		SessionID: sid, MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Status: proto.StatusIdle, State: proto.StateUnread, UpdatedAt: time.Now(),
 	})
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", sid, "Retraction test task", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.linkTodoAgent(ctx, todo.ID, "box", sid, "Retraction test task", "/code/app", "claude"))
 	todo = todoNow(s, todo.ID)
 	return s, f, todo, todo.Agents[0]
 }
@@ -64,7 +63,7 @@ func TestSuperviseReportAgentSendSuppressesLateIdleSameTurn(t *testing.T) {
 			if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, args, reportAt); err != nil {
 				t.Fatalf("reportToSupervisor: %v", err)
 			}
-			reportSlot := todo.ID + "|" + sigReport + ":" + upReportBlocked
+			reportSlot := superviseSignal{Todo: todo.ID, Kind: sigReport, Report: upReportBlocked, Machine: a.MachineID, Session: a.SessionID}.id()
 			if got := storedSupervisePending(t, s)[reportSlot]; got.Todo != todo.ID {
 				t.Fatalf("expected pending sigReport before agent_send, got %+v", storedSupervisePending(t, s))
 			}
@@ -79,7 +78,7 @@ func TestSuperviseReportAgentSendSuppressesLateIdleSameTurn(t *testing.T) {
 			}
 
 			// Late sigIdle for the same turn (work = workStart) arrives after supervisor agent_send.
-			s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, taskDoneCheck{Verdict: verdictNotDone, Reason: "stopped short"}, nil)
+			s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, turns.TaskDoneCheck{Verdict: verdictNotDone, Reason: "stopped short"}, nil)
 			s.signal(superviseSignal{Todo: todo.ID, Kind: sigIdle, Key: workStart.UTC().Format(time.RFC3339Nano), Detail: "late same-turn idle"})
 
 			s.superviseTimes = superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond}
@@ -116,7 +115,7 @@ func TestSuperviseReportAgentSendSuppressesLateIdleSameTurn(t *testing.T) {
 
 		simulateSupervisionRestart(t, s)
 		s.superviseTimes = superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond}
-		s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, taskDoneCheck{Verdict: verdictNotDone, Reason: "stopped on question"}, nil)
+		s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, turns.TaskDoneCheck{Verdict: verdictNotDone, Reason: "stopped on question"}, nil)
 		s.sendDigest(ctx)
 		if notices := f.noticesTo("conv1"); len(notices) != 1 {
 			t.Fatalf("late sigIdle after delivered sigReport+agent_send re-woke supervisor: %q", notices)
@@ -143,7 +142,7 @@ func TestSuperviseReportAgentSendSuppressesLateIdleSameTurn(t *testing.T) {
 
 		simulateSupervisionRestart(t, s)
 		s.superviseTimes = superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond}
-		s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, taskDoneCheck{Verdict: verdictNotDone, Reason: "blocked on credentials"}, nil)
+		s.superviseJudged(ctx, todoNow(s, todo.ID), workStart, turns.TaskDoneCheck{Verdict: verdictNotDone, Reason: "blocked on credentials"}, nil)
 		s.sendDigest(ctx)
 		if notices := f.noticesTo("conv1"); len(notices) != 1 {
 			t.Fatalf("late sigIdle for already-handled report turn re-woke supervisor: %q", notices)
@@ -300,7 +299,7 @@ func TestSuperviseNewReportAfterAgentSendDeliveredNextTurn(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("agent_send: %v", err)
 		}
-		s.superviseJudged(ctx, todoNow(s, todo.ID), turn1Work, taskDoneCheck{Verdict: verdictNotDone, Reason: "late turn 1 idle"}, nil)
+		s.superviseJudged(ctx, todoNow(s, todo.ID), turn1Work, turns.TaskDoneCheck{Verdict: verdictNotDone, Reason: "late turn 1 idle"}, nil)
 		s.sendDigest(ctx)
 		if notices := f.noticesTo("conv1"); len(notices) != 1 {
 			t.Fatalf("late turn 1 idle should be suppressed, got %q", notices)
@@ -348,9 +347,7 @@ func TestSuperviseNewReportAfterAgentSendDeliveredNextTurn(t *testing.T) {
 
 		s.sendDigest(ctx)
 		notices := f.noticesTo("conv1")
-		if len(notices) != 2 || !strings.Contains(notices[1], "Integration suite passed") {
-			t.Fatalf("expected turn 2 sigReport to deliver after agent_send + delayed supervisedWorking, got %q", notices)
-		}
+		failSupervisionIf(t, len(notices) != 2 || !strings.Contains(notices[1], "Integration suite passed"), "expected turn 2 sigReport to deliver after agent_send + delayed supervisedWorking, got %q", notices)
 	})
 }
 
@@ -393,9 +390,7 @@ func TestSuperviseWorkingRetractsPendingAndQueuedReportsPreservingSpecialBlocks(
 	simulateSupervisionRestart(t, s)
 
 	for _, msg := range queuedRelays(s, "conv1") {
-		if strings.Contains(msg.Text, queuedQuestion.Detail) {
-			t.Fatalf("working left old queued sigReport behind: %+v", msg)
-		}
+		failSupervisionIf(t, strings.Contains(msg.Text, queuedQuestion.Detail), "working left old queued sigReport behind: %+v", msg)
 	}
 	pending := storedSupervisePending(t, s)
 	if _, hasOld := pending[oldReport.id()]; hasOld {
@@ -417,12 +412,8 @@ func TestSuperviseWorkingRetractsPendingAndQueuedReportsPreservingSpecialBlocks(
 	s.sendDigest(ctx)
 
 	got := strings.Join(f.noticesTo("conv1"), "\n")
-	if strings.Contains(got, oldReport.Detail) || strings.Contains(got, queuedQuestion.Detail) {
-		t.Fatalf("delivered retracted sigReport after working: %s", got)
-	}
-	if !strings.Contains(got, association.Detail) || !strings.Contains(got, other.Detail) {
-		t.Fatalf("missing preserved association/control signal after working: %s", got)
-	}
+	failSupervisionIf(t, strings.Contains(got, oldReport.Detail) || strings.Contains(got, queuedQuestion.Detail), "delivered retracted sigReport after working: %s", got)
+	failSupervisionIf(t, !strings.Contains(got, association.Detail) || !strings.Contains(got, other.Detail), "missing preserved association/control signal after working: %s", got)
 }
 
 func TestSuperviseCrossSignalDedupSameAndSeparateBatches(t *testing.T) {

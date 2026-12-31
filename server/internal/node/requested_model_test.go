@@ -56,7 +56,7 @@ func TestRequestedModelSurvivesStateReloadAndGatewayEcho(t *testing.T) {
 // A model picked in the app after the start (a switch typed into its Claude Code, a launcher switch's model) is the one
 // the session was last asked to run: the apps' model pill names it, not the start's and not a gateway's echo (#26534).
 func TestRequestedModelIsTheLatestPickInTheApp(t *testing.T) {
-	n := &Node{state: newState(), modes: map[string]sessionModes{}}
+	n := &Node{state: newState()}
 	n.state.put("agent", sessionState{Launcher: "gw", Model: "seed-ultrafast"})
 	row := proto.Session{SessionID: "agent", Model: "model_api/seed-serving-dev-test-20261128"}
 	n.decorateState(&row, true)
@@ -120,7 +120,7 @@ func TestAssistantStartReportsRequestedModelAndKeepsProcessOnFollowUp(t *testing
 		ProcFingerprint: "proc-gw",
 		Origin:          "lark_agent",
 	}
-	id, err := f.n.assistantSend(context.Background(), "", cwd, "gw", "turn 1", nil, proto.ModeBypass, "", execLarge)
+	id, err := f.n.admitAssistant(context.Background(), assistantMessage{cwd: cwd, launcher: "gw", text: "turn 1", mode: proto.ModeBypass}, execLarge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestAssistantStartReportsRequestedModelAndKeepsProcessOnFollowUp(t *testing
 	firstProc := f.proc(id)
 
 	// Follow-up message carrying the persisted model/fingerprint stays in the running process with zero restarts.
-	if _, err := f.n.assistantSend(context.Background(), id, cwd, "gw", "turn 2", nil, "", "", modelExecution{
+	if _, err := f.n.admitAssistant(context.Background(), assistantMessage{id: id, cwd: cwd, launcher: "gw", text: "turn 2"}, modelExecution{
 		Model:           "large-1m",
 		Effort:          "high",
 		UseEffort:       true,
@@ -171,7 +171,7 @@ func TestRequestedModelFollowsAConfirmedTerminalSwitch(t *testing.T) {
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "project"))
 	path := writeTranscript(t, home, cwd, sidA, time.Now(), `{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"model":"launch-model","content":[{"type":"text","text":"Done"}]}}`)
-	n.paths[sidA] = path
+	n.localTranscripts.Paths().SetNow(sidA, path)
 	n.state.put(sidA, sessionState{Launcher: "claude", Model: "launch-model", ModelFingerprint: "fp-config", Cwd: cwd})
 	n.hooks = newHookTurns()
 	n.hooks.Agent(sidA, os.Getpid(), procStartMark(os.Getpid()), time.Now()) // this test process is the running claude
@@ -190,6 +190,20 @@ func TestRequestedModelFollowsAConfirmedTerminalSwitch(t *testing.T) {
 		row, r := paneRow(t, n, sidA), n.resumeWith(sidA, sendOpts{})
 		if row.RequestedModel == nil || *row.RequestedModel != want || r.execution.Model != want {
 			t.Fatalf("want %q: requested_model %v, resume on %q", want, row.RequestedModel, r.execution.Model)
+		}
+	}
+}
+
+// A read-only session switched to Codex shows plan mode in the list, as Claude's does: the binding outlives the switch.
+// A CLI that says its own mode keeps it.
+func TestDispatchReadonlyCodexRowProjectsPlanMode(t *testing.T) {
+	for agent, want := range map[string]string{"": proto.ModePlan, "claude": proto.ModePlan, "codex": proto.ModePlan,
+		"agy": proto.ModeDefault, "cursor": proto.ModeDefault, traexAgent: proto.ModeDefault} {
+		n := &Node{state: newState()}
+		n.state.put("ro", sessionState{DispatchReadonly: true})
+		row := proto.Session{SessionID: "ro", Agent: agent, Status: proto.StatusIdle, PermissionMode: proto.ModeDefault}
+		if n.decorateState(&row, true); row.PermissionMode != want {
+			t.Errorf("agent %q: PermissionMode = %q, want %q", agent, row.PermissionMode, want)
 		}
 	}
 }

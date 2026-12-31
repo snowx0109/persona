@@ -58,16 +58,6 @@ func (n *Node) claudeOpenElsewhereExcept(id string, excludePids ...int) (pid int
 	return 0, "", false
 }
 
-// warmAssistantOwnedPids returns the process identities the warm compaction path owns and may stop: the launched
-// process group leader behind p.cmd. Records written by wrapper children are matched to this leader by process
-// group in claudeSessionPidOwned. Bare test procs with no command yield none.
-func warmAssistantOwnedPids(p *assistantProc) []int {
-	if p != nil && p.cmd != nil && p.cmd.Process != nil {
-		return []int{p.cmd.Process.Pid}
-	}
-	return nil
-}
-
 // claudeProc is a running claude's sessions/<pid>.json: the session it has open and how it runs it.
 type claudeProc struct {
 	pid        int
@@ -110,7 +100,7 @@ var runningPIDsFrom = 200 // a variable so tests can take the list for a few fil
 // read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
 // whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
-	return n.liveClaudesInDirs(n.existingClaudeDirs())
+	return n.liveClaudesInDirs(n.claudeDirsOwner().ExistingDirs())
 }
 
 func (n *Node) liveClaudesInDirs(configDirs []string) []claudeProc {
@@ -141,16 +131,16 @@ func (n *Node) liveClaudesInDirsChecked(configDirs []string) ([]claudeProc, bool
 }
 
 // liveClaudesIn returns liveClaudes() at most once per list pass when pass is non-nil.
-func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
+func (n *Node) liveClaudesIn(pass *claudeRound) []claudeProc {
 	procs, _ := n.liveClaudesCheckedIn(pass)
 	return procs
 }
 
 // liveClaudesCheckedIn returns liveClaudesIn together with whether the process scan completed
 // without directory or session-file errors.
-func (n *Node) liveClaudesCheckedIn(pass *codexListPass) ([]claudeProc, bool) {
+func (n *Node) liveClaudesCheckedIn(pass *claudeRound) ([]claudeProc, bool) {
 	if pass == nil {
-		return n.liveClaudesInDirsChecked(n.existingClaudeDirs())
+		return n.liveClaudesInDirsChecked(n.claudeDirsOwner().ExistingDirs())
 	}
 	if !pass.liveClaudesSet {
 		pass.liveClaudes, pass.liveClaudesComplete = n.liveClaudesInDirsChecked(n.existingClaudeDirsIn(pass))
@@ -160,7 +150,7 @@ func (n *Node) liveClaudesCheckedIn(pass *codexListPass) ([]claudeProc, bool) {
 }
 
 // liveClaudeByIDIn looks up session id in the pass's cached liveClaudes() scan, indexing by session id on first lookup.
-func (n *Node) liveClaudeByIDIn(id string, pass *codexListPass) (claudeProc, bool) {
+func (n *Node) liveClaudeByIDIn(id string, pass *claudeRound) (claudeProc, bool) {
 	if pass == nil {
 		for _, c := range n.liveClaudes() {
 			if c.SessionID == id {
@@ -200,18 +190,18 @@ func (n *Node) liveClaudeForPID(pid int) (claudeProc, bool) {
 	if n.sessionScope != nil {
 		dirs = []string{n.sessionScope.claude}
 	} else {
-		if dir := n.procConfigDirOf(pid); dir != "" {
+		if dir := n.claudeDirsOwner().ProcessConfigDir(pid); dir != "" {
 			dirs = append(dirs, dir)
 		}
-		dirs = append(dirs, n.existingClaudeDirs()...)
-		if def := n.defaultClaudeDir(); def != "" {
+		dirs = append(dirs, n.claudeDirsOwner().ExistingDirs()...)
+		if def := n.claudeDirsOwner().DefaultDir(); def != "" {
 			dirs = append(dirs, def)
 		}
 	}
 	seen := map[string]bool{}
 	name := filepath.Join("sessions", strconv.Itoa(filePID)+".json")
 	for _, dir := range dirs {
-		f := n.claudeSessionFileIn(dir, name)
+		f := n.claudeDirsOwner().SessionFileIn(dir, name)
 		if f == "" || seen[f] {
 			continue
 		}

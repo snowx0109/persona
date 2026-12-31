@@ -1,10 +1,10 @@
 import type { DesktopSwitchHubResult, DesktopSwitchHubOptions, DesktopHubRosterEntry } from "../../spec/desktop-bridge.js";
-import { app, Notification } from "electron";
+import { app, Notification, shell } from "electron";
 import { DesktopDictation, dictationHelperPath } from "./dictation.js";
 import { DesktopMeetingTranscription, meetingTranscriptionHelperPath } from "./meeting-transcription.js";
 import { setBadge } from "./badge.js";
 import type { BrowserWindow } from "electron";
-import { inHub } from "./urls.js";
+import { externalBrowserURL, inHub } from "./urls.js";
 import { notificationRoute } from "./contract.cjs";
 import type { HubAddress } from "./urls.js";
 import type { IslandStatus } from "./island-model.js";
@@ -95,6 +95,11 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   readonly ring: { readonly ring: (value: unknown) => void; readonly stop: (id: unknown) => void; readonly stopAll: () => void };
   /** Electron Tier 1 native HTML sandbox controller (ADR-2); omitted defaults fail closed (`verified: false`). */
   readonly htmlSandbox?: DesktopHtmlSandboxIPC;
+  /** macOS Cmd+W close-request coordinator for this Hub view. */
+  readonly closeRequest?: {
+    readonly handleReply: (requestId: unknown, handled: unknown) => void;
+    readonly cancel: (fallbackClose?: boolean) => void;
+  };
 }): () => void {
   const ipc = window.webContents.ipc;
   let disposed = false;
@@ -116,38 +121,128 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
       return false;
     }
   };
+  const mainFrameAuthorized = (): boolean => {
+    if (disposed || !webContentsAlive()) return false;
+    try {
+      const frame = window.webContents.mainFrame;
+      const hub = deps.hub();
+      return !!frame && !frame.detached && !!hub && inHub(hub, frame.url);
+    } catch {
+      return false;
+    }
+  };
   const foregroundAuthorized = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean =>
     authorized(event) && (deps.foreground?.() ?? true);
-  const send = (channel: string, event: unknown): void => {
-    if (!webContentsAlive()) return;
+  let dictationSender: Electron.WebContents | undefined;
+  const send = (channel: string, event: unknown, target?: Electron.WebContents): void => {
+    if (disposed || !webContentsAlive()) return;
     try {
-      window.webContents.send(channel, event);
+      const contents = window.webContents;
+      if (target && target !== contents) return;
+      if (contents.isDestroyed()) return;
+      contents.send(channel, event);
     } catch {
       // Ignore teardown races if webContents is destroyed between the liveness check and send().
     }
   };
-  const dictation = new DesktopDictation(event => send("desktop:dictation-event", event), dictationHelperPath(app.getAppPath()));
+  const dictation = new DesktopDictation(event => {
+    const target = dictationSender;
+    if (event.type === "done" || event.type === "error") dictationSender = undefined;
+    if (!target) return;
+    send("desktop:dictation-event", event, target);
+  }, dictationHelperPath(app.getAppPath()));
   const meetingTranscription = new DesktopMeetingTranscription(event => send("desktop:meeting-transcribe-event", event), meetingTranscriptionHelperPath(app.getAppPath()));
+  const cancelDictation = () => {
+    dictationSender = undefined;
+    dictation.cancel();
+  };
+  const ERR_ABORTED = -3;
+  let routesListening = false;
+  let routesListeningBeforeNav = false;
+  const resetRoutes = () => {
+    routesListening = false;
+    routesListeningBeforeNav = false;
+    deps.routes.started();
+  };
+  const resumeRoutesAfterAbortedNav = () => {
+    const canResume = routesListeningBeforeNav && mainFrameAuthorized();
+    routesListeningBeforeNav = false;
+    if (canResume) {
+      routesListening = true;
+      deps.routes.listen();
+    }
+  };
   // A document that goes (navigated away, crashed, closed) takes its dictation, meeting transcription, calls, recordings and detached HTML views with it.
-  const cleanupDictation = () => { dictation.cancel(); meetingTranscription.cancel(); deps.live.clear(); deps.ring.stopAll(); deps.htmlSandbox?.closeAll(); };
-  const onBackground = () => dictation.cancel();
+  const cleanupDictation = () => { cancelDictation(); meetingTranscription.cancel(); deps.live.clear(); deps.ring.stopAll(); deps.htmlSandbox?.closeAll(); deps.closeRequest?.cancel(false); };
+  const onBackground = () => {
+    deps.closeRequest?.cancel(false);
+    if (disposed) {
+      cancelDictation();
+      return;
+    }
+    dictation.interrupt();
+  };
   const onNavigation = (
     event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     _url?: string,
     isInPlace?: boolean,
     isMainFrame?: boolean,
   ) => {
+    if (disposed) return;
     const mainFrame = typeof event?.isMainFrame === "boolean" ? event.isMainFrame : isMainFrame === true;
     const sameDocument = typeof event?.isSameDocument === "boolean" ? event.isSameDocument : isInPlace === true;
-    if (mainFrame && !sameDocument) cleanupDictation();
+    if (mainFrame && !sameDocument) {
+      if (routesListening) {
+        routesListening = false;
+        routesListeningBeforeNav = true;
+      }
+      deps.routes.started();
+      cleanupDictation();
+    }
+  };
+  const onDidNavigate = () => {
+    if (disposed) return;
+    routesListeningBeforeNav = false;
+  };
+  const onFailLoad = (
+    _event: Electron.Event,
+    errorCode: number,
+    _errorDescription: string,
+    _validatedURL: string,
+    isMainFrame: boolean,
+  ) => {
+    if (disposed || isMainFrame !== true) return;
+    if (errorCode === ERR_ABORTED) {
+      resumeRoutesAfterAbortedNav();
+      return;
+    }
+    resetRoutes();
+  };
+  const onStopLoading = () => {
+    if (disposed || !routesListeningBeforeNav) return;
+    try {
+      if (typeof window.webContents.isLoadingMainFrame === "function" && window.webContents.isLoadingMainFrame()) return;
+    } catch {
+      return;
+    }
+    resumeRoutesAfterAbortedNav();
+  };
+  const onRenderProcessGone = () => {
+    if (disposed) return;
+    deps.closeRequest?.cancel(true);
+    resetRoutes();
+    cleanupDictation();
   };
   window.webContents.on("did-start-navigation", onNavigation);
-  window.webContents.on("render-process-gone", cleanupDictation);
+  window.webContents.on("did-navigate", onDidNavigate);
+  window.webContents.on("did-fail-load", onFailLoad);
+  window.webContents.on("did-stop-loading", onStopLoading);
+  window.webContents.on("render-process-gone", onRenderProcessGone);
   window.on("closed", cleanupDictation);
   (window as unknown as NodeJS.EventEmitter).on("desktop-background", onBackground);
   const onQuit = (event: Electron.Event) => { if (!event.defaultPrevented) cleanupDictation(); }; // kept on: nothing ends
   app.on("before-quit", onQuit);
-  const handlers = ["desktop:switch-hub", "desktop:dictation-start", "desktop:meeting-transcribe-start", "desktop:login-get", "desktop:login-set", "desktop:island-get", "desktop:island-set", "desktop:html-sandbox-open", "desktop:html-sandbox-update", "desktop:html-sandbox-close"];
+  const handlers = ["desktop:switch-hub", "desktop:dictation-start", "desktop:meeting-transcribe-start", "desktop:login-get", "desktop:login-set", "desktop:island-get", "desktop:island-set", "desktop:html-sandbox-open", "desktop:html-sandbox-update", "desktop:html-sandbox-close", "desktop:open-external-url"];
   const listeners: Array<[string, Parameters<typeof ipc.on>[1]]> = [];
   const listen = (name: string, handler: Parameters<typeof ipc.on>[1]) => {
     listeners.push([name, handler]);
@@ -167,6 +262,17 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     }
     return deps.switchHub(url, managerId ? { managerId } : undefined);
   });
+  ipc.handle("desktop:open-external-url", async (event, url: unknown) => {
+    if (!foregroundAuthorized(event)) return { ok: false, error: "denied" as const };
+    const safeURL = externalBrowserURL(typeof url === "string" ? url : "");
+    if (!safeURL) return { ok: false, error: "invalid" as const };
+    try {
+      await shell.openExternal(safeURL);
+      return { ok: true as const };
+    } catch {
+      return { ok: false, error: "failed" as const };
+    }
+  });
   listen("desktop:hub-roster", (event, report: unknown) => { if (authorized(event)) deps.setHubRoster?.(report); });
   listen("desktop:hub-rosters", event => { event.returnValue = authorized(event) ? deps.hubRosters?.() ?? [] : []; });
   listen("desktop:select-manager-ready", event => { if (authorized(event)) deps.selectManagerReady?.(); });
@@ -174,11 +280,17 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   listen("desktop:dictation-supported", event => { event.returnValue = foregroundAuthorized(event) && dictation.supported(); });
   listen("desktop:hub-badges", event => { event.returnValue = authorized(event) ? deps.hubBadges?.() ?? {} : {}; });
   listen("desktop:dictation-stop", event => { if (foregroundAuthorized(event)) dictation.stop(); });
-  listen("desktop:dictation-cancel", event => { if (foregroundAuthorized(event)) dictation.cancel(); });
+  listen("desktop:dictation-cancel", event => { if (foregroundAuthorized(event)) cancelDictation(); });
   ipc.handle("desktop:dictation-start", (event, options: unknown) => {
     if (!foregroundAuthorized(event)) return { ok: false, error: "unavailable" };
     const lang = options && typeof options === "object" && "lang" in options && typeof options.lang === "string" ? options.lang : undefined;
-    return dictation.start(lang) ? { ok: true } : { ok: false, error: "unavailable" };
+    const previousSender = dictationSender;
+    dictationSender = event.sender;
+    if (!dictation.start(lang)) {
+      dictationSender = previousSender;
+      return { ok: false, error: "unavailable" };
+    }
+    return { ok: true };
   });
   listen("desktop:meeting-transcribe-supported", event => { event.returnValue = foregroundAuthorized(event) && meetingTranscription.supported(); });
   listen("desktop:meeting-transcribe-pause", (event, paused: unknown) => { if (authorized(event) && typeof paused === "boolean") meetingTranscription.pause(paused); });
@@ -215,12 +327,21 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     // A request to show the separate local window only. No Link command, hub credential or local data crosses here.
     if (foregroundAuthorized(event)) deps.openLocalSettings();
   });
+  listen("desktop:close-request-reply", (event: Electron.IpcMainEvent, requestId: unknown, handled: unknown) => {
+    if (foregroundAuthorized(event)) deps.closeRequest?.handleReply(requestId, handled);
+  });
   // The preload: a new document started (its app does not listen yet), and its app now listens for routes.
   listen("desktop:page-started", (event: Electron.IpcMainEvent) => {
     if (authorized(event)) deps.routes.started();
+    else return;
+    routesListening = false;
+    routesListeningBeforeNav = false;
   });
   listen("desktop:notification-listening", (event: Electron.IpcMainEvent) => {
     if (authorized(event)) deps.routes.listen();
+    else return;
+    routesListening = true;
+    routesListeningBeforeNav = false;
   });
   ipc.handle("desktop:login-get", function loginGet(event) {
     if (!foregroundAuthorized(event)) return { enabled: false };
@@ -286,10 +407,15 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   return () => {
     if (disposed) return;
     disposed = true;
+    routesListening = false;
+    routesListeningBeforeNav = false;
     cleanupDictation();
     if (webContentsAlive()) {
       try { window.webContents.removeListener("did-start-navigation", onNavigation); } catch {}
-      try { window.webContents.removeListener("render-process-gone", cleanupDictation); } catch {}
+      try { window.webContents.removeListener("did-navigate", onDidNavigate); } catch {}
+      try { window.webContents.removeListener("did-fail-load", onFailLoad); } catch {}
+      try { window.webContents.removeListener("did-stop-loading", onStopLoading); } catch {}
+      try { window.webContents.removeListener("render-process-gone", onRenderProcessGone); } catch {}
     }
     if (!window.isDestroyed()) {
       try { window.removeListener("closed", cleanupDictation); } catch {}

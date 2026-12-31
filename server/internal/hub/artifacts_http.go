@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	artifactapp "github.com/nwverse/persona/server/internal/hub/artifacts/app"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -214,7 +215,7 @@ func (h *Hub) notifyArtifactDraftSettled(draft db.PublishedArtifactDraft, status
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = h.peerComponent().MeshCall(ctx, memberHubID, meshMethodArtifactsDraftSettled, meshArtifactDraftSettled{
+			_ = h.peerComponent().MeshCall(ctx, memberHubID, federation.MeshMethodArtifactsDraftSettled, meshArtifactDraftSettled{
 				ManagerID: memberMgrID,
 				Event:     ev,
 			}, nil)
@@ -391,7 +392,7 @@ func (h *Hub) artifactInteractionGate(w http.ResponseWriter, r *http.Request, in
 
 	// If the interaction is currently tracked in fleetCache and its manager is online,
 	// let fleet_link.go forward the resolution so the waiting question card resolves cleanly.
-	_, pending := h.pendingInteraction(interactionID)
+	_, pending := h.reported.cards.Find(interactionID)
 	if pending && draft.SourceManager != "" && h.busConnOf(draft.SourceManager) != nil {
 		return false
 	}

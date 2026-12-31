@@ -2,6 +2,13 @@
 
 Pitfalls, odd behavior and the decisions made at the time (formerly "Lessons" in `CLAUDE.md`; index in `docs/lessons/README.md`). Add new lessons to the relevant section, or create one if none fits.
 
+## Run History and Main Chat selection (#49815)
+
+The Assistant tab stays selected for every run conversation. Its selection alone cannot drive the drawer’s
+Main Chat highlight. Compare the full session key and test the displayed conversation with the chat probe.
+Reselecting the same key leaves the transcript mounted, so returning to the newest message needs a one-shot
+scroll request. Keep a search result’s explicit message target when it uses the same sidebar callback.
+
 ## What a switch between the shell's pages redraws, and what a UI test adds to it (#5438)
 
 Both pages stay built, so a switch should only move them. Measured with `-perfCounts YES`, one switch ran the composer
@@ -2647,6 +2654,11 @@ avoidance moves; the points on `Keyboard.dismiss()` and XCUITest's `typeText` be
   - Package defaults `nonisolated`, app MainActor; existing `nonisolated` value types move unchanged.
   - Before moving `apple/Shared` files (batch 2 `Links`), check watch / widgets / notification extensions (`grep -rn '\bLinks\b' Shared PersonaWatch PersonaWidgets LiveActivity`); they do not depend on the package and would fail.
   - Name grep for imports also finds comment-only mentions; import only actual code users (8 unnecessary batch 2 imports were removed).
+  - Check for shared helpers before moving a test file (#49263). Twelve other files called `waitForRefreshTest` from
+    `CoalescedRefreshTests`. Keep a helper in `PersonaTests` rather than exposing test code in the library.
+  - A shared leaf can have two kinds of membership (#48778): a directory glob in apps and share extensions, but an explicit file list in each widget. Replace both with product dependencies. Mirror the offline host graph and the lean build warning, and leave device-only adapters out of the headless package.
+  - When moving a date parser, check malformed inputs too (#49264). Even a non-lenient `Date.ParseStrategy` can accept the time prefix of `7:30pm`. The field editor keeps `DateFormatter` semantics and locks the zone change and conversion together so concurrent callers cannot mix zones.
+  - Moving every pure test out of the host can leave no reason to link the package directly to `PersonaTests` (#49348). Check actual imports. A package that only the iOS and Vision apps use still builds in lean mode, so it does not belong in the watch/share warning.
   - Extract pure functions from views (`StreamChunks`, `ZoomMath`) with preceding `///` documentation and exclusive private helpers (`ConversationTitle`'s `Character.isASCIIDigit`). Keep moved helpers internal, not `public`; app never exposed them.
   - For one or two pure methods in a type (`AgentSync` `heldUntil` / `workingGap`), extract a pure `enum` (`AgentSyncPacing`), delegate original methods, leaving app callers unchanged. Move view `static` helpers to their value type (`ConnectorSignInSteps.cannotDrawNote`→`ConnectorPrompt.cannotDrawNote`).
   - Inspect app `JSON.decoder` first: it only adds date strategy, so dateless package types decode identically with `JSONDecoder()`.
@@ -4031,3 +4043,9 @@ disallowed") that Swift cannot catch, and the app exits. `PhoneToolsTests.medica
   and its tests use a fake, so check the real queries on a device.
 - `HKHealthConceptIdentifier` has no text form. A dose finds its medication by the identifier object, and the tool's `id` is a hash
   of its secure-coded archive.
+- `HKMedicationConcept.h` omits `API_AVAILABLE(ios(26.0), ...)` on `HKMedicationGeneralForm` and all 18 `HK_EXTERN`
+  `HKMedicationGeneralForm*` constants. Referencing `.capsule`, `.tablet`, `.unknown`, etc. in any iOS 18.6-deployment target
+  (app or unit tests) emits non-weak undefined `_HKMedicationGeneralForm*` references against `HealthKit.framework` and aborts
+  launch on iOS 18 in `dyld4::prepare` (`DYLD 4 Symbol missing`, #50041). Resolve the real `NSString` constants from
+  `HealthKit.framework` at runtime with `dlsym` (`HealthKitMedicationStore.formSymbols` / `healthKitStringConstant`), and
+  keep direct references out (`scripts/test/test_apple_compiler_traps.py`).

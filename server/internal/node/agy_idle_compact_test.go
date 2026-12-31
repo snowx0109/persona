@@ -183,7 +183,7 @@ func TestAgyIdleAutoCompactBeforeInputTaskAgentAndAssistant(t *testing.T) {
 		t.Fatalf("task session.send: %v", err)
 	}
 
-	// Send new input to AGY assistant session via assistant.send (assistantSendRuntime holds typing.lock).
+	// Send new input to AGY assistant session via assistant.send (sendRuntimeInput holds typing.lock).
 	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
 		"session_id": assistantID, "text": "hello assistant", "launcher": "agy",
 	}); err != nil {
@@ -438,9 +438,10 @@ func TestAgyIdleAutoCompactGuardsAndConfiguration(t *testing.T) {
 			}
 		})
 	}
+	testSetKnown(
 
-	// Custom thresholds and disable toggle via node.configure (preserving existing claude_dirs).
-	n.setKnownClaudeDirs([]string{"/tmp/kept-claude-dir"})
+		// Custom thresholds and disable toggle via node.configure (preserving existing claude_dirs).
+		n, []string{"/tmp/kept-claude-dir"})
 	if _, err := nodeCall(t, n, "node.configure", map[string]any{
 		"agy_idle_compaction": assistantwire.AgyIdleCompaction{Enabled: false, IdleMinutes: 5, ContextTokens: 150_000},
 	}); err != nil {
@@ -870,7 +871,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshot(t *testing.T) {
 	// Advance past idle threshold so h1's stale row would look ready if ownership weren't checked.
 	clock.set(base.Add(40 * time.Minute))
 	// Stale snapshot claiming h1 owns s1 must not revert st.host from h2 back to h1.
-	n.agyIdle.PruneStates(agyIdleHost{n}, []agy.IdleRuntimeSnapshot{agy.NewIdleRuntimeSnapshot(idleCompactHostOf(h1), rowS1)})
+	n.agyIdle.PruneStates(agyIdleHost{n: n, IdleRecords: n.state}, []agy.IdleRuntimeSnapshot{agy.NewIdleRuntimeSnapshot(idleCompactHostOf(h1), rowS1)})
 	stAfterStaleSnap, ok := n.agyIdle.Snapshot(s1)
 	if !ok || idleCompactConn(stAfterStaleSnap.Host()) != h2 {
 		t.Fatalf("stale snapshot reverted st.host to %v, want h2 (%v)", stAfterStaleSnap.Host(), h2)
@@ -879,7 +880,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshot(t *testing.T) {
 	if !n.agyIdle.TryAcquireSlot() {
 		t.Fatal("failed to reserve idle slot")
 	}
-	n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n}, idleCompactHostOf(h1), s1, n.execution().Writes().TryTake)
+	n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n: n, IdleRecords: n.state}, idleCompactHostOf(h1), s1, n.execution().Writes().TryTake)
 	if sends := host1.got("session.send"); len(sends) != 0 {
 		t.Fatalf("non-owner companion unexpectedly received /compact: %s", sends)
 	}
@@ -930,7 +931,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshot(t *testing.T) {
 	<-closedPeer.Done()
 	hClosed := n.runtimes.add(closedPeer)
 	hClosed.mu.Lock()
-	hClosed.hello = runtimeHello{Runtime: "agy-closing", Agent: agyAgent}
+	hClosed.acceptHello(runtimeHello{Runtime: "agy-closing", Agent: agyAgent})
 	hClosed.ready = true
 	hClosed.mu.Unlock()
 	n.runtimes.setSessions(hClosed, []proto.Session{{SessionID: s3, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 240_000}})
@@ -945,7 +946,7 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshot(t *testing.T) {
 	if !n.agyIdle.TryAcquireSlot() {
 		t.Fatal("failed to reserve idle slot")
 	}
-	n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n}, idleCompactHostOf(hClosed), s3, n.execution().Writes().TryTake)
+	n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n: n, IdleRecords: n.state}, idleCompactHostOf(hClosed), s3, n.execution().Writes().TryTake)
 	n.runtimes.remove(hClosed)
 	// After remove(hClosed), s3 is truly unowned -> sweep prunes it.
 	n.sweepAgyIdleCompactions(t.Context(), clock.get())
@@ -1020,7 +1021,7 @@ func TestAgyIdleAutoCompactAssistantSettingsFromConfigure(t *testing.T) {
 
 	// An older manager sends no assistant fields: assistant conversations keep the assistant's defaults.
 	configure(assistantwire.AgyIdleCompaction{Enabled: true, IdleMinutes: 10, ContextTokens: 200_000})
-	if got := n.agyIdleCompactionPolicy().For(agyIdleHost{n}.IsAssistant(mainID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
+	if got := n.agyIdleCompactionPolicy().For(agyIdleHost{n: n, IdleRecords: n.state}.IsAssistant(mainID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
 		t.Fatalf("main chat thresholds from an older manager = %+v, want on, 30 minutes, 300000 tokens", got)
 	}
 	n.observeAgySessions(h, []proto.Session{mainRow, taskRow, routineRow})
@@ -1179,7 +1180,7 @@ func TestAgyIdleAutoCompactPermanentUnreadableSurvivesNodeRestart(t *testing.T) 
 	if !n1.agyIdle.TryAcquireSlot() {
 		t.Fatal("failed to reserve sweep slot on node1")
 	}
-	n1.agyIdle.RunCompaction(t.Context(), agyIdleHost{n1}, idleCompactHostOf(n1.runtimes.ownerOf(taskID)), taskID, n1.execution().Writes().TryTake)
+	n1.agyIdle.RunCompaction(t.Context(), agyIdleHost{n: n1, IdleRecords: n1.state}, idleCompactHostOf(n1.runtimes.ownerOf(taskID)), taskID, n1.execution().Writes().TryTake)
 	if got := len(host1.got("session.send")); got != 1 {
 		t.Fatalf("node1 attempts = %d, want 1", got)
 	}
@@ -1477,7 +1478,7 @@ func TestAgyQuotaBlocksPeerDuringCooldownAndProbe(t *testing.T) {
 		if !n.agyIdle.TryAcquireSlot() {
 			t.Fatal("no idle slot")
 		}
-		n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n}, idleCompactHostOf(n.runtimes.ownerOf(id)), id, n.execution().Writes().TryTake)
+		n.agyIdle.RunCompaction(t.Context(), agyIdleHost{n: n, IdleRecords: n.state}, idleCompactHostOf(n.runtimes.ownerOf(id)), id, n.execution().Writes().TryTake)
 		if got := len(host.got("session.send")); got != want {
 			t.Fatalf("at %v got %d sends, want %d", clock.get(), got, want)
 		}

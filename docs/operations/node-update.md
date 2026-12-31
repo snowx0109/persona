@@ -134,6 +134,7 @@ node RPC:
 | Method | Parameters | Result / meaning |
 | --- | --- | --- |
 | `node.update.begin` | `size`, `sha256`, `version`, optional `encoding` (`"gzip"`), `compressed_size`, `compressed_sha256` | `id`, the received `offset`; the same target can be retried. `size` and `sha256` always describe the uncompressed executable; when `encoding` is `"gzip"`, `offset` and chunks address the compressed byte stream |
+| `node.update.pull` | `version`, `urls`, `size`, `sha256`, `binary_sha256` | `id`, verified unpacked `offset`. Downloads the gzipped release archive directly from public HTTPS URLs, verifies archive and unpacked hashes, and stages it into the normal transaction ready for `node.update.commit` (requires `node_update_pull_v1`) |
 | `node.update.chunk` | `id`, `offset`, `data` (JSON base64) | the acknowledged `offset`; checks order and size |
 | `node.update.abort` | `id` | abandons an uncommitted staged transaction |
 | `node.update.commit` | `id`, optional `handoff_grace_seconds` | accepts the install after decompression (when `encoding` is `"gzip"`), integrity, self-test and idle checks pass; restarts only after the success response is written. The grace defaults to 60 seconds when omitted and zero preserves the indefinite natural-idle drain; older nodes ignore the field |
@@ -144,6 +145,21 @@ node RPC:
 To reduce transfer time over slow or high-RTT links, a node that supports gzip-compressed updates announces `node_update_gzip_v1` in `node.info.capabilities`. When the target node advertises `node_update_gzip_v1`, publishers (`devices` RPC deployment and `promote_node_release.py`) stream-compress the executable at gzip level 6 into a temporary file, send `encoding: "gzip"`, `compressed_size`, and `compressed_sha256` in `node.update.begin` (keeping `size` and `sha256` for the uncompressed executable), and chunk the compressed stream with the existing adaptive chunk sizer and resume offsets. On `node.update.commit`, the node verifies the compressed size and digest, stream-decompresses with a strict unpacked-size bound (`nodeupdate.MaxSize` and the declared `size`), verifies the uncompressed executable's size and SHA-256, and removes temporary staging files on any mismatch or corruption before touching the installed executable.
 
 When a target node does not advertise `node_update_gzip_v1` (or runs a pre-handshake build), publishers omit the compression fields and fall back to the raw uncompressed stream; new nodes receiving `node.update.begin` without `encoding` likewise accept raw bytes. Because the currently running node process must already have decompression support to advertise `node_update_gzip_v1`, compression takes effect starting with the **next** release after a node is upgraded to a build carrying this capability—any in-flight transfer to an older node continues using raw bytes.
+
+### Direct HTTPS pull (`node_update_pull_v1`)
+
+When a hub has limited outbound bandwidth (for example, a small cloud VM) and remote nodes have fast direct Internet access, relaying even a gzipped binary through `node.update.chunk` (JSON + Base64, ~4/3 expansion over the wire) becomes the bottleneck. A node that announces the optional `node_update_pull_v1` capability supports `node.update.pull`:
+
+- **Eligibility**: The manager tries `node.update.pull` before calling `fetchDeployment` when the node announces `node_update_pull_v1` and the resolved `nodePackage` is a remote gzipped release build (not a local `bin/nodes` file, not a development build) with complete archive `size`, archive `sha256`, unpacked `binary_sha256`, and candidate public HTTPS URLs (preferring the immutable tag URL on GitHub moving release sources, matching `downloadPackage` and `HelperDownload`).
+- **Hub configuration**: When the hub's `update.url` points to a loopback caching proxy (e.g., `http://127.0.0.1:<port>`), candidate URLs fail public HTTPS validation so direct pull is skipped automatically. Setting `node_packages.url` to a public HTTPS release origin/mirror (with `node_packages.proxy` if the hub itself needs a proxy for manifest reads or fallback downloads) lets remote nodes pull directly without changing `update.url`.
+- **Node validation and security**: Every candidate URL and every redirect hop (up to 10) must use `https://` with no embedded credentials, must not target `localhost`/`*.localhost`, and must not use non-public IP literals (loopback, private, link-local, CGNAT, multicast, unspecified, documentation/reserved, or IPv4-mapped IPv6). For direct connections without an environment proxy, resolved DNS answers are checked against the same rules and verified IP literals are dialed directly to prevent DNS rebinding. Requests honor `http.ProxyFromEnvironment` (`HTTPS_PROXY`/`NO_PROXY`), send `Accept-Encoding: identity`, and use a read-inactivity timeout (2 minutes idle, 30 minutes overall ceiling via `nodeupdate.PullMaxTimeout`) so slow links making forward progress are not cut off. The hub's `node.update.pull` RPC call waits longer than that ceiling (31 minutes) and registers `node.update.pull` as cancelable on the peer connection so a hub cancellation or timeout aborts the node's in-flight pull and releases its `pulling` state before falling back to `node.update.begin`.
+- **Acceleration, mirrors, routing, and low-speed circuit breaker**: No third-party mirror domains are hardcoded. Nodes can optionally configure:
+  - `PERSONA_NODE_UPDATE_MIRRORS`: comma-separated HTTPS mirror prefixes (or templates containing `{url}`), tried before the hub's release URLs and subject to the same HTTPS/SSRF/redirect rules and dual SHA-256 verification.
+  - `PERSONA_NODE_UPDATE_PULL_CONCURRENCY`: bounded concurrent HTTP `Range` workers (`1..8`, default `4`) for archives >= 4 MiB when the server honors `Accept-Ranges: bytes` (`206 Partial Content`); completed segments are retained across candidate/route switches via `WriteAt` (with a clean single-source retry if mixed-source assembly fails SHA-256). Servers returning `200 OK` fall back cleanly to a single stream.
+  - `PERSONA_NODE_UPDATE_PULL_PROXY`: `auto` (default), `direct`, or `proxy`. In `auto` mode with an environment proxy configured, mirror candidates try `direct` first then `proxy` (so a slow global proxy does not throttle a fast regional mirror), while origin URLs try `proxy` first then `direct`.
+  - `PERSONA_NODE_UPDATE_PULL_MIN_BYTES_PER_SEC`: aggregate sliding-window low-speed circuit breaker threshold (default `131072` bytes/s / 128 KiB/s; `0` disables). Routes that fail to deliver headers within 12 s or stay below the threshold for a continuous window (~3 s grace + 7 s window) are canceled immediately so the node moves to the next candidate/route and returns promptly to the hub's RPC fallback if all routes fail.
+- **Verification and transaction reuse**: The node downloads the `.gz` archive into a temporary file next to the executable, verifies exact archive `size` and `sha256`, stream-decompresses with a strict `nodeupdate.MaxSize` cap, checks gzip CRC/trailer and `binary_sha256`, and registers the verified unpacked executable into the same `nodeupdate.Manager` transaction state machine as `node.update.begin`/`chunk`. The hub then proceeds with the existing `node.update.commit` → handover/drain → `node.update.confirm` flow (including `Update.CheckReplace`, Go buildinfo, `node-update-check`, runtime package checks, signing, backup, and rollback watchdog).
+- **Automatic fallback**: Local/dev/non-HTTPS/loopback packages skip direct pull immediately. If a node fails `node.update.pull` for any reason (unreachable host, intranet node without Internet, timeout, HTTP error, or checksum mismatch), the hub logs the reason and falls back automatically to `fetchDeployment` and existing RPC chunk transfer (using gzip when `node_update_gzip_v1` is advertised). Older nodes without `node_update_pull_v1` stay on the existing RPC push path unchanged.
 
 The node determines the install target from the real executable and its symlinks; the hub cannot name an arbitrary path to overwrite through parameters. The new file is staged in the same directory and checked for size, SHA-256, OS / architecture and the output of running `version`; then the old version is kept and the file is replaced atomically. A corrupt, truncated or wrong-version file never replaces the existing program. Integrity checking follows the existing release trust model; no new release signing requirement is added. On a Mac whose node has a code signing certificate set up, the checked file is signed before the swap and the transaction records the signed file's sha256 ([mac-node-signing.md](mac-node-signing.md)).
 
@@ -173,11 +189,13 @@ content (#12528), so the first run of a file the process has not seen pass gets 
 later runs get the short limit again (5 s for this preflight, 20 s for the update's own staging and signing checks,
 which follow the same rule). Each check is one run, so 60 s is the most it waits, and a replacement that never answers
 still fails. A check that ran out of time says `node-update-check timed out after …`, which tells it apart from a
-version, platform or program mismatch. `node.update.commit` answers only after the upload's checks, and with a signer those of up to
-two signed copies, each a new file. The hub's deploy and its relay therefore wait for that answer for
-`nodeupdate.CommitWait` (three first runs, two signings with their checks of the signature, and a margin: 4 min 40 s) and 10 s more, instead of taking a slow scan for a lost
-answer and showing a failed check as the two-minute `not_confirmed`. The relay's one client, `scripts/release/promote_node_release.py`, reads
-that commit for `COMMIT_WAIT` (300 s), and a hub test keeps it at least the relay's wait. If preflight, handover preparation, or handover announcement (`node.restarting`) fails before `exec`, the resident rolls back the staged executable immediately via `RollbackKeepCurrent`, removes the transaction marker so the watchdog exits without sending `SIGKILL`, keeps serving on the current version, and logs the exact error along with the replacement's reported version, OS, architecture, program and listener handover support when it could read them. For an RPC deployment, the node sends `node.update.preflight_failed` with the transaction `id` and `error` (including when `Announce` fails). The hub ends the matching deploy job with that error, and retrying the same commit ID returns the same error while a new upload can begin immediately. When no failure notification arrives, including from older nodes, the hub keeps the two-minute confirmation timeout. Older hubs ignore the notification.
+version, platform or program mismatch. `node.update.commit` answers only after the upload's checks, with a signer those of up to two signed copies (each a new
+file), the copied backup's pre-warm or drift rollback check, and the rollback watchdog's startup readiness wait. The
+hub's deploy and its relay therefore wait for that answer for `nodeupdate.CommitWait` (three first runs, two signings
+with their checks of the signature, backup pre-warm/check, watchdog readiness wait, and a margin: 6 min 10 s) and 10 s
+more, instead of taking a slow scan for a lost answer and showing a failed check as the two-minute `not_confirmed`. The
+relay's one client, `scripts/release/promote_node_release.py`, reads that commit for `COMMIT_WAIT` (390 s), and a hub
+test keeps it at least the relay's wait. If preflight, handover preparation, or handover announcement (`node.restarting`) fails before `exec`, the resident rolls back the staged executable immediately via `RollbackKeepCurrent`, removes the transaction marker so the watchdog exits without sending `SIGKILL`, keeps serving on the current version, and logs the exact error along with the replacement's reported version, OS, architecture, program and listener handover support when it could read them. For an RPC deployment, the node sends `node.update.preflight_failed` with the transaction `id` and `error` (including when `Announce` fails). The hub ends the matching deploy job with that error, and retrying the same commit ID returns the same error while a new upload can begin immediately. When no failure notification arrives, including from older nodes, the hub keeps the two-minute confirmation timeout. Older hubs ignore the notification.
 
 Once `node.update.commit` succeeds and its reply is written on a `node_update_drain_v1` resident node, the node enters
 the `draining` phase (`node.update.draining` event and `node.info.update_draining`) and holds the local rollback
@@ -405,6 +423,9 @@ Audience: maintainers of the node's handover (`server/internal/node/runner_hando
   `committed` the last one a node took its sessions over from. A generation is taken over only when it is exactly one
   above `committed`, its digest matches, every entry was reattached with its process identity unchanged or finished
   with exit evidence (`before == reattached + finished`), and the host holds nothing the generation does not list.
+  A retry checks only the reserved stdio sessions. Later admissions already have their own readers.
+  A resident exiting before adoption forwards the reservation, merging any readers it detached locally.
+  After a successful adoption even an empty inventory replaces the old one.
 - **Entries.** The stdio host reports each session from the runner's own files: its metadata (host and child identity,
   runtime) and, once the child exited, its `<id>.ended` evidence. The node adds the cursor it let go at (output
   sequence, last input sequence) and the runtime's state (`adapter_blob`; for Claude its handover record).
@@ -443,15 +464,31 @@ Audience: maintainers of the node's handover (`server/internal/node/runner_hando
   answered, and every approval or question the node has not answered with its expiry (a ledger of what was read and
   what was written). The node that takes it over numbers its requests above every earlier id, so a late answer to an
   earlier request is dropped, and asks each unanswered approval again: its interaction id is derived from the request,
-  so the hub keeps the same card, waiting no longer than the original expiry. Its periodic handover record (written
-  under the session id) names no runner, so a node killed outright reclaims app-server runners instead of taking them
-  over.
-- **Failure.** A `Resume` that fails leaves the generation pending and refuses `node.update.confirm`; the update
-  watchdog restores the previous image, which takes the same generation back. A `TakeBack` that fails is final: the
-  sessions it could not account for are released, the rest written as the same generation again and taken back once
-  more (only when it named such sessions: a digest or generation mismatch would fail the same way), and, should that
-  fail too, every session of the generation is released and the generation closed. When the exit handover gate is
-  closed, a starting node closes any pending generation and reclaims its sessions.
+  so the hub keeps the same card, waiting no longer than the original expiry. The periodic record under the session id
+  also carries the app-server checkpoint so startup can match the process key and preserve pending approvals.
+- **Recovery.** A generation that cannot be renamed into place leaves a sealed copy in `unsaved-*` when the directory
+  is writable. A readable generation file always wins over an older copy. The copy stands in for a missing or damaged
+  file, and one sealed later than the file it could not replace adds the sessions that file lacks. Startup repairs a
+  missing pointer for the immediate successor and merges verified live records.
+  The `installing` marker spans commit through reader installation and the first record of every restored session. A
+  crash in that interval lets startup carry the committed adapters into the next generation. An ordinary committed
+  snapshot cannot do that. If a record cannot be written the marker stays and the recording loop tries again.
+  On publication or commit failure the node retries once before keeper adoption. If storage still fails,
+  verified readers resume and the recording loop retries only the disk transaction, once a second without backoff. The
+  failed update remains unconfirmed. A failed verification can retry surviving entries without killing a replacement by
+  name. Disabling handover still reclaims the runners.
+- **Unknown is not empty.** When `committed`, the pending generation or the installation marker is there but unreadable,
+  or an `unsaved-*` file was never completed, startup reclaims nothing. It logs each running session that no list names
+  as `left running without a reader`. Such a session has no reader until a start can read its list. Once none is left
+  the incomplete file is removed and the next start reclaims leftovers again.
+- **Ended turns.** The end of an app-server turn withdraws its unanswered approvals and questions, so a stopped turn
+  leaves none for the next node. A node that takes a conversation over first applies the output since the saved state,
+  for up to three seconds, and asks only what is still open.
+- **Detached output.** A heartbeat asks an upgraded runner to retain its journal if the CLI exits during
+  transfer. The next reader releases that hold, including at cursor zero. Retention is bounded by the orphan
+  timeout or 15 minutes, whichever is shorter, and explicit shutdown can end it sooner. Old runners ignore
+  the optional field. A v2 reader can parse the snapshot but an older intermediate resident can still lose
+  a pending generation. Avoid rollback during transfer.
 - **Rollback drill injection.** For controlled rollback exercises, a node started with the explicit drill variable
   `PERSONA_HANDOVER_INJECT_VERIFY_FAIL=1` makes the taking-over image's `Resume` Verify stage return a synthetic
   mismatch wrapping `handover.ErrVerify`, which drives the same automatic chain as a real verification failure: the

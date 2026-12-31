@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 )
 
 // When a background supervision round's Claude process forks a new session_id, the node maps the forked branch back to
@@ -92,11 +93,7 @@ func TestRoundForkInheritsAssistantIdentityAndStaysHidden(t *testing.T) {
 		ask := mcpRelay(t, n2, hub2)
 		n2.noteRoundFork(forkID, roundConversation)
 		n2.mu.Lock()
-		n2.processes.Register(roundConversation, "", &assistantProc{
-			id:     roundConversation,
-			cmd:    &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}},
-			exited: make(chan struct{}),
-		})
+		n2.processes.Register(roundConversation, "", testProc(agentexec.ProcessStart{ID: roundConversation, Cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}}))
 		n2.mu.Unlock()
 		reqTools := mcpTools(true, forkID)
 		reqTools["tool_set"] = roundToolSet
@@ -114,7 +111,7 @@ func TestRoundForkInheritsAssistantIdentityAndStaysHidden(t *testing.T) {
 func TestScanOfflinePreservesAssistantDirWhenCwdDrifts(t *testing.T) {
 	t.Setenv("PERSONA_HOME", "")
 	n, home := testNode(t)
-	n.bgScans, n.metas = map[string]*bgScan{}, map[string]quickMeta{}
+	n.transcriptMetaCache.ClearMetaAndScans()
 	const sid = "12345678-1234-4321-8765-123456789abc"
 	real, err := filepath.EvalSymlinks(home) // the home through its links, as Claude Code names the project
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 )
 
 // A directory is only a fallback signal: a real host pane can run from the same directory as a headless assistant.
@@ -40,12 +41,12 @@ func TestAssistantClassificationRespectsHostPane(t *testing.T) {
 				if err := os.WriteFile(p, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				n.paths[id] = p
+				n.localTranscripts.Paths().SetNow(id, p)
 			} else {
 				n.state.put(id, sessionState{Cwd: filepath.Join(home, ".persona", "assistant")})
 			}
 			if tc.process {
-				n.processes.Register(id, "", &assistantProc{})
+				n.processes.Register(id, "", testProc(agentexec.ProcessStart{}))
 			}
 			if got := n.isAssistantSession(id); got != tc.want {
 				t.Fatalf("isAssistantSession = %v, want %v", got, tc.want)

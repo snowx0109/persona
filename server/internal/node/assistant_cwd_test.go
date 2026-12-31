@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+
 	"context"
 	"encoding/json"
 	"os"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -80,7 +83,7 @@ func TestQuickMetaKeepsAnAssistantConversationWhereItStarted(t *testing.T) {
 func TestMetaWithoutAHeadGoesByTheAssistantProject(t *testing.T) {
 	t.Setenv("PERSONA_HOME", "")
 	n, _ := claudeHome(t)
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
+	n.transcriptMetaCache.ClearMetaAndScans()
 	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	write := func(project, id, start, later string) string {
 		dir := filepath.Join(n.home, ".claude", "projects", project)
@@ -196,13 +199,12 @@ func TestOfflineAssistantConversationIsListedWhereItStarted(t *testing.T) {
 	}
 
 	// A blocked pattern that matches the skill's folder, not the assistant directory: still listed.
-	n.cdirs = newClaudeDirs()
-	n.cdirs.scan = func() map[int]procEnv { return nil }
-	n.cdirs.blocked = []string{"skills"}
+	testSetScan(n, func() map[int]claude.ProcEnv { return nil })
+	testSetBlocked(n, []string{"skills"})
 	if _, ok := rows()[mine]; !ok {
 		t.Error("a blocked pattern for the folder it cd'd into hid the assistant's conversation")
 	}
-	n.cdirs = nil
+	n.claudeDirs = nil
 
 	// A node scoped to its state directory: a conversation that `cd`d out of it is still its own.
 	const out = "dddddddd-0000-0000-0000-000000000004"
@@ -223,7 +225,7 @@ func TestOfflineAssistantConversationIsListedWhereItStarted(t *testing.T) {
 func TestStartRecordPlacesARowAtRest(t *testing.T) {
 	t.Setenv("PERSONA_HOME", "")
 	n, _ := claudeHome(t)
-	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
+	n.transcriptMetaCache.ClearMetaAndScans()
 	n.state = newState()
 	realHome := filepath.Join(n.home, "real")
 	link := filepath.Join(n.home, "link")
@@ -248,12 +250,12 @@ func TestStartRecordPlacesARowAtRest(t *testing.T) {
 		t.Errorf("listed in %q and %q, want the records' %q and %q", got[linked], got[moved], unresolved, former)
 	}
 	s := proto.Session{SessionID: linked, Cwd: filepath.Join(resolved, ".claude", "skills", "x")}
-	n.decorate(&s)
+	n.decorateIn(&s, nil)
 	if s.Cwd != unresolved {
 		t.Errorf("a pane-less row decorated: %q", s.Cwd)
 	}
 	s = proto.Session{SessionID: linked, Cwd: "/work/x", PaneID: "w1:p1"}
-	n.decorate(&s)
+	n.decorateIn(&s, nil)
 	if s.Cwd != "/work/x" {
 		t.Errorf("a pane's row decorated: %q", s.Cwd)
 	}
@@ -261,13 +263,13 @@ func TestStartRecordPlacesARowAtRest(t *testing.T) {
 	healthWork := filepath.Join(n.home, ".persona", "health", "work")
 	n.state.Sessions[healthRun] = sessionState{Cwd: healthWork, Launcher: "claude", StartedAt: time.Now()}
 	s = proto.Session{SessionID: healthRun, Cwd: "/work/x", PaneID: "w1:p1"}
-	n.decorate(&s)
+	n.decorateIn(&s, nil)
 	if s.Cwd != "/work/x" || s.Space != identity.SpaceHealth {
 		t.Errorf("health pane: cwd %q, space %q", s.Cwd, s.Space)
 	}
 	n.state.Sessions["eeeeeeee-0000-0000-0000-000000000003"] = sessionState{Cwd: "/work/app", Launcher: "claude", StartedAt: time.Now()}
 	s = proto.Session{SessionID: "eeeeeeee-0000-0000-0000-000000000003", Cwd: "/work/app/web"}
-	n.decorate(&s)
+	n.decorateIn(&s, nil)
 	if s.Cwd != "/work/app/web" {
 		t.Errorf("an agent's record moved its row: %q", s.Cwd)
 	}
@@ -286,8 +288,8 @@ func TestStoppedAssistantConversationStaysPut(t *testing.T) {
 	}
 	path := writeDrift(t, home, sidA, assistant, skill)
 	n.mu.Lock()
-	n.paths[sidA] = path
-	n.processes.Register(sidA, "", &assistantProc{id: sidA, cwd: assistant, agent: "claude", exited: make(chan struct{})})
+	n.localTranscripts.Paths().SetNow(sidA, path)
+	n.processes.Register(sidA, "", testProc(agentexec.ProcessStart{ID: sidA, Cwd: assistant, Agent: "claude"}))
 	n.mu.Unlock()
 	row := func() proto.Session {
 		t.Helper()
@@ -342,8 +344,8 @@ func TestHookCardsArePlacedInTheConversationsDirectory(t *testing.T) {
 	fh := withFakeHub(t, n)
 	assistant, health := identity.AssistantDir(n.home), identity.HealthDir(n.home)
 	const healthSession, mainSession, agentSession = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", "11111111-0000-4000-8000-000000000003"
-	n.processes.Register(healthSession, "", &assistantProc{id: healthSession, agent: "claude", cwd: health, exited: make(chan struct{})})
-	n.processes.Register(mainSession, "", &assistantProc{id: mainSession, agent: "claude", cwd: assistant, exited: make(chan struct{})})
+	n.processes.Register(healthSession, "", testProc(agentexec.ProcessStart{ID: healthSession, Agent: "claude", Cwd: health}))
+	n.processes.Register(mainSession, "", testProc(agentexec.ProcessStart{ID: mainSession, Agent: "claude", Cwd: assistant}))
 	question, _ := json.Marshal(map[string]any{"questions": []map[string]any{{"question": "Which one?", "options": []map[string]any{{"label": "A"}, {"label": "B"}}}}})
 	for i, c := range []struct{ name, session, hookCwd, want, title string }{
 		{"health, from its reports", healthSession, filepath.Join(health, "reports"), health, "health"},
@@ -380,9 +382,7 @@ func TestCodexApprovalCardIsPlacedInTheConversationsDirectory(t *testing.T) {
 	n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/7123/messages", Action: "allow"}), time.Now().Add(time.Hour))
 	assistant, health := identity.AssistantDir(n.home), identity.HealthDir(n.home)
 	skill := filepath.Join(assistant, ".claude", "skills", "x")
-	p, c, f := newFakeCodex(t, n, assistant)
-	p.id = testThread
-	c.threadID, c.turnID = testThread, "turn-1"
+	_, _, f := newFakeCodexOn(t, n, assistant, agentexec.CodexLink{Thread: testThread, Turn: "turn-1"}, func(s *procNow) { s.ID = testThread })
 	n.noteModes(testThread, "default", "")
 	res := f.request(1, "item/commandExecution/requestApproval", map[string]any{"kind": "command", "threadId": testThread,
 		"turnId": "turn-1", "itemId": "call_a", "command": "/bin/zsh -lc 'rm -rf build'", "cwd": skill})

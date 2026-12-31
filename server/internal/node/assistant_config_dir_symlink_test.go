@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -21,8 +23,7 @@ func TestAssistantProfileFollowsSymlinkedProjects(t *testing.T) {
 			n := f.n
 			n.home = os.Getenv("HOME")
 			n.dir = filepath.Join(n.home, ".persona")
-			n.cdirs = newClaudeDirs()
-			n.cdirs.scan = func() map[int]procEnv { return nil }
+			testSetScan(n, func() map[int]claude.ProcEnv { return nil })
 			t.Setenv("CLAUDE_CONFIG_DIR", "")
 			os.Unsetenv("CLAUDE_CONFIG_DIR")
 			profile := filepath.Join(n.home, ".config", "claude-code", "profiles", "work")
@@ -81,7 +82,7 @@ func TestAssistantProfileFollowsSymlinkedProjects(t *testing.T) {
 				t.Fatalf("resume refused: %v", err)
 			}
 			p := f.proc(id)
-			if got := envValue(p.cmd.Environ(), "CLAUDE_CONFIG_DIR"); got != profile {
+			if got := envValue(nowOf(p).Cmd.Environ(), "CLAUDE_CONFIG_DIR"); got != profile {
 				t.Fatalf("process profile %q, want %q", got, profile)
 			}
 			if st, _ := n.state.get(id); st.ConfigDir != profile {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexresume"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,15 +54,8 @@ func codexTurns(rows []codexRewindTurn) (turns []codexresume.Turn) {
 }
 
 func codexMethodMissing(err error) bool {
-	var native *codexError
+	var native *nodekit.CodexError
 	return errors.As(err, &native) && native.Code == -32601
-}
-
-// Read oldest first. A target's occurrence and prompts_after count the inputs that opened a turn, legacy rollback counts turns.
-// The pagination, legacy fallback and page-repeat guard live in codexresume; the node keeps its row type so the
-// assistant rewind path and tests keep the full item shape.
-func readCodexRewindTurns(ctx context.Context, c *codexConn, id string) ([]codexRewindTurn, error) {
-	return codexresume.ReadTurns[codexRewindTurn](ctx, codexresume.CallerFunc(c.call), id, codexMethodMissing)
 }
 
 func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[string]any, error) {
@@ -86,7 +80,7 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	var state struct {
 		Thread remoteThreadData `json:"thread"`
 	}
-	if err := c.wire.call(ctx, "thread/read", map[string]any{"threadId": t.id, "includeTurns": false}, &state); err != nil {
+	if err := c.wire.Call(ctx, "thread/read", map[string]any{"threadId": t.id, "includeTurns": false}, &state); err != nil {
 		return nil, err
 	}
 	if state.Thread.ID != t.id {
@@ -95,7 +89,7 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	if state.Thread.Status.Type == "active" {
 		return nil, rewindError(rewindBusy, "Wait for Codex to become idle before rewinding.")
 	}
-	turns, err := readCodexRewindTurns(ctx, c.wire, t.id)
+	turns, err := codexresume.ReadTurns[codexRewindTurn](ctx, codexresume.CallerFunc(c.wire.Call), t.id, codexMethodMissing)
 	if err != nil {
 		return nil, err
 	}
@@ -131,9 +125,9 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	var reverted struct {
 		Thread remoteThreadData `json:"thread"`
 	}
-	err = c.wire.call(ctx, "thread/revert", map[string]any{"threadId": t.id, "beforeTurnId": turns[target].ID}, &reverted)
+	err = c.wire.Call(ctx, "thread/revert", map[string]any{"threadId": t.id, "beforeTurnId": turns[target].ID}, &reverted)
 	if codexMethodMissing(err) {
-		err = c.wire.call(ctx, "thread/rollback", map[string]any{"threadId": t.id, "numTurns": len(turns) - target}, &reverted)
+		err = c.wire.Call(ctx, "thread/rollback", map[string]any{"threadId": t.id, "numTurns": len(turns) - target}, &reverted)
 	}
 	if err != nil {
 		return nil, err
@@ -173,7 +167,7 @@ func (n *Node) rewindCodex(ctx context.Context, id string, o rewindOpts) (map[st
 	}
 	// Read back the native result before publishing success. A concurrent native input must never be hidden locally.
 	invalidateCodexPaginated(c.spec.Home)
-	remaining, err := readCodexRewindTurns(ctx, c.wire, t.id)
+	remaining, err := codexresume.ReadTurns[codexRewindTurn](ctx, codexresume.CallerFunc(c.wire.Call), t.id, codexMethodMissing)
 	if err != nil {
 		return nil, rewindError(rewindFailed, "Codex rewound the conversation. Could not verify its current history: %v", err)
 	}

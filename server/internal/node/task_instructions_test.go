@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
@@ -222,7 +223,7 @@ func TestTaskInstructionsClaudeStartKeepsFirstMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.firstWait.Wait()
-	if rec, ok := n.echoes.record(startID, "rules-echo"); !ok || rec.Text != "fix the build" {
+	if rec, ok := n.echoes.Record(startID, "rules-echo"); !ok || rec.Text != "fix the build" {
 		t.Fatalf("dedicated instructions entered echo: %+v", rec)
 	}
 	raw, readErr := os.ReadFile(n.transcriptPath(startID))
@@ -268,15 +269,14 @@ func TestTaskInstructionsFollowAnEngineSwitch(t *testing.T) {
 
 func TestTaskInstructionsResumeFallbackDoesNotDropPolicy(t *testing.T) {
 	const rules = "Keep the task's rules."
-	got, err := taskResumeFallback(t.Context(), "Continue the assignment", rules, true, "claude")
+	got, err := nodekit.TaskResumeFallback(t.Context(), "Continue the assignment", rules, true, "claude")
 	if err != nil || got != "Continue the assignment\n\n"+rules {
 		t.Fatalf("continuation=%q %v", got, err)
 	}
-	if _, err = taskResumeFallback(t.Context(), "", rules, true, "claude"); rpcCode(err) != "task_instructions_resume" {
+	if _, err = nodekit.TaskResumeFallback(t.Context(), "", rules, true, "claude"); rpcCode(err) != "task_instructions_resume" {
 		t.Fatalf("bare Resume=%v", err)
 	}
-	got, err = taskResumeFallback(t.Context(), "Continue", rules, true, "")
-	if err != nil || got != "Continue" {
+	if got, err = nodekit.TaskResumeFallback(t.Context(), "Continue", rules, true, ""); err != nil || got != "Continue" {
 		t.Fatalf("history policy repeated: %q %v", got, err)
 	}
 }
@@ -298,7 +298,7 @@ func TestTaskInstructionsBareResumeRefusesBeforeCreatingATerminal(t *testing.T) 
 	}
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": startID, "workspace_id": "w1", "launcher": "fallback", "client_msg_id": "resume-echo", "prompt": "Continue"})
-	if rec, ok := n.echoes.record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
+	if rec, ok := n.echoes.Record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
 		t.Fatalf("resume echo=%+v err=%v", rec, err)
 	}
 }

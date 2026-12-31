@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/agentswitch"
+	"github.com/nwverse/persona/server/internal/assistant/limitwait"
+	"github.com/nwverse/persona/server/internal/assistant/settings/standing"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"os"
 	"slices"
 	"sort"
@@ -30,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
@@ -37,6 +42,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
@@ -66,10 +72,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
+	"github.com/nwverse/persona/server/internal/assistant/task/inboxlink"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/recovery"
+	"github.com/nwverse/persona/server/internal/assistant/task/stages"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/toolnodewait"
@@ -117,9 +126,9 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 		cfg = s.settings(ctx)
 	}
 	tools := prompts.WireAssistantTools(assembly.ToolNames(toolNames), prompts.AssistantWireToolOptions{
-		Lang: s.toolLanguage(ctx), CollaborationRoles: cfg.collaborationRolesOn(),
-		WorkspaceFork: cfg.workspaceCheckpointRewindOn(), ExecutionPools: s.poolsOn(),
-		CoveredByTask: coveredByTaskOn(cfg), ActiveMemoryRecall: memrecall.ActiveRecallEnabled(os.Getenv),
+		Lang: s.toolLanguage(ctx), CollaborationRoles: cfg.Features.On(featurechannel.FeatureCollaborationRoles()),
+		WorkspaceFork: cfg.Features.On(featurechannel.FeatureWorkspaceCheckpointRewind()), ExecutionPools: s.poolsOn(),
+		CoveredByTask: cfg.Features.On(featurechannel.FeatureCoveredByTask()), ActiveMemoryRecall: memrecall.ActiveRecallEnabled(os.Getenv),
 	})
 	if s.knowledge.MemoryRetainConfigured() {
 		tools = append(tools, toolsNamed([]string{"memory_remember"})...)
@@ -221,8 +230,9 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 			return proto.TextResult(err.Error(), true)
 		}
 	}
-	// A model's call says which conversation asked (task_brief.go callerOrigin); the hub's own runTool calls do not.
-	ctx = kbtools.WithMemoryPersonal(withToolCaller(ctx, call.MachineID, call.SessionID), s.canReadPersonalMemory(ctx, call.MachineID, call.SessionID))
+	// A model's call says which conversation asked (task_brief.go callerOrigin), and its cards follow the message its turn
+	// answers; the hub's own runTool calls do neither.
+	ctx = kbtools.WithMemoryPersonal(s.schedule().WithTurnAnchor(withToolCaller(ctx, call.MachineID, call.SessionID), call.MachineID, call.SessionID), s.canReadPersonalMemory(ctx, call.MachineID, call.SessionID))
 	outward := s.outwardReader(ctx, call.MachineID, call.SessionID)
 	if outward {
 		ctx = requestrole.WithVisitor(withOutwardReader(ctx), s.visitor(ctx, call.MachineID, call.SessionID)) // and a visitor's, whose tree
@@ -251,6 +261,9 @@ func (s *Service) runWithBackgroundProgress(ctx context.Context, call ToolCall, 
 	res, err := run()
 	if err == nil && supervisepure.BackgroundToolProgress(call.Name, res) {
 		s.noteBackgroundToolProgress(ctx, ref, call)
+		if call.Name == "interaction_answer" && supervisepure.IsSilentFinishReceipt(res) {
+			s.background.Progress(ref, "supervision_finish", "")
+		}
 	}
 	return res, err
 }
@@ -290,6 +303,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	}
 	// The NoKBWrite guard above still refuses the three writes first.
 	if historyControl {
+		var opening proto.Item
+		if (name == "kb_history_plan" || name == "kb_history_resume") && s.verifiedOwnerRequestTurn(ctx, machine, self, &opening) {
+			ctx = context.WithValue(ctx, knowledgeuihost.ReviewTurn{}, knowledgeuihost.NewReviewTurn(machine, self, cmp.Or(opening.ClientMsgID, opening.ID), opening.Seq))
+		}
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
 	if requestrole.MarksNotOwner(name) { // what a conversation not the owner's asks of these is not the owner's either
@@ -352,12 +369,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				UserCheck bool   `json:"user_check"`
 			}
 			if json.Unmarshal(args, &a) == nil {
-				if a.Verdict == reviewAccepted && s.quietInternalAcceptedReview(ctx, a.TodoID, a.UserCheck) {
+				if a.Verdict == todobook.ReviewAccepted && s.quietInternalAcceptedReview(ctx, a.TodoID, a.UserCheck) {
 					message := res + ` This internal accepted conclusion stays in Background activity. Finish this supervision wake-up with supervision_finish visibility="silent".`
 					body, marshalErr := json.Marshal(map[string]any{"background": true, "message": message})
 					return string(body), marshalErr
 				}
-				if a.Verdict == reviewAccepted || a.Verdict == reviewNeedsUser {
+				if a.Verdict == todobook.ReviewAccepted || a.Verdict == todobook.ReviewNeedsUser {
 					err = s.promoteSupervision(self)
 				}
 			}
@@ -412,7 +429,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		})
 		return s.toolKB(ctx, name, args)
 	case "interaction_answer":
-		return s.toolInteractionAnswer(ctx, self, args)
+		return supervisepure.RunWithSilentFinish(args, func() (string, error) { return s.toolInteractionAnswer(ctx, self, args) }, func(f json.RawMessage) (string, error) { return s.toolSupervisionFinish(ctx, self, f) })
 	case "ask_escalate":
 		return s.toolAskEscalate(ctx, self, args) // ask_route.go
 	case "secret_run":
@@ -575,7 +592,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", waitErr
 		}
 		var a struct {
-			CommunicationScope *MessageAuthorization `json:"communication_scope"`
+			CommunicationScope *standing.MessageAuthorization `json:"communication_scope"`
 			assistantwire.AgentSendInput
 			ReplyWake json.RawMessage     `json:"reply_wake"`
 			Message   json.RawMessage     `json:"message"`
@@ -615,11 +632,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if d == nil || d.MachineID != am.ID || d.SessionID != c.SessionID {
 				return "", errors.New("communication scope must bind this exact Agent")
 			}
-			before, err := s.standingAuthorizations(ctx)
+			before, err := standing.Read(ctx, s)
 			if err != nil {
 				return "", err
 			}
-			ix, err := s.createOutboundSettingsCard(ctx, outboundSettingsProposal{Revision: before.Revision, Scope: a.CommunicationScope})
+			ix, err := s.standing.CreateCard(ctx, s, s, outboundPrivacyKey, nil, "", "", before.Revision, a.CommunicationScope)
 			if err != nil {
 				return "", err
 			}
@@ -628,9 +645,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return string(b), err
 		}
 		if a.CommunicationAuthorizationID != "" {
-			s.standingMu.Lock()
-			_, err := s.agentCommunicationGrant(ctx, am.ID, c.SessionID, string(a.CommunicationAuthorizationID), "", time.Now())
-			s.standingMu.Unlock()
+			_, err := messageSendPortFor(s).Sender.LookupDelegated(ctx, am.ID, c.SessionID, string(a.CommunicationAuthorizationID), "")
 			if err != nil {
 				return "", err
 			}
@@ -697,7 +712,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", taskapp.StoppedRefusal(agentLabel(c))
 			}
 			resume = cleanWhy(a.ResumeWhy)
-			if resume == "" && s.modelLedOrchestration(ctx) {
+			if resume == "" && s.autonomousOrchestration(ctx) {
 				resume = "continued by supervisor"
 			}
 			if a.Task != nil && strings.TrimSpace(string(a.ResumeTodoID)) != "" {
@@ -758,7 +773,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		var inboxTodo Todo
 		if source.InboxItem != "" {
 			var onTask bool
-			inboxTodo, onTask = s.openTodoOfAgent(am.ID, c.SessionID)
+			inboxTodo, onTask = s.todos.activeTodo([2]string{am.ID, c.SessionID})
 			mayLink := a.Task != nil || onTask && othersTask(c, inboxTodo, self) == nil
 			if needsReopen {
 				inboxTodo, mayLink = pendingReopenTodo, true
@@ -813,7 +828,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		var desktop *proto.Session
 		var recipient *outboundonce.Recipient
 		if a.Task != nil {
-			current, _ := s.openTodoOfAgent(am.ID, c.SessionID)
+			current, _ := s.todos.activeTodo([2]string{am.ID, c.SessionID})
 			recipient, err = outboundonce.Bind(ctx, am, c, current.ID, resume != "", outboundonce.NewSessionLookup(s.session, s.fleetOn(), s.decoratedSession, s.sessions))
 			if err != nil {
 				return "", err
@@ -906,7 +921,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				agentTodo = handoff.Target.TodoID
 			}
 			if err := s.linkExistingTaskInbox(sctx, self, source, id, agentTodo, []SessionRef{{MachineID: am.ID, SessionID: c.SessionID}}); err != nil {
-				if task != nil && task.made && errors.Is(err, errInboxTaskClaimed) {
+				if task != nil && task.made && errors.Is(err, inboxlink.ErrClaimed) {
 					// Delivery cannot be undone, but a refused claim must not leave a duplicate task.
 					if undoErr := s.removeTodo(sctx, task.todo.ID); undoErr != nil {
 						return "", fmt.Errorf("message delivered to the Agent, but its Inbox link was not saved: %w; newly created task %s remains because rollback failed: %v; do not resend the message", err, task.todo.ID, undoErr)
@@ -950,7 +965,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if err := recipient.Check(ctx, am, c); err != nil || recipient == nil {
 				return rpc.NotSent(err)
 			}
-			now, _ := s.openTodoOfAgent(am.ID, c.SessionID)
+			now, _ := s.todos.activeTodo([2]string{am.ID, c.SessionID})
 			return rpc.NotSent(recipient.CheckAssignment(now.ID, task.todo.ID))
 		}
 		priorEffort, priorPending := agentwait.PriorEffortSnapshot(c)
@@ -1050,7 +1065,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		sentAt := time.Now()
 		sendOrigin := ""
 		if s.isInboxOrigin(ctx, machine, self, false) {
-			sendOrigin = OriginInbox
+			sendOrigin = conversationhistory.OriginInbox
 		}
 		sendTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, source.InboxItem, sendOrigin, sending, params, sentAt)
 		finish := func(sendCtx context.Context, receipt string) (string, error) {
@@ -1141,7 +1156,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if handoff != nil {
 				return finish(lctx, agentdelivery.HandoffSendReceipt(handoff.ID, handoff.origin, handoff.Target.Title, agentLabel(c), sent.Queued, sent.CompactAfterTurn)+
-					handed.said()+s.supervisorBacklogHintOnWait(lctx, self, handoff.origin, reviewParked))
+					handed.said()+s.supervisorBacklogHintOnWait(lctx, self, handoff.origin, todobook.ReviewParked))
 			}
 			if sent.CompactAfterTurn {
 				return finish(lctx, fmt.Sprintf("Queued for %s on %s: it is in the middle of a turn and its context is nearly full, so once "+
@@ -1180,9 +1195,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "agent_modes": // adjusts a running agent's model, effort, or permission mode (agent_modes.go, #17863)
 		return s.toolAgentModes(ctx, machine, self, args)
 	case "agent_switch": // moves a running agent to another launcher and goes on with it (agent_switch.go, #5973)
-		return s.toolAgentSwitch(ctx, machine, self, args)
+		sw := agentswitch.New(agentSwitchHost{s}, &s.switchQ)
+		return sw.AgentSwitch(ctx, machine, self, args)
 	case "agents_switch": // moves many running agents to another launcher at once (agents_switch.go, #6008)
-		return s.toolAgentsSwitch(ctx, machine, self, args)
+		sw := agentswitch.New(agentSwitchHost{s}, &s.switchQ)
+		return sw.AgentsSwitch(ctx, machine, self, args)
 	case "agent_interrupt":
 		return s.toolAgentInterrupt(ctx, machine, self, args) // agent_control.go
 	case "agent_supervise":
@@ -1226,7 +1243,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("invalid agy_mode %q; must be empty, %q, %q or %q; no agent was started", a.AgyMode, agentprompt.AgyModeBoost, agentprompt.AgyModeGoal, agentprompt.AgyModeTeamwork)
 		}
 		if a.AgyMode != "" {
-			if orig, guest := s.conversationAgyRestriction(ctx, self); guest || orig == OriginInbox {
+			if orig, guest := s.conversationAgyRestriction(ctx, self); guest || orig == conversationhistory.OriginInbox {
 				return "", fmt.Errorf("agy_mode is not allowed in %s conversations; no agent was started", agyRestrictionLabel(orig, guest))
 			}
 		}
@@ -1252,7 +1269,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", err
 		}
 		intent.TodoID = targetTodo.ID
-		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.modelLedOrchestration(ctx)); err != nil {
+		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.autonomousOrchestration(ctx)); err != nil {
 			return "", err
 		}
 		if err := s.checkDispatchReuseForStart(ctx, self, intent, origin.Request); err != nil {
@@ -1526,7 +1543,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if swapped != "" {
 			note = " Note: " + swapped + "." + note
 		}
-		if repoDupWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(sctx, []PlanTask{intent}, s.modelLedOrchestration(sctx)); err != nil {
+		if repoDupWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(sctx, []PlanTask{intent}, s.autonomousOrchestration(sctx)); err != nil {
 			return "", err
 		} else if len(repoDupWarnings) > 0 {
 			note = " " + strings.Join(repoDupWarnings, " ") + note
@@ -1646,9 +1663,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// fixed when the Agent starts, and linking it to the to-do afterwards does not reach them.
 		params["model_source"] = models.PlanModelSource(task.ID, "")
 		if startRun != nil {
-			if _, err := s.updateTaskRuntime(sctx, task.ID, func(_ Todo, st *todoStage) (bool, error) {
-				st.CreationRun = startRun
-				return true, nil
+			if _, err := s.changeTaskRuntime(sctx, task.ID, func(_ *Todo, f stages.Follower) (bool, error) {
+				return s.stages().StartSent(sctx, task.ID, startRun, f)
 			}); err != nil {
 				failBeforeStart(err.Error())
 				return "", fmt.Errorf("the task start could not be recorded: %w", err)
@@ -1682,7 +1698,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		startOrigin := ""
 		if s.isInboxOrigin(ctx, machine, self, false) {
-			startOrigin = OriginInbox
+			startOrigin = conversationhistory.OriginInbox
 		}
 		startTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, task.InboxItem, startOrigin, a.Prompt, params, time.Now())
 		sctx = context.WithValue(sctx, placementBindKey{}, decision)
@@ -1832,14 +1848,14 @@ func (s *Service) resolveAgentStartTodo(ctx context.Context, self, explicit, pro
 		if err != nil {
 			return Todo{}, fmt.Errorf("todo_id: %w; no agent was started", err)
 		}
-		if t.closedForGood() {
+		if t.ClosedForGood() {
 			return Todo{}, fmt.Errorf("todo_id: %s is already done or cancelled; no agent was started", explicit)
 		}
 		return t, nil
 	}
 	var candidates []Todo
 	for _, id := range dispatchguard.PromptTodoIDs(prompt) {
-		if t, err := s.taskTodoForConversation(ctx, self, id); err == nil && !t.closedForGood() {
+		if t, err := s.taskTodoForConversation(ctx, self, id); err == nil && !t.ClosedForGood() {
 			candidates = append(candidates, t)
 		}
 	}
@@ -1996,7 +2012,7 @@ func (s *Service) pendingAgentStart(ctx context.Context, task Todo, m Device, cw
 	current, ok := s.todoNow(task.ID)
 	closed := ok && current.DoneAt != nil
 	if !closed {
-		s.signal(superviseSignal{Todo: task.ID, Kind: sigUnjudged, Key: "start-unknown@" + task.ID, Detail: startUnknownDetail})
+		s.signal(superviseSignal{Todo: task.ID, Kind: supervisequeue.SigUnjudged, Key: "start-unknown@" + task.ID, Detail: startUnknownDetail})
 	}
 	return startfailure.PendingAgentStart(m.Name, cwd, task.ID, note, closed)
 }
@@ -2062,13 +2078,13 @@ type questions struct {
 	cards    decisionbrief.Book
 }
 
-// OwnQuestionOut: a card the conversation raised through the manager's own tools (ask_user, a confirmation) is out.
-// The snapshot puts it among the fleet's cards a moment later; one listed there already reads busy all the same.
+// OwnQuestionOut includes blocking questions even before they reach the fleet.
 func (b *questions) OwnQuestionOut(machine, id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, q := range b.m {
-		if q != nil && q.ix.SessionID == id && (q.ix.MachineID == "" || q.ix.MachineID == machine) {
+		if q != nil && q.ix.SessionID == id && (q.ix.MachineID == "" || q.ix.MachineID == machine) &&
+			(!q.later || !q.ix.AskedWithoutWaiting() || q.telling || q.releasing || q.withdrawn || q.answered) {
 			return true
 		}
 	}
@@ -2093,14 +2109,14 @@ func (s *Service) reserveDecision(ctx context.Context, id, todo string, i *decis
 		}
 		s.questions.mu.Unlock()
 	}
-	err = i.History(len(v.Reviews), v.State == reviewNeedsUser, time.Now(), func(j int) decisionbrief.Round {
+	err = i.History(len(v.Reviews), v.State == todobook.ReviewNeedsUser, time.Now(), func(j int) decisionbrief.Round {
 		r := v.Reviews[j]
 		recheck := r.RecheckAt
 		if a, ok := s.accept.Ask(todo); ok && j == len(v.Reviews)-1 && a.Open(taskFacts(t)) {
 			recheck = maxTime(recheck, a.RaisedAt) // back from its supervisor: asking the same again confirms it
 		}
 		return decisionbrief.ReviewRound(r.DecisionKey, r.At, r.OwnerResponseAt, recheck, r.RestateAt,
-			r.OwnerResponse, r.Verdict == reviewNeedsUser, r.WithdrewNeedsUser)
+			r.OwnerResponse, r.Verdict == todobook.ReviewNeedsUser, r.WithdrewNeedsUser)
 	})
 	if err != nil {
 		release()
@@ -2226,7 +2242,7 @@ func (s *Service) ask(ctx context.Context, ix proto.Interaction) (proto.Resoluti
 	}
 	resume := mcpwaitreport.PushInteraction(ctx, ix)
 	defer resume()
-	ix = s.ownCard(ctx, ix)
+	ix = s.OwnCard(ctx, ix)
 	s.cardAsks.Store(ix.ID, cmp.Or(cardSourceOf(ctx), ownCardSource(ix))) // what its push is counted as (card_layers.go)
 	defer s.cardAsks.Delete(ix.ID)
 	q := &question{ix: ix, answer: make(chan proto.Resolution, 1), sourceFacts: outboundvoice.SourceFactsFromContext(ctx)}
@@ -2362,7 +2378,7 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 		if !r.Cancel {
 			s.ownerHeard(card.SessionID())
 		}
-		err := s.resolveAnswer(ctx, a.InteractionID, r, true, nil, nil)
+		err := s.resolveAnswerAt(ctx, a.InteractionID, r, true, nil, nil, nil)
 		return ActionResult{OK: err == nil}, err
 	}
 	s.questions.mu.Lock()
@@ -2911,17 +2927,17 @@ func (s *Service) describeAgentsPage(ctx context.Context, callerMachine, self, s
 					"e.g. herdr's bare resume after a restart, so not on %s; agent_switch to %s brings it back)", c.Launcher, c.Launcher)
 			}
 		}
-		if to := s.queuedSwitchOf(r.m.ID, c.SessionID); to != "" { // agents_switch queued it for the end of its turn
+		if to := agentswitch.New(agentSwitchHost{s}, &s.switchQ).QueuedLauncher(r.m.ID, c.SessionID); to != "" { // agents_switch queued it for the end of its turn
 			fmt.Fprintf(&b, " · switch_queued=%s", to)
 		}
-		if reset, ok := usageLimitReset(c); ok { // stopped on its subscription's usage limit (limitwait)
+		if reset, ok := limitwait.UsageLimitReset(c); ok { // stopped on its subscription's usage limit (limitwait)
 			fmt.Fprintf(&b, " · usage_limit resets_at=%s", reset.Format(time.RFC3339))
 		} else if c.TurnErrorKind == proto.TurnErrorUsageLimit && c.TurnError != "" {
 			b.WriteString(" · usage_limit")
 		}
 		if upstreamRow(c) { // stalled on an exhausted upstream pool or consecutive 5xx turns (fleet_upstream.go, #13372)
 			b.WriteString(" · upstream_unavailable")
-			if n := s.upstreamAttempts(r.m.ID, c); n >= upstreamStallAfter {
+			if n := s.fleet.list.UpstreamAttempts(r.m.ID, c); n > 1 {
 				fmt.Fprintf(&b, " attempts=%d", n)
 			}
 		} else if c.TurnError != "" && c.TurnErrorCode == proto.TurnErrorCapacityUnavailable {

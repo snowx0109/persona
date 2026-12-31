@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 func checkClearResult(t *testing.T, n *Node, f *fakeHerdr, old, cwd, wantID string) string {
@@ -57,7 +60,7 @@ func TestSessionClearClaude(t *testing.T) {
 		st.PendingSwitch = &proto.PendingSwitch{Launcher: "work", At: time.Now()}
 		st.PendingHandoff = &recordwire.Handoff{Text: "previous context"}
 		st.SideOf = sidB
-		return true
+		return compacted(st)
 	})
 	quitsToShell(f, cwd)
 	claudeComesUp(t, f, cwd, func(string) bool { return true })
@@ -74,6 +77,9 @@ func TestSessionClearClaude(t *testing.T) {
 	id := checkClearResult(t, n, f, sidA, cwd, "")
 	if bound != sidC || !ended {
 		t.Fatalf("clearing took another session's binding (now %q), or left the pane's grant (ended %v)", bound, ended)
+	}
+	if left, _ := n.state.get(sidA); compactMarks(left) != 5 {
+		t.Fatalf("the conversation that was left lost compaction marks: %+v", left)
 	}
 	st, _ := n.state.get(id)
 	if st.Launcher != "claude" || st.ConfigDir != filepath.Join(home, ".claude") || st.Model != "sonnet" ||
@@ -138,7 +144,7 @@ func TestSessionClearCodexCanBeRenamed(t *testing.T) {
 		}
 		entry, _ := json.Marshal(map[string]any{"id": params["threadId"], "thread_name": params["name"]})
 		if err := os.WriteFile(index, append(append([]byte(oldNames), entry...), '\n'), 0o600); err != nil {
-			return &codexError{Code: -32603, Message: err.Error()}, true
+			return &nodekit.CodexError{Code: -32603, Message: err.Error()}, true
 		}
 		return map[string]any{}, true
 	}
@@ -192,9 +198,10 @@ func TestSessionClearAgy(t *testing.T) {
 	agyTestCall(t, n, "session.watch", id, map[string]any{"since_seq": before["to_seq"]})
 	t.Cleanup(func() { n.unwatch(id) })
 	cmds := agyComesUp(t, f, cwd, sidB, true)
+	n.state.update(id, compacted)
 	checkClearResult(t, n, f, id, cwd, id)
 	st, _ := n.state.get(id)
-	if st.Launcher != agyAgent || st.Model != "gemini-4-neon-high" || st.ModelEffort != "high" || st.AppMode != proto.ModePlan {
+	if compactMarks(st) != 0 || st.Launcher != agyAgent || st.Model != "gemini-4-neon-high" || st.ModelEffort != "high" || st.AppMode != proto.ModePlan {
 		t.Fatalf("fresh Antigravity lost its settings: %+v", st)
 	}
 	got := cmds()
@@ -222,6 +229,16 @@ func TestSessionClearAgy(t *testing.T) {
 		t.Fatalf("rename without a companion = %v, want %v", err, host.ErrUnsupported) // only a companion renames agy (#35580)
 	}
 	checkClearTitle(t, n, id, "My agent") // kept by the clear, and left by the refused rename
+}
+
+func TestSessionClearAgyRefusesOpenDialog(t *testing.T) {
+	n, f, _, id := clearAgyNode(t)
+	modal := "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel\n"
+	f.setScreens(clearPaneID, modal, modal)
+	_, err := request(t, n, nodeproto.MethodSessionClear, map[string]any{"session_id": id})
+	if refusalCode(err) != screen.DialogOpen || len(drove(f)) != 0 {
+		t.Fatalf("clear with open Antigravity modal = %v, want %s and no terminal input; inputs: %v", err, screen.DialogOpen, drove(f))
+	}
 }
 
 func checkClearTitle(t *testing.T, n *Node, id, want string) {
@@ -328,16 +345,17 @@ func TestSessionClearRollback(t *testing.T) {
 			f.setScreens(clearPaneID, "? for shortcuts\n", "? for shortcuts\n")
 			f.reply("session.snapshot", snapshot(nil, nil, []any{agyAgentRow(proto.StatusIdle, clearPaneID, "w1:t1", "w1", cwd, agySwitchConv)}, nil))
 		})
+		n.state.update(id, compacted)
 		checkClearRollback(t, n, f, id)
-		if conv := n.agyConversation(id, clearPaneID); conv != agySwitchConv {
-			t.Fatalf("Antigravity resumed %q", conv)
+		if conv := n.agyConversation(id, clearPaneID); conv != agySwitchConv || compactMarks(n.state.Sessions[id]) != 5 {
+			t.Fatalf("Antigravity resumed %q with %d compaction marks", conv, compactMarks(n.state.Sessions[id]))
 		}
 	})
 }
 
 func TestSessionClearAssistantRefused(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.processes.Register(sidA, "", &assistantProc{})
+	n.processes.Register(sidA, "", testProc(agentexec.ProcessStart{}))
 	_, err := n.handle(t.Context(), nodeproto.MethodSessionClear, json.RawMessage(`{"session_id":"`+sidA+`"}`))
 	if refusalCode(err) != proto.CodeClearUnsupported || len(drove(f)) != 0 {
 		t.Fatalf("clear Assistant = %v, inputs %v", err, drove(f))
@@ -419,9 +437,9 @@ func TestSessionClearAgyPreservesLiveSettings(t *testing.T) {
 			t.Fatalf("Antigravity starts = %q", got)
 		}
 		n.mu.Lock()
-		m := n.modes[id]
+		m, _ := n.settings.View(id)
 		n.mu.Unlock()
-		if m.Model != nil || m.Mode != "" {
+		if m.Agy().Model != nil || m.Mode() != "" {
 			t.Fatalf("stale pre-clear modes remained on reused agy pane: %+v", m)
 		}
 	})
@@ -465,4 +483,19 @@ func TestSessionClearAgyPreservesLiveSettings(t *testing.T) {
 			t.Fatalf("Antigravity starts = %q", got)
 		}
 	})
+}
+
+// compacted marks st as compacted in every way there is; compactMarks counts the ways.
+func compacted(st *sessionState) bool {
+	st.AutomaticCompacts, st.Compaction, st.IdleCompaction = []recordwire.AutomaticCompact{{AfterSeq: 1}}, &proto.Compaction{}, &recordwire.IdleCompactionState{}
+	st.AgyIdleUncompactable, st.AgyIdleCompacted = &recordwire.AgyIdleMarker{}, &recordwire.AgyIdleMarker{}
+	return true
+}
+
+func compactMarks(st sessionState) int {
+	marks := map[bool]int{}
+	for _, on := range []bool{st.AutomaticCompacts != nil, st.Compaction != nil, st.IdleCompaction != nil, st.AgyIdleUncompactable != nil, st.AgyIdleCompacted != nil} {
+		marks[on]++
+	}
+	return marks[true]
 }

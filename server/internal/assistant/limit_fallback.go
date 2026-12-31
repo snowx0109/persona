@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"maps"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
 // A stopped Assistant conversation can continue on a backup and return once
@@ -32,23 +34,16 @@ const (
 	limitFallbackMinWait = 10 * time.Minute
 	// After five confirmed non-deliveries the next input carries the summary.
 	limitFallbackContinueTries = 5
-	// maxLimitFallbacks: how many launchers assistant.limit_fallbacks may name.
-	maxLimitFallbacks = 8
 	// limitFallbackStartTimeout bounds a start: it reads the node's launchers and starts the switch.
 	limitFallbackStartTimeout = 2 * time.Minute
 )
 
-// limitFallbacksOf is assistant.limit_fallbacks as it applies: trimmed, without repeats or blanks, in order.
-func limitFallbacksOf(v Settings) []string {
-	return models.CleanLimitFallbacks(v.LimitFallbacks)
-}
-
 // limitFallbackModelRoute reports a model this launcher cannot run, not an upstream outage that may recover on retry.
 func limitFallbackModelRoute(sess proto.Session) bool {
 	if strings.TrimSpace(sess.TurnError) == "" {
-		sess.TurnError, sess.TurnErrorKind = latestTurnError(sess)
+		sess.TurnError, sess.TurnErrorKind = models.LatestTurnError(sess)
 	}
-	return sessionTurnErrorCode(sess) == proto.TurnErrorModelRoute && !turnErrorTransient(sess)
+	return models.SessionTurnErrorCode(sess) == proto.TurnErrorModelRoute && !models.TurnErrorTransient(sess)
 }
 
 // Start a fallback only for a stopped turn with a long quota wait or a model the launcher cannot run.
@@ -71,7 +66,7 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 		s.supervise.mu.Unlock()
 	}
 	agy := proto.IsAgyAccountLauncher(sess.Launcher)
-	reset, known := usageLimitReset(lim)
+	reset, known := limitwait.UsageLimitReset(lim)
 	now := time.Now()
 	fb := convswitch.ConversationSwitchFallback{}
 	switch {
@@ -89,7 +84,7 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 		return
 	}
 	v := s.settings(ctx)
-	if !agy && len(limitFallbacksOf(v)) == 0 {
+	if !agy && len(v.Fallbacks.Launchers()) == 0 {
 		s.leaderDown().Started(ctx, machine, sid, sess, fb.ResetsAt, fb.FailedTurnAt, leaderdown.ReasonOff, "")
 		return
 	}
@@ -101,7 +96,7 @@ func (s *Service) tryGatewayFallback(ctx context.Context, machine string, c prot
 	if c.UpdatedAt.IsZero() {
 		return
 	}
-	if v := s.settings(ctx); len(limitFallbacksOf(v)) == 0 {
+	if v := s.settings(ctx); len(v.Fallbacks.Launchers()) == 0 {
 		s.leaderDown().Started(ctx, machine, c.SessionID, c, time.Time{}, c.UpdatedAt.UTC(), leaderdown.ReasonOff, "")
 		return
 	}
@@ -110,7 +105,7 @@ func (s *Service) tryGatewayFallback(ctx context.Context, machine string, c prot
 
 func (s *Service) limitFallbackStillStopped(ctx context.Context, machine, sid string, c proto.Session, fb convswitch.ConversationSwitchFallback) bool {
 	if fb.FailedTurnAt.IsZero() {
-		reset, known := usageLimitReset(limitOfTurn(c))
+		reset, known := limitwait.UsageLimitReset(limitOfTurn(c))
 		return known && reset.Equal(fb.ResetsAt) && s.limitFallbackInScope(ctx, machine, sid, c)
 	}
 	if !s.limitFallbackEligible(ctx, machine, sid, c) {
@@ -120,7 +115,7 @@ func (s *Service) limitFallbackStillStopped(ctx context.Context, machine, sid st
 	route := limitFallbackModelRoute(c)
 	agyQuota := proto.IsAgyAccountLauncher(c.Launcher) && limitOfTurn(c).TurnErrorKind == proto.TurnErrorUsageLimit
 	if !c.UpdatedAt.Equal(failedAt) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.ReadOnlyReason != "" ||
-		!turnErrorTransient(c) && !route && !agyQuota {
+		!models.TurnErrorTransient(c) && !route && !agyQuota {
 		return false
 	}
 	if e, ok := s.workEntry([2]string{machine, sid}); ok && (workRetiredForTurn(e.Work, failedAt) || e.Work.Deferred && sameTurn(c, e.TurnAt)) {
@@ -129,9 +124,9 @@ func (s *Service) limitFallbackStillStopped(ctx context.Context, machine, sid st
 	if agyQuota {
 		return true
 	}
-	text, failing := gatewayOrUpstreamTurnFailure(c)
+	text, failing := turnerr.GatewayOrUpstreamTurnFailure(c)
 	if route {
-		text, _ = latestTurnError(c)
+		text, _ = models.LatestTurnError(c)
 		failing = text != ""
 	}
 	return failing && !modelretry.AccountExhausted(text)
@@ -177,13 +172,13 @@ func (s *Service) limitFallbackStartLauncher(ctx context.Context, machine, purpo
 		return
 	}
 	v := s.settings(ctx)
-	if len(limitFallbacksOf(v)) == 0 {
+	if len(v.Fallbacks.Launchers()) == 0 {
 		return
 	}
 	model, _ := params["model"].(string)
 	current := models.ConversationExecution{Machine: machine, Launcher: name, Model: model}
 	var skipped []string
-	for _, to := range s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), h.Kind == models.ErrKindUsageLimit) {
+	for _, to := range s.models().LimitFallbackOrder(ctx, current, v.Fallbacks.Launchers(), h.Kind == models.ErrKindUsageLimit) {
 		if to == name || proto.IsExternalLauncher(to) {
 			continue
 		}
@@ -277,7 +272,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 		return
 	}
 	v := s.settings(ctx)
-	names := s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit)
+	names := s.models().LimitFallbackOrder(ctx, current, v.Fallbacks.Launchers(), limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit)
 	intent := convswitch.LimitIntent(source, names, now, fb)
 	err = sw.SubmitIntent(ctx, &state, intent, func(to *models.ConversationExecution) error {
 		if err := s.models().CheckLimitFallbackTarget(ctx, *to, time.Now()); err != nil {
@@ -454,7 +449,7 @@ func (s *Service) limitRestoreNodeOffline(ctx context.Context, machine string) b
 // getLimitFallbacks says assistant.limit_fallbacks and the launchers it can name.
 func (s *Service) getLimitFallbacks(ctx context.Context) (string, error) {
 	var b strings.Builder
-	if now := limitFallbacksOf(s.settings(ctx)); len(now) == 0 {
+	if now := s.settings(ctx).Fallbacks.Launchers(); len(now) == 0 {
 		b.WriteString("now: [] (off: a conversation a usage limit stopped waits for the reset)\n")
 	} else {
 		raw, _ := json.Marshal(now)
@@ -480,7 +475,7 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 		return nil, i18n.Err("assistant-settings_tool.bad_limit_fallbacks")
 	}
 	value := models.CleanLimitFallbacks(names)
-	if len(value) > maxLimitFallbacks {
+	if len(value) > models.MaxFallbacks {
 		return nil, i18n.Err("assistant-settings_tool.bad_limit_fallbacks")
 	}
 	if len(value) > 0 {
@@ -497,8 +492,8 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 			}
 		}
 	}
-	before := limitFallbacksOf(s.settings(ctx))
-	if slices.Equal(before, value) && (len(value) > 0 || s.settings(ctx).LimitFallbacksOff) {
+	before := s.settings(ctx).Fallbacks.Launchers()
+	if slices.Equal(before, value) && (len(value) > 0 || s.settings(ctx).Fallbacks.LaunchersOff()) {
 		return &ownChange{summary: i18n.T(s.lang(ctx), "assistant-settings_tool.limit_fallbacks_unchanged")}, nil
 	}
 	if s.store() == nil {
@@ -512,7 +507,7 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 	ch := &ownChange{decisionClass: verdict.DecisionClass(), cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool.change_limit_fallbacks", i18n.Args{"before": settings.FormatFallbackList(l, before), "after": settings.FormatFallbackList(l, value)})
 	}, apply: func(ctx context.Context) (string, error) {
-		if _, err := s.updateSettings(ctx, func(v *Settings) error { v.LimitFallbacks, v.LimitFallbacksOff = value, len(value) == 0; return nil }); err != nil {
+		if _, err := s.updateSettings(ctx, func(v *Settings) error { v.Fallbacks.SetLaunchers(value); return nil }); err != nil {
 			return "", err
 		}
 		s.settingsChanged(ctx)
@@ -520,8 +515,8 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 	}}
 	if verdict.ReversibleOK() {
 		ch.reversible = s.settingsReversible(ctx, settings.NonNilStrings(before), settings.NonNilStrings(value),
-			func(v Settings) any { return [2]any{v.LimitFallbacks, v.LimitFallbacksOff} },
-			func(v *Settings) error { v.LimitFallbacks, v.LimitFallbacksOff = value, len(value) == 0; return nil }, savedMsg, nil)
+			func(v Settings) any { return v.Fallbacks.LaunchersImage() },
+			func(v *Settings) error { v.Fallbacks.SetLaunchers(value); return nil }, savedMsg, nil)
 	}
 	return ch, nil
 }

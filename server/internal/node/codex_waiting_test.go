@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -587,7 +588,7 @@ func TestCodexWaitPromotionToARevokedGuest(t *testing.T) {
 	n, _, _, _ := codexWaitHerdr(t)
 	id := startWaiting(t, n).SessionID
 	w := n.panes.View().WaitByID(id)
-	n.state.revokeGuest(startThread, guestMeeting)
+	n.state.RevokeGuest(startThread, guestMeeting, "")
 	saved := map[string]sessionState{}
 	n.state.persist = func(id string, v sessionState) { saved[id] = v }
 	tok := bindReadonlyReport(t, n, "w1:p2", w.ID())
@@ -605,7 +606,7 @@ func TestCodexWaitPromotionPreservesExistingTargetAndGrant(t *testing.T) {
 	n, _, _, _ := codexWaitHerdr(t)
 	id := startWaiting(t, n).SessionID
 	w := n.panes.View().WaitByID(id)
-	target := sessionState{Pane: "old", Launcher: "old", Cwd: "/old", SegmentRetired: true, RetiredAtEpoch: 7, MinSegmentEpoch: 5, SegmentOperation: "op", SegmentInputs: []string{"in"}, Compaction: &proto.Compaction{State: proto.CompactionDone}, IdleCompaction: &idleCompactionState{Tokens: 7}, AutomaticCompacts: []automaticCompact{{AfterSeq: 2}}, DiscussionLedger: "ledger", CodexGoalPause: &codexGoalPauseOwnership{Turn: "turn"}, AgyIdleUncompactable: &agyIdleUncompactableState{}, AgyIdleCompacted: &agyIdleCompactedState{}, CreationID: "creation", Incarnation: "inc", TodoCreationID: "todo", StopCause: proto.StopUser, StopCauseAt: 11, RemoteAgent: true, Guest: []string{"kb_search"}, GuestKind: "meeting", GuestWebRead: new(bool), GuestRoomID: "room", RevokedGuestRoomID: "revoked", ExternalResume: true, LaunchTranscript: "transcript", StartOpID: "start", IsSubagent: true, ParentSessionID: "parent", ParentMachineID: "machine", SubagentOrigin: "origin"}
+	target := sessionState{Pane: "old", Launcher: "old", Cwd: "/old", SegmentRetired: true, RetiredAtEpoch: 7, MinSegmentEpoch: 5, SegmentOperation: "op", SegmentInputs: []string{"in"}, Compaction: &proto.Compaction{State: proto.CompactionDone}, IdleCompaction: &recordwire.IdleCompactionState{Tokens: 7}, AutomaticCompacts: []recordwire.AutomaticCompact{{AfterSeq: 2}}, DiscussionLedger: "ledger", CodexGoalPause: &codexGoalPauseOwnership{Turn: "turn"}, AgyIdleUncompactable: &recordwire.AgyIdleMarker{}, AgyIdleCompacted: &recordwire.AgyIdleMarker{}, CreationID: "creation", Incarnation: "inc", TodoCreationID: "todo", StopCause: proto.StopUser, StopCauseAt: 11, RemoteAgent: true, Guest: []string{"kb_search"}, GuestKind: "meeting", GuestWebRead: new(bool), GuestRoomID: "room", RevokedGuestRoomID: "revoked", ExternalResume: true, LaunchTranscript: "transcript", StartOpID: "start", IsSubagent: true, ParentSessionID: "parent", ParentMachineID: "machine", SubagentOrigin: "origin"}
 	n.state.put(startThread, target)
 	saved := map[string]sessionState{}
 	n.state.persist = func(id string, v sessionState) { saved[id] = v }
@@ -720,4 +721,75 @@ func TestAThreadIsNotInItsPaneBeforeItsRecord(t *testing.T) {
 	if st, _ := n.state.get(startThread); n.panes.View().Session(w.Pane()) != startThread || !st.DispatchReadonly {
 		t.Errorf("the pane is %q's, readonly %v", n.panes.View().Session(w.Pane()), st.DispatchReadonly)
 	}
+}
+
+func TestWaitPromotionWriteOrder(t *testing.T) {
+	const pane = "w1:p2"
+	waitID, thread := "wait-row", startThread
+	setup := func(t *testing.T, manual bool, seedRow bool, replaceWith *panes.Wait) (*stateFile, *panes.PaneBook, panes.GrantStore, *panes.Wait, *[]string) {
+		t.Helper()
+		s := newState()
+		var book panes.PaneBook
+		grants := new(Node).paneGrants()
+		w := panes.NewWait(waitID, pane, "", time.Time{}, manual, "")
+		book.AddWait(grants, w, "")
+		if replaceWith != nil {
+			book.AddWait(grants, replaceWith, "")
+		}
+		if seedRow {
+			s.Sessions[waitID] = sessionState{Launcher: "codex", Pane: pane, Cwd: "/w"}
+		}
+		var order []string
+		s.persist = func(id string, _ sessionState) { order = append(order, id) }
+		return s, &book, grants, w, &order
+	}
+	run := func(s *stateFile, book *panes.PaneBook, grants panes.GrantStore, w *panes.Wait) bool {
+		return s.promoteWait(w, thread, func(promote func(*panes.PaneBook, panes.GrantStore, time.Time)) {
+			promote(book, grants, time.Now())
+		})
+	}
+
+	t.Run("thread then wait row: two writes", func(t *testing.T) {
+		s, book, grants, w, order := setup(t, false, true, nil)
+		if !run(s, book, grants, w) {
+			t.Fatal("promotion failed")
+		}
+		if got := *order; !slices.Equal(got, []string{thread, waitID}) {
+			t.Fatalf("writes = %v, want [%s %s]", got, thread, waitID)
+		}
+		if st, _ := s.get(waitID); st.Pane != "" {
+			t.Fatalf("wait row pane = %q, want cleared", st.Pane)
+		}
+	})
+
+	t.Run("manual wait clears only its row: one write", func(t *testing.T) {
+		s, book, grants, w, order := setup(t, true, true, nil)
+		if !run(s, book, grants, w) {
+			t.Fatal("promotion failed")
+		}
+		if got := *order; !slices.Equal(got, []string{waitID}) {
+			t.Fatalf("writes = %v, want [%s]", got, waitID)
+		}
+	})
+
+	t.Run("unknown wait writes nothing", func(t *testing.T) {
+		s, book, grants, _, order := setup(t, false, true, nil)
+		w := panes.NewWait("other", pane, "", time.Time{}, false, "")
+		if run(s, book, grants, w) {
+			t.Fatal("an unregistered wait promoted")
+		}
+		if len(*order) != 0 {
+			t.Fatalf("writes = %v, want none", *order)
+		}
+	})
+
+	t.Run("same-id replacement invalidates the old wait", func(t *testing.T) {
+		s, book, grants, w, order := setup(t, false, true, panes.NewWait(waitID, pane, "", time.Time{}, false, ""))
+		if run(s, book, grants, w) {
+			t.Fatal("the old wait object promoted after a same-id replacement")
+		}
+		if len(*order) != 0 {
+			t.Fatalf("writes = %v, want none", *order)
+		}
+	})
 }

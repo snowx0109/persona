@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -146,12 +148,12 @@ func TestOutboundPromiseEscalationAndExactTopicFulfillment(t *testing.T) {
 	if !signalled {
 		t.Fatal("expired promise did not signal its supervisor with the original source and wording")
 	}
-	if task := todoNow(s, e.Reply.TodoID); task.Supervision.State == reviewNeedsUser {
+	if task := todoNow(s, e.Reply.TodoID); task.Supervision.State == todobook.ReviewNeedsUser {
 		t.Fatal("first expiry skipped supervisor handling and asked the owner immediately")
 	}
 	s.superviseWatch(ctx, e.DueAt.Add(24*time.Hour))
 	task := todoNow(s, e.Reply.TodoID)
-	if task.Supervision.State != reviewNeedsUser || len(task.Supervision.Reviews) == 0 {
+	if task.Supervision.State != todobook.ReviewNeedsUser || len(task.Supervision.Reviews) == 0 {
 		t.Fatalf("second expiry did not enter Needs you: %+v", task.Supervision)
 	}
 	review := task.Supervision.Reviews[len(task.Supervision.Reviews)-1]
@@ -184,7 +186,7 @@ func TestOutboundPromiseEscalationAndExactTopicFulfillment(t *testing.T) {
 		t.Fatal("confirmed update in the same topic did not fulfill the promise")
 	}
 	s.superviseWatch(ctx, e.DueAt.Add(25*time.Hour))
-	if task := todoNow(s, e.Reply.TodoID); task.Supervision.State == reviewNeedsUser {
+	if task := todoNow(s, e.Reply.TodoID); task.Supervision.State == todobook.ReviewNeedsUser {
 		t.Fatal("fulfilled promise left its owner request active")
 	}
 	if task := todoNow(s, e.Reply.TodoID); !strings.Contains(task.Notes, e.FulfilledAt.Format(time.RFC3339)) &&
@@ -210,7 +212,7 @@ func TestOutboundPromiseSurvivesManagerReconstruction(t *testing.T) {
 	mustDo(t, restarted.ensureTodosLoaded(ctx))
 	restarted.superviseWatch(ctx, before[0].DueAt.Add(24*time.Hour))
 	task := todoNow(restarted, before[0].Reply.TodoID)
-	if task.Supervision.State != reviewNeedsUser || !strings.Contains(task.Notes, before[0].Reply.Text) {
+	if task.Supervision.State != todobook.ReviewNeedsUser || !strings.Contains(task.Notes, before[0].Reply.Text) {
 		t.Fatalf("restart lost the obligation or its escalation: %+v", task)
 	}
 	update.ID = "after-reconstruction"
@@ -242,10 +244,10 @@ func testOutwardInboxSend(t *testing.T, mode string) {
 	h.Service.todos.mu.Unlock()
 	h.Service.inbox.Hold()
 	it.Connector.URL = "https://github.com/example/project/issues/17"
-	it.Agent = &InboxAgent{TodoID: task.ID}
+	it.Agent = &record.InboxAgent{TodoID: task.ID}
 	h.Service.inbox.Release()
 	text := "I'll share the results within 2 hours."
-	g := &InboxSuggestion{Kind: SuggestReply, Version: 1, Text: text, At: now}
+	g := &record.InboxSuggestion{Kind: record.SuggestReply, Version: 1, Text: text, At: now}
 	switch mode {
 	case "comment":
 		_, err = h.Service.replyInboxAs(ctx, it.ID, text, "")
@@ -277,7 +279,7 @@ func TestOutboundPromiseOriginalSourceIsNotTheWorkTopic(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.todos[task.ID].Thread = &TodoThread{Channel: channel.Feishu, ChatID: "oc_work", ThreadID: "omt_work"}
 	s.todos.mu.Unlock()
-	var src TodoSource
+	var src db.TodoSource
 	mustDo(t, json.Unmarshal([]byte(`{"channel":"feishu","chat_id":"oc_original","thread_id":"omt_original","message_id":"om_original","report_text":"I'll share the results later."}`), &src))
 	f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	mustDo(t, s.sendSourceReport(ctx, src, task.ID))
@@ -555,7 +557,7 @@ func TestOutboundPromiseLaterRefusalKeepsEarlierUncertainSend(t *testing.T) {
 func TestOutboundPromiseFulfillmentRestoresPriorSupervisionAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	for _, previous := range []struct{ name, state string }{
-		{"ongoing", ""}, {"pending", reviewPending}, {"parked", reviewParked},
+		{"ongoing", ""}, {"pending", todobook.ReviewPending}, {"parked", todobook.ReviewParked},
 	} {
 		t.Run(previous.name, func(t *testing.T) {
 			st := taskRecoveryDatabase(t)
@@ -565,15 +567,15 @@ func TestOutboundPromiseFulfillmentRestoresPriorSupervisionAfterRestart(t *testi
 			id := promise.Reply.TodoID
 			_, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
 				v.State = previous.state
-				if v.State == reviewParked {
-					v.Reviews = append(v.Reviews, TaskReview{Verdict: reviewParked, At: time.Now(), Note: "Waiting for the source."})
+				if v.State == todobook.ReviewParked {
+					v.Reviews = append(v.Reviews, TaskReview{Verdict: todobook.ReviewParked, At: time.Now(), Note: "Waiting for the source."})
 				}
 				return true
 			})
 			mustDo(t, err)
 			due := promise.DueAt.Add(24 * time.Hour)
 			s.superviseWatch(ctx, due)
-			if got := todoNow(s, id).Supervision.State; got != reviewNeedsUser {
+			if got := todoNow(s, id).Supervision.State; got != todobook.ReviewNeedsUser {
 				t.Fatalf("escalation state = %q", got)
 			}
 			restarted, _, next, _ := outwardBot(t, st)
@@ -585,8 +587,8 @@ func TestOutboundPromiseFulfillmentRestoresPriorSupervisionAfterRestart(t *testi
 			if v.State != previous.state {
 				t.Fatalf("fulfillment changed %q into %q", previous.state, v.State)
 			}
-			if previous.state == reviewParked {
-				if park := v.parking(); park == nil || !park.ParkEndedAt.IsZero() {
+			if previous.state == todobook.ReviewParked {
+				if park := v.Parking(); park == nil || !park.ParkEndedAt.IsZero() {
 					t.Fatalf("fulfillment lost the open parking record: %+v", v.Reviews)
 				}
 			}
@@ -594,7 +596,7 @@ func TestOutboundPromiseFulfillmentRestoresPriorSupervisionAfterRestart(t *testi
 	}
 }
 
-func outwardReviewInbox(t *testing.T) (*inboxHub, *InboxItem, *replyRacingConnector) {
+func outwardReviewInbox(t *testing.T) (*inboxHub, *record.InboxItem, *replyRacingConnector) {
 	t.Helper()
 	h := newInboxHub(t)
 	c := &replyRacingConnector{inboxConnector: inboxConnector{things: []connector.InboxThing{thing("a", time.Now())}}}
@@ -616,7 +618,7 @@ func TestOutboundPromiseInboxLocalRepeatIsNotAnotherDelivery(t *testing.T) {
 				h.in.mail = &fakeMail{}
 				h.Service.inbox.Hold()
 				it.Connector = nil
-				it.Mail = &InboxMail{AccountID: "example", Mailbox: "INBOX", UIDs: []uint32{1}}
+				it.Mail = &record.InboxMail{AccountID: "example", Mailbox: "INBOX", UIDs: []uint32{1}}
 				h.Service.inbox.Release()
 			}
 			text := "I'll share the results later."
@@ -656,7 +658,7 @@ func TestOutboundPromiseInboxFreshDeliveryUsesActualSendTime(t *testing.T) {
 				h.in.mail = &fakeMail{}
 				h.Service.inbox.Hold()
 				it.Connector = nil
-				it.Mail = &InboxMail{AccountID: "example", Mailbox: "INBOX", UIDs: []uint32{1}}
+				it.Mail = &record.InboxMail{AccountID: "example", Mailbox: "INBOX", UIDs: []uint32{1}}
 				h.Service.inbox.Release()
 				topic = it.Source + "/" + it.Account + "/" + it.ID
 				topicURL = "/inbox/" + it.ID
@@ -694,7 +696,7 @@ func TestOutboundPromiseUnsupportedInboxReplyLeavesNoIntent(t *testing.T) {
 				changes = []DocChange{{Ref: "row", Field: "status", Value: "done"}}
 			case "mail changes", "empty mail":
 				it.Connector = nil
-				it.Mail = &InboxMail{AccountID: "example", Mailbox: "INBOX"}
+				it.Mail = &record.InboxMail{AccountID: "example", Mailbox: "INBOX"}
 				if source == "mail changes" {
 					it.Mail.UIDs = []uint32{1}
 					changes = []DocChange{{Ref: "row", Field: "status", Value: "done"}}

@@ -32,7 +32,7 @@ import { whenFirstMessages } from "../../lib/first-screen-gate";
 import {
   agentCatalogScope, assistantCatalogScope, assistantLaunchers, machineLauncherList, modelList, pendingView, pillView, readAgentLauncherNames, readAssistantLaunchers, readForPanel, readModels, readMainDefault, mainDefault, readSuperviseDefault, sessionModelHost, useRevisionReread, sessionSwitches, superviseDefault, useModelLists, currentModelRow, type PillSetup,
 } from "../../lib/session-models";
-import { turnErrorFix, type TurnFix } from "../../lib/readiness";
+import { TURN_FIX_CODES, turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { launchModelForSession } from "../../lib/new-agent-open";
 import { speedId, startSpeedTier } from "../../lib/session-speed";
 import { LazyComposerQuotaRing } from "./LazyComposerQuotaRing";
@@ -43,6 +43,7 @@ import { cx, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { ProviderMark } from "../../ui/model-panel/ProviderMark";
 import { SpeedMark } from "../../ui/model-panel/SpeedMark";
+import { turnErrorHelp } from "../after-paint";
 import { lazyOverlay } from "../LazyOverlay";
 import { UltraMark } from "./Ultracode";
 
@@ -432,7 +433,9 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
   const assistant = useStore((s) => s.assistant);
   const kept = useStore((s) => hubHas(s.features, ASSISTANT_MODEL_PICK_FEATURE));
   // the hub has no code for a safeguards refusal: its words say it (#38992), over a code read off the rest of them (a 429)
-  const fix = on && !session?.unlisted ? turnErrorFix(safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code, session?.launcher) : null;
+  const code = on && !session?.unlisted ? (safeguardsError(session?.turn_error) ? "safeguards" : session?.turn_error_code) : undefined;
+  const help = turnErrorHelp.useModule(TURN_FIX_CODES.has(code ?? ""));
+  const fix = turnErrorFix(code, session?.launcher, help);
   if (!fix || !session || fix.action !== "pick_model") return fix;
   const { machine_id: mid, session_id: sid } = session;
   fix.onPickModel = () => requestModelPicker(assistantPickerKey(mid, sid));
@@ -622,9 +625,9 @@ export const AssistantModelPill = memo(function AssistantModelPill({
   useEffect(() => {
     if (!shown || !scope) return;
     if (realCatalogLauncher && !skipProbeForSetup) void readModels(mid, catalogLauncher, { purpose: "assistant", again: true, first: true, host: modelHost, ...(useDefaultManager ? { defaultManagerOnly: true } : {}) });
-    if (isMain) void readMainDefault(mid, { again: true });
-    if (supervisor) void readSuperviseDefault(mid, { again: true });
-    void readAssistantLaunchers(mid, useDefaultManager ? { again: true, defaultManagerOnly: true } : { again: true }).then(() => {
+    if (isMain) void readMainDefault(mid, { again: true, priority: "high" });
+    if (supervisor) void readSuperviseDefault(mid, { again: true, priority: "high" });
+    void readAssistantLaunchers(mid, useDefaultManager ? { again: true, defaultManagerOnly: true, priority: "high" } : { again: true, priority: "high" }).then(() => {
       const currentScope = useDefaultManager ? assistantCatalogScope(true) : assistantCatalogScope();
       if (scope !== currentScope) return;
       for (const l of (useDefaultManager ? assistantLaunchers(mid, true) : assistantLaunchers(mid)).info?.launchers ?? []) {

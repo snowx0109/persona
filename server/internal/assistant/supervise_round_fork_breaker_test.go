@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/background"
 	"github.com/nwverse/persona/server/internal/assistant/task/background/backgroundtest"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -66,8 +67,8 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 		{SessionID: "spoofed-root-server", MachineID: "server", RootSessionID: "bg1", Cwd: "/code/example", Status: proto.StatusWorking},
 	})
 	d.setSessions("work", []proto.Session{{SessionID: forkFromRelay, MachineID: "work", ParentSessionID: "bg1", Cwd: "/code/example", Status: proto.StatusWorking}})
-	s.setSessions("other", append([]proto.Session(nil), d.machines["other"].sessions...))
-	s.setSessions("server", append([]proto.Session(nil), d.machines["server"].sessions...))
+	listRows(s, "other", append([]proto.Session(nil), d.machines["other"].sessions...))
+	listRows(s, "server", append([]proto.Session(nil), d.machines["server"].sessions...))
 
 	for _, sid := range []string{"bg1", forkFromRelay} {
 		t.Run("authorized/"+sid, func(t *testing.T) {
@@ -120,7 +121,7 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	failSupervisionIf(t, len(finish.Content) == 0 || !strings.Contains(finish.Content[0].Text, `"level":"triage"`), "unexpected finish: %+v", finish)
 
 	// The fork inherits the base's delivered legacy notice (#5732).
-	s.rememberLegacyBackground("bg1", []superviseSignal{{Todo: todo.ID, Kind: sigReview, To: "bg1"}})
+	s.rememberLegacyBackground("bg1", []superviseSignal{{Todo: todo.ID, Kind: supervisequeue.SigReview, To: "bg1"}})
 	call("task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "Verified", "checks": completeReviewChecks(todoNow(s, todo.ID))})
 	done := todoNow(s, todo.ID)
 	failSupervisionIf(t, done.DoneAt == nil, "fork failed to accept todo: %+v", done)
@@ -143,7 +144,7 @@ func TestBackgroundForkedRoundsExcludedFromAgentsList(t *testing.T) {
 	}
 	d.setSessions("server", list)
 	f.setSessions("server", list...)
-	s.setSessions("server", list)
+	listRows(s, "server", list)
 
 	byID := map[string]proto.Session{}
 	for _, row := range s.publishList("server") {
@@ -238,9 +239,7 @@ func TestBackgroundBreakerTripsOnAssistantDeniedAndFallsBackOnce(t *testing.T) {
 					s.resetBackgroundBreakerForTodo(todo.ID)
 				}
 				_, before := backgroundBackoffs(s, todo.ID)
-				if before != want {
-					t.Errorf("review reset: %+v, want %+v", before, want)
-				}
+				checkSupervisionIf(t, before != want, "review reset: %+v, want %+v", before, want)
 				s.backgroundRoundTurnEnded(ctx, bg, want.trippedUntil.Add(time.Minute-background.BreakerBase))
 				_, after := backgroundBackoffs(s, todo.ID)
 				want.noOps++
@@ -266,9 +265,7 @@ func checkBackgroundRound(t *testing.T, s *Service, id string, seq uint64, progr
 	t.Helper()
 	gotSeq, gotProgressed := backgroundtest.Look(&s.background).Round()
 	_, task := backgroundBackoffs(s, id)
-	if gotSeq != seq || gotProgressed != progressed || task.noOps != noOps {
-		t.Errorf("round=%d progressed=%v noOps=%d, want %d %v %d", gotSeq, gotProgressed, task.noOps, seq, progressed, noOps)
-	}
+	checkSupervisionIf(t, gotSeq != seq || gotProgressed != progressed || task.noOps != noOps, "round=%d progressed=%v noOps=%d, want %d %v %d", gotSeq, gotProgressed, task.noOps, seq, progressed, noOps)
 }
 
 func finishCall(session, visibility string) ToolCall {
@@ -294,9 +291,7 @@ func pauseBackgroundProgress(t *testing.T, s *Service, call ToolCall) func() {
 			<-release
 			return res, err
 		})
-		if err != nil || !supervisepure.BackgroundToolProgress(call.Name, result) {
-			t.Errorf("%s receipt: %s, err=%v", call.Name, result, err)
-		}
+		checkSupervisionIf(t, err != nil || !supervisepure.BackgroundToolProgress(call.Name, result), "%s receipt: %s, err=%v", call.Name, result, err)
 	}()
 	<-returned
 	return resume
@@ -308,7 +303,7 @@ func TestBackgroundBreakerIdleEpoch(t *testing.T) {
 			s, f, todo, bg, next := setupAllStoppedBackground(t)
 			ctx := t.Context()
 			s.registerBackgroundRoundFork(ctx, "server", "verified-fork", bg)
-			s.rememberLegacyBackground(bg, []superviseSignal{{Todo: todo.ID, Kind: sigReview, To: bg}})
+			s.rememberLegacyBackground(bg, []superviseSignal{{Todo: todo.ID, Kind: supervisequeue.SigReview, To: bg}})
 			args := reviewRaw(t, todo.ID, map[string]any{"change": "Clarify the scope", "why": "Record the criteria"})
 			call := ToolCall{MachineID: "server", SessionID: bg, Name: "task_scope", Arguments: args}
 			resume := pauseBackgroundProgress(t, s, call)
@@ -359,14 +354,14 @@ func TestBackgroundBreakerFinishTarget(t *testing.T) {
 func TestBackgroundBreakerLateFinish(t *testing.T) {
 	for _, session := range []string{"bg1", "verified-fork"} {
 		t.Run(session, func(t *testing.T) {
-			s, _, todo, bg, next := setupAllStoppedBackground(t)
+			s, f, todo, _, next := setupAllStoppedBackground(t)
 			ctx := t.Context()
-			s.registerBackgroundRoundFork(ctx, "server", session, bg)
+			roundAnswers(f, map[string]any{"session_id": session, "context": "fresh"})
 			wakeRound(s, next(1))
 			resume := pauseBackgroundProgress(t, s, finishCall(session, "silent"))
 			checkBackgroundRound(t, s, todo.ID, 1, false, 0)
-			s.backgroundRoundTurnEnded(ctx, session, time.Now())
-			s.endSupervisionTurn(ctx, session, time.Now(), false)
+			closeRound(f, session, time.Now())
+			s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: session})
 			wakeRound(s, next(2))
 			checkBackgroundRound(t, s, todo.ID, 2, false, 1)
 			resume()
@@ -374,7 +369,8 @@ func TestBackgroundBreakerLateFinish(t *testing.T) {
 			res := s.Tool(ctx, finishCall(session, "silent"))
 			failSupervisionIf(t, res.IsError, "current finish: %+v", res)
 			checkBackgroundRound(t, s, todo.ID, 2, true, 0)
-			s.backgroundRoundTurnEnded(ctx, session, time.Now())
+			closeRound(f, session, time.Now())
+			s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: session})
 			checkBackgroundRound(t, s, todo.ID, 0, false, 0)
 		})
 	}

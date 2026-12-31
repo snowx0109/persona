@@ -41,14 +41,14 @@ func cloneReplyPolicyForSend(cfg *assistantwire.InboxReplyPolicyConfig) *assista
 }
 
 func suggestionSendOnly(ctx context.Context) bool {
-	_, only := ctx.Value(suggestionReplyOnly{}).(*InboxSuggestionAttempt)
+	_, only := ctx.Value(suggestionReplyOnly{}).(*ledger.Confirmation)
 	return only
 }
 
 // confirmSuggestionReply sends the reply the user confirmed. false when the item's current suggestion is no reply to
 // send. The ledger checks and stores; what it cannot know (a judgement of the final text, the chosen sender's words,
 // what else went out to the chat) is found out here, between its steps.
-func (s *Service) confirmSuggestionReply(ctx context.Context, id string, answer ledger.Response, in suggestionReq, judged *InboxReplyPolicySnapshot, judgeErr error) (InboxItem, bool, error) {
+func (s *Service) confirmSuggestionReply(ctx context.Context, id string, answer ledger.Response, in suggestionReq, judged *record.InboxReplyPolicySnapshot, judgeErr error) (record.InboxItem, bool, error) {
 	clientID := strings.ToLower(strings.TrimSpace(in.ClientID))
 	if !validClientID(clientID) { // the same suggestion confirmed again is the same send
 		clientID = namedClientID(fmt.Sprintf("suggestion\n%s\n%d", id, in.Version))
@@ -79,7 +79,7 @@ func (s *Service) confirmSuggestionReply(ctx context.Context, id string, answer 
 	}
 	if chat, since, look := c.Chat(); look && err == nil {
 		facts, peers := s.approvalDurable().QueryConfirmSendFacts(ctx, chat, since)
-		out, err = c.SentSince(ctx, record.NewSendFacts(facts, peers))
+		out, err = c.SentSince(ctx, record.NewSendFacts(facts, peers, s.inbox.TargetKey))
 	}
 	if err != nil {
 		if c.Refused() {
@@ -132,7 +132,7 @@ func (s *Service) prepareSelectedReply(ctx context.Context, c *ledger.Confirmati
 // sendConfirmedReply sends the stored attempt through the shared reply path, which leaves the item to the settlement.
 func (s *Service) sendConfirmedReply(ctx context.Context, c *ledger.Confirmation, sender, existing *inboxSelectedSender, policy *assistantwire.InboxReplyPolicyConfig) error {
 	a := c.Attempt()
-	ctx = context.WithValue(ctx, suggestionReplyOnly{}, a)
+	ctx = context.WithValue(ctx, suggestionReplyOnly{}, c)
 	ctx = context.WithValue(ctx, suggestionReplyPolicyBeforeSend{}, cloneReplyPolicyForSend(policy))
 	if sender != nil {
 		surface := inboxSurfaceSuggestion
@@ -161,7 +161,7 @@ func (s *Service) sendConfirmedReply(ctx context.Context, c *ledger.Confirmation
 
 // settleSuggestionReply settles the attempt with what its send answered, and does what follows from a reply that went
 // out.
-func (s *Service) settleSuggestionReply(ctx context.Context, c *ledger.Confirmation, err error) (InboxItem, error) {
+func (s *Service) settleSuggestionReply(ctx context.Context, c *ledger.Confirmation, err error) (record.InboxItem, error) {
 	outcome := inboxsend.FinishOutcome(err, inboxsend.NewOutcomeSentinels(
 		record.ErrSuggestionStale, record.ErrReplyTargetChanged, record.ErrMailReplyTargetChanged, record.ErrReplyPolicyBlocked,
 		record.ErrCannotReply, record.ErrInvalidSender, errInboxSenderChanged, outboundvoice.ErrApprovedTextMismatch),
@@ -194,7 +194,7 @@ func (s *Service) settleSuggestionReply(ctx context.Context, c *ledger.Confirmat
 			s.tellHandoff(ctx, id, clip(oneLine(settled.Item().Title), 80), *a.Conversation, *note)
 		}
 		if settled.Tell() {
-			s.tellSoon(ctx, c.Item())
+			s.tellSoon(ctx, c.Ref())
 		}
 		settleInboxSpawnedTodos(ctx, s, id, inboxcontext.TriggerReplied)
 	}

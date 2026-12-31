@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -41,7 +43,7 @@ func TestInboxLocalReadOnlyBashScopeBoundaries(t *testing.T) {
 
 	t.Run("inSpace disabled", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		f.n.gates().markSpace(testThread)
+		f.n.gates().MarkSpace(testThread)
 		dec, _, err := f.n.larkCheck(context.Background(), testThread, f.repo, safeCmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || dec == "allow" {
@@ -51,7 +53,7 @@ func TestInboxLocalReadOnlyBashScopeBoundaries(t *testing.T) {
 
 	t.Run("remote runtime disabled", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		f.n.gates().markRemote(testThread)
+		f.n.gates().MarkRemote(testThread)
 		dec, _, err := f.n.larkCheck(context.Background(), testThread, f.repo, safeCmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || dec == "allow" {
@@ -73,7 +75,7 @@ func TestInboxLocalReadOnlyBashScopeBoundaries(t *testing.T) {
 
 	t.Run("non-inbox origin disabled", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		f.n.processes.Session(testThread).origin = ""
+		f.n.processes.Session(testThread).TakenFor("")
 		dec, _, err := f.n.larkCheck(context.Background(), testThread, f.repo, safeCmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || dec == "allow" {
@@ -158,16 +160,17 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 
 	t.Run("Codex command approval accepts readonly without card and prompts on mutation", func(t *testing.T) {
 		f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
-		p := f.n.processes.Session(testThread)
-		p.agent = "codex"
-		c := &codexConn{n: f.n, p: p, files: map[string][]string{}}
+		p := startedLike(f.n.processes.Session(testThread), func(s *procNow) { s.Agent = "codex" })
+		f.n.processes.Register(testThread, "", p)
+		f.n.seat().Connects(p)
+		c := nodeassistant.NewCodexConn(p, agentexec.CodexLink{}, nil)
 
 		safeParams, _ := json.Marshal(map[string]any{
 			"itemId":  "item-1",
 			"command": "git -C " + filepath.ToSlash(f.repo) + " status",
 			"cwd":     f.repo,
 		})
-		res, err := c.decide(context.Background(), "item/commandExecution/requestApproval", safeParams)
+		res, err := f.n.decideCodex(context.Background(), c, "item/commandExecution/requestApproval", safeParams)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +187,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 			"command": "sed -i 's/a/b/' " + filepath.Join(f.repo, "f"),
 			"cwd":     f.repo,
 		})
-		res, err = c.decide(context.Background(), "item/commandExecution/requestApproval", writeParams)
+		res, err = f.n.decideCodex(context.Background(), c, "item/commandExecution/requestApproval", writeParams)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,8 +240,8 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		if !ok || h == nil {
 			t.Fatal("missing runtime conn for inboxSID")
 		}
-		n.processes.Register(inboxSID, "", &assistantProc{id: inboxSID, agent: agyAgent, origin: originInbox, cwd: repo, exited: make(chan struct{})})
-		n.persistModes(inboxSID, proto.ModeDefault, "")
+		n.processes.Register(inboxSID, "", testProc(agentexec.ProcessStart{ID: inboxSID, Agent: agyAgent, Origin: originInbox, Cwd: repo}))
+		n.writeModes(inboxSID, "", proto.ModeDefault, "", false, false)
 		no := false
 		hub.mu.Lock()
 		hub.resolve = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &no} }
@@ -515,7 +518,7 @@ func TestInboxReadOnlyEnvAssignPolicy(t *testing.T) {
 // TestInboxReadOnlyBashNodeWiringSmoke is the lean *Node adapter integration
 // oracle. The exhaustive rule/AST/command/path tables live in
 // internal/node/secgate/inbox_readonly_bash_test.go; here we only prove the
-// thin adapter binds the real Node host and maps the real larkVerdict through
+// thin adapter binds the real Node host and maps the real larkgate.LarkVerdict through
 // larkCheck end to end (decision plus no permission card on the allow path).
 func TestInboxReadOnlyBashNodeWiringSmoke(t *testing.T) {
 	needsLarkGate(t)
@@ -571,11 +574,4 @@ func TestInboxReadOnlyBashNodeWiringSmoke(t *testing.T) {
 		t.Fatal("disabled AllowInboxLocalReadOnlyBash switch unexpectedly allowed git status")
 	}
 
-	// The root white-box help wrapper still delegates to secgate.
-	if !inboxHelpOrVersionAllowed([]string{"git", "diff", "--help"}, nil) {
-		t.Fatal("root inboxHelpOrVersionAllowed wrapper should delegate to secgate")
-	}
-	if inboxHelpOrVersionAllowed([]string{"rm", "--help"}, nil) {
-		t.Fatal("root wrapper must keep the secgate help allowlist")
-	}
 }

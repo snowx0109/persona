@@ -125,7 +125,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 
 		// Remote runtime session
 		nRemote, fhRemote, _, workRemote := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, proto.ModeBypass, false)
-		nRemote.gates().markRemote(testThread)
+		nRemote.gates().MarkRemote(testThread)
 		res, err = nRemote.larkCheckOutcome(context.Background(), testThread, workRemote, cmd,
 			proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 		if err != nil || len(fhRemote.interactions()) != 1 {
@@ -147,7 +147,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 		// and defense-in-depth false inside CanRelaxNonGatedBypassScript) even in ModeBypass.
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			nInbox, fhInbox, _, workInbox := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, mode, false)
-			nInbox.processes.Session(testThread).origin = originInbox
+			nInbox.processes.Session(testThread).TakenFor(originInbox)
 			res, err = nInbox.larkCheckOutcome(context.Background(), testThread, workInbox, `ADMIN="${X:-~/bin/a}"; $ADMIN get`,
 				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			if err != nil || res.decision != "deny" || len(fhInbox.interactions()) != 0 {
@@ -157,7 +157,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 		if larkgate.CanRelaxNonGatedBypassScript(
 			proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true},
 			proto.AssistantLark{},
-			larkVerdict{Other: true, Unknown: true, Dynamic: true},
+			larkgate.LarkVerdict{Other: true, Unknown: true, Dynamic: true},
 			`$ADMIN get`, `$ADMIN get`, true, originInbox, false, false,
 		) {
 			t.Fatal("canRelaxNonGatedBypassScript returned true for origin:inbox, want false")

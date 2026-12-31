@@ -43,7 +43,7 @@ func newOrcaCloseFixture(t *testing.T) orcaCloseFixture {
 	}
 	pane := created.Pane.String()
 	n.state.startOtherAgent(ctx, sidA, n.resolveAlias, startPlaceOf(ctx, h, pane, sidA), "claude", cwd, "", "", false)
-	n.bindPane(pane, sidA)
+	n.bindPaneSeen(pane, sidA, time.Now)
 	st, _ := n.state.get(sidA)
 	if st.OrcaTerminal == nil || mark.pane != pane {
 		t.Fatalf("new Orca tab has no ownership record: %+v", st.OrcaTerminal)
@@ -110,7 +110,7 @@ func TestOrcaCloseAfterExitVerifiesIdleOriginal(t *testing.T) {
 			case "moved":
 				f.o.Move(f.owner.Handle, "tab_elsewhere", "leaf_elsewhere")
 			case "rebound during check":
-				before = func() error { f.n.bindPane(f.owner.Pane, sidB); return nil }
+				before = func() error { f.n.bindPaneSeen(f.owner.Pane, sidB, time.Now); return nil }
 			case "process changed":
 				before = func() error {
 					f.h.inspectCloseShell = func(context.Context, orcaTerminalOwner, int) (orcaShell, bool) {
@@ -209,7 +209,7 @@ func TestOrcaGraceCloseLooksAgain(t *testing.T) {
 		looks int // at the shell: at rest, original, screen unchanged, still original
 		comes func(n *Node, pane string)
 	}{
-		{"viewer", 4, func(n *Node, pane string) { n.setTermStream(panePrefix+pane, newTestStream(func() {}, nil)) }},
+		{"viewer", 4, func(n *Node, pane string) { n.terms.Set(panePrefix+pane, newTestStream(func() {}, nil)) }},
 		{"Codex start", 3, markStarting},
 	} {
 		for at := 1; at <= tc.looks; at++ {
@@ -397,7 +397,6 @@ func (f orcaCloseFixture) task(t *testing.T, pid int) devicewire.TaskTerminal {
 }
 
 func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
-	fastBoxProbe(t)
 	for _, scenario := range []string{"closed", "no authorization", "orphaned during check", "focus changes", "split", "last tab", "process replaced", "live work", "inspection changes", "draft", "typed draft", "suggestion", "viewer", "wrong session", "write fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newOrcaCloseFixture(t)
@@ -451,7 +450,7 @@ func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
 				f.o.SetBoxScreen(f.owner.Handle, "❯", "unfinished draft")
 			case "viewer":
 				f.n.mu.Lock()
-				f.n.terms = map[string]*termStream{panePrefix + target.PaneID: {}}
+				f.n.terms.Set(panePrefix+target.PaneID, &termStream{})
 				f.n.mu.Unlock()
 			case "wrong session":
 				writeClaudePID(t, f.n.home, target.PID, sidB)

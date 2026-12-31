@@ -65,31 +65,20 @@ func (n *Node) forkStarted(id string) {
 	delete(n.freshForks, id)
 	n.mu.Unlock()
 	if n.state != nil {
-		n.state.update(id, func(v *sessionState) bool {
-			if !v.FreshFork {
-				return false
-			}
-			v.FreshFork = false
-			return true
-		})
+		n.state.startFreshFork(id)
 	}
 }
 
-// markStopped makes a stopped agent's row read-only: it can be read and its terminal opened (the shell it left, or
+// markStoppedIn makes a stopped agent's row read-only: it can be read and its terminal opened (the shell it left, or
 // Resume when there is none), nothing else.
-func (n *Node) markStopped(s *proto.Session) { n.markStoppedIn(s, nil) }
-
-// markStoppedIn is markStopped with the list pass's path resolutions and guest-directory memo (nil for fresh checks).
-func (n *Node) markStoppedIn(s *proto.Session, pass *codexListPass) {
+func (n *Node) markStoppedIn(s *proto.Session, pass *listRound) {
 	if s.SourceKind != "" || s.Assistant || s.Capabilities != nil || s.PaneID != "" || s.AgentSurface == "desktop" {
 		return
 	}
 	if s.Status != proto.StatusOffline && s.Status != proto.StatusInterrupted {
 		return
 	}
-	switch s.Agent {
-	case "", "claude", "codex", traexAgent:
-	default:
+	if !n.cli(s.Agent).resumable() {
 		return
 	}
 	if h, _, known := n.runtimes.belongs(s.SessionID); h != nil || known || n.runtimes.unlistedTranscripts()[s.SessionID] {

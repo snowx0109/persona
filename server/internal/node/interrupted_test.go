@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,7 +52,7 @@ func TestMarkInterrupted(t *testing.T) {
 			n.state.Sessions[tc.id] = tc.st
 		}
 	}
-	n.markInterrupted(rows, map[string]bool{"still running": true})
+	n.markInterruptedIn(rows, map[string]bool{"still running": true}, nil)
 	for i, tc := range cases {
 		if got := n.stopCause(tc.id); rows[i].Status != tc.want || got != tc.cause || rows[i].RestartGone() != (tc.want == cutOff) {
 			t.Errorf("%s: status %q, stop cause %q, restart_gone %v, want %q, %q, %v", tc.id, rows[i].Status, got, rows[i].RestartGone(), tc.want, tc.cause, tc.want == cutOff)
@@ -74,7 +75,7 @@ func TestRestartIsRecordedFromTheHubsCopy(t *testing.T) {
 	n.boot.node = time.Unix(sent.RanAt, 0).Add(2 * time.Minute)
 	n.state.merge(loaded)
 	rows := []proto.Session{{SessionID: "cut-off", Status: proto.StatusOffline}}
-	n.markInterrupted(rows, nil)
+	n.markInterruptedIn(rows, nil, nil)
 	if rows[0].Status != proto.StatusInterrupted || n.stopCause("cut-off") != proto.StopRestart {
 		t.Fatalf("after the hub's copy: status %s, cause %q (ran_at %d)", rows[0].Status, n.stopCause("cut-off"), loaded["cut-off"].RanAt)
 	}
@@ -99,7 +100,7 @@ func TestNoteResumeFailed(t *testing.T) {
 	for id, err := range map[string]error{
 		"gone":  refusal(codexResumeRefused, "Codex could not find its session", nil),
 		"fine":  nil,
-		"maybe": unconfirmedStart(errors.New("no answer from the pane")),
+		"maybe": modelswitch.UnconfirmedStart(errors.New("no answer from the pane")),
 		"kept":  withKeptTab(refusal(proto.CodeAgentStartStalled, "stalled", nil), "w1:p1", time.Now()),
 		"late":  context.DeadlineExceeded,
 		"plain": errors.New("claude did not come up"),
@@ -194,7 +195,7 @@ func TestRestartStillMarksAnAgentThatStopped(t *testing.T) {
 	n.boot.node = n.boot.node.Add(-30 * time.Second)
 	mustNoErr(t, os.Chtimes(f.sock, n.boot.node, n.boot.node))
 	n.observeReplay(sockRequest{Pane: restartPane}, hookInput{SessionID: sidA, HookEventName: "UserPromptSubmit"}, n.boot.node.Add(-time.Minute))
-	n.bindPane(restartPane, sidB)
+	n.bindPaneSeen(restartPane, sidB, time.Now)
 	herdrSilent(f)
 	notInterrupted(t, n, listSessions(t, n), "before herdr answered")
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))

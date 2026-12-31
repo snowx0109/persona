@@ -4,12 +4,14 @@ package node
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,7 +38,7 @@ func taskTerminalFixture(t *testing.T) (*Node, *fakeHerdr, devicewire.TaskTermin
 		t.Skip("the platform does not expose a process start identity")
 	}
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, Pane: target.PaneID})
-	n.bindPane(target.PaneID, sidA)
+	n.bindPaneSeen(target.PaneID, sidA, time.Now)
 	f.reply("session.snapshot", taskTerminalSnapshot(target, cwd, "eligible"))
 	taskTerminalForeground(f, target.PID)
 	f.setScreen(target.PaneID, "Fixture finished.\n\n❯ \n")
@@ -167,10 +169,10 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 				f.setScreen(target.PaneID, "❯ Owner draft")
 			case "viewer":
 				n.mu.Lock()
-				n.terms = map[string]*termStream{panePrefix + target.PaneID: {}}
+				n.terms.Set(panePrefix+target.PaneID, &termStream{})
 				n.mu.Unlock()
 			case "rebound":
-				n.bindPane(target.PaneID, sidB)
+				n.bindPaneSeen(target.PaneID, sidB, time.Now)
 			case "input in flight":
 				defer n.execution().Writes().Take(sidA)()
 			case "resume under way":
@@ -227,3 +229,29 @@ func TestTaskTerminalReceiptRequiresSpecificNewPane(t *testing.T) {
 		t.Fatalf("new pane receipt = %+v, want %+v", got, target)
 	}
 }
+
+// The pane owns an idle foreground process. The package test runner may have
+// children from unrelated tests, which are live work to the real cleanup check.
+func idleTaskTerminalPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTaskTerminalFixtureProcess$")
+	cmd.Env = append(os.Environ(), "PERSONA_TEST_IDLE_TASK_TERMINAL=1")
+	cmd.SysProcAttr = osproc.DetachedAttr()
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		input.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		input.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	})
+	return cmd.Process.Pid
+}
+
+const taskTerminalTestToken = "838e2748-4eee-46e2-9bcb-69bc5f760512"

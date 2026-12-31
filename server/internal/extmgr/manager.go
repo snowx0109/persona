@@ -42,6 +42,8 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"github.com/nwverse/persona/server/internal/extmgr/moduleslot"
+	"github.com/nwverse/persona/server/internal/extmgr/outwardwrite"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/extmgr/sourcesubs"
 	"github.com/nwverse/persona/server/internal/extmgr/xcall"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -109,6 +111,10 @@ type Options struct {
 	Build      update.Build
 	Hub        Host
 	Devices    Devices
+	// KeepsChatTitle is the title policy for the Orca bots' chats (agents.HeldBots); nil keeps every title back.
+	KeepsChatTitle agents.KeepsChatTitle
+	// BlocksAgentSession is the block of a computer's Agent folder rules, for its Orca bots; nil blocks nothing (tests).
+	BlocksAgentSession agents.BlocksSession
 	// ManagerID is the manager's id ("" is the built-in one's, the assistant).
 	ManagerID string
 	// HubURL and HubClient are how the manager reaches the hub (its manager.json's hub, and the client that pins the
@@ -152,9 +158,6 @@ type Options struct {
 	// RecordingBridge returns the independent host-Ports provider for the recording UDS seams. It does not depend on
 	// a live legacy Capture; nil falls back to type-asserting RecordingCapture for older embedders.
 	RecordingBridge func() any
-	// RestartManager performs the supervised full Manager restart a module asks for (RuntimeSeams.Drain). Nil: there is
-	// no supervisor, and the module refuses what needs one.
-	RestartManager func()
 	// BuiltinExecutable overrides the binary used for compiled standard extensions. Production leaves it empty and
 	// runs the current personad executable; an integration harness can point it at a separately built personad.
 	BuiltinExecutable string
@@ -223,8 +226,8 @@ type Manager struct {
 	secretUnlockWaitTimeout time.Duration
 	secretUnlockNow         func() time.Time
 	// ownerUITokens are the one-use owner tokens ui.action hands extensions granted assistant.entries.write
-	// (rulebook_tokens.go).
-	ownerUITokens ownerUITokens
+	// (owneraction/ui_tokens.go).
+	ownerUITokens owneraction.UITokens
 	// inboxReads are each source's latest read by the Inbox, for the Inbox Sources pages (sourcesubs/builtin.go).
 	inboxReads sourcesubs.Reads
 	// errReports: the error reports' pipeline (error_reports.go).
@@ -338,8 +341,6 @@ type Manager struct {
 	extensions    *extensions
 	moduleUpdates sync.Mutex // orders module reconciliation with extension startup
 	moduleSwitch  atomic.Pointer[moduleswitch.Set]
-	hostCLIMu     sync.Mutex
-	hostCLIState  *hostCLIState
 	extTokens     extTokens
 	// Private per-module sockets and run credentials live in the module-owned
 	// Runtime supplied through Options; the manager reaches them only through
@@ -413,6 +414,7 @@ type Manager struct {
 	reportMu            sync.Mutex
 	reportSent          []byte
 	reportBotIdentities []extwire.BotIdentity
+	lookRefs            extension.LookRefCache
 	// reservedLogged are the "<extension> <feature>" pairs whose reserved module feature was dropped and logged once
 	// (extension_api.go).
 	reservedLogged sync.Map
@@ -543,7 +545,11 @@ func (h *Manager) ownerName() string {
 
 // isMember: this hub is a member of a mesh group (its center runs what runs once),
 // or DR quarantine safe mode is active (suppressing autonomous loops/bots until unquarantined).
-func (h *Manager) isMember() bool { return h.isMemberNow.Load() || h.drQuarantined() }
+// It stays one until followRole has applied the change, whichever flag turned first.
+func (h *Manager) isMember() bool { return h.roleMemberApplied.Load() || h.memberNow() }
+
+// memberNow is what the hub and the quarantine say, before the manager follows it.
+func (h *Manager) memberNow() bool { return h.isMemberNow.Load() || h.drQuarantined() }
 
 type drQuarantineReader interface {
 	GetManagerDRQuarantine(ctx context.Context) (db.DRQuarantine, error)
@@ -748,20 +754,24 @@ func (h *Manager) waitPrepared(ctx context.Context, ix proto.Interaction, op app
 	// behavior. The production assistant supplies AskPrepared for clarification.
 	r, err := h.opts.Ask(ctx, ix)
 	if err != nil {
-		// The legacy wait never entered Apply. Keep the original error while making
-		// that definite outcome distinguishable from an uncertain Apply failure.
-		return approval.Outcome{}, fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+		// The legacy wait never entered Apply, and the embedder does not report whether a card was shown.
+		return approval.Outcome{CardRegistrationUnknown: true}, fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return approval.Outcome{}, fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+		return approval.Outcome{CardRegistered: true}, fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
 	}
 	if (!ix.ExpiresAt.IsZero() && !time.Now().Before(ix.ExpiresAt)) || r.Late || r.Cancel || r.Dismiss || (ix.Private && r.Remembered) {
 		return approval.Outcome{Text: op.Unanswered}, nil
 	}
+	ownerOnly := op.OwnerOnly && !(op.OutwardUserConfirmable && ix.OutwardWrite && outwardwrite.CanAutoApprove(ctx, h.store))
+	autoIx := ix
+	if !ownerOnly && op.OutwardUserConfirmable {
+		autoIx = outwardwrite.AutonomousCard(ix)
+	}
 	switch {
-	case r.UserAllowed() || !op.OwnerOnly && proto.AutonomousAllowed(ix, r, time.Now()): // an OwnerOnly write takes the owner's own answer
+	case r.UserAllowed() || !ownerOnly && proto.AutonomousAllowed(autoIx, r, time.Now()): // an OwnerOnly write takes the owner's own answer
 		text, err := op.Apply(ctx, r)
-		return approval.Outcome{Text: text}, err
+		return approval.Outcome{Text: text, CardRegistered: true}, err
 	case r.UserDenied():
 		text := op.Denied
 		if text == "" {

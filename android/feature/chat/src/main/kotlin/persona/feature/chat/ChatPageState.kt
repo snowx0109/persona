@@ -49,6 +49,7 @@ import persona.core.domain.lines.isLiveStatus
 import persona.core.domain.lines.placeFailed
 import persona.core.domain.sort.READ_ONLY
 import persona.core.domain.sort.canApprove
+import persona.core.domain.sort.botCardName
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
 import persona.core.domain.sort.canInterrupt
@@ -60,6 +61,10 @@ import persona.core.domain.sort.isFoldedSide
 import persona.core.domain.sort.ownQueued
 import persona.core.domain.sort.sideHome
 import persona.core.domain.sort.shownCloseout
+import persona.core.domain.tasks.PassedUpFrom
+import persona.core.domain.tasks.otherConversations
+import persona.core.domain.tasks.passedUpAskers
+import persona.core.domain.tasks.passedUpFrom
 import persona.feature.chat.media.ChatImageViewer
 import persona.core.domain.rewind.Rewind
 import dagger.hilt.android.EntryPointAccessors
@@ -82,6 +87,57 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** ChatPage's cards and tasks: the taps, the requests shown here, the tasks' state and the bubbles (moved as is). */
+@Composable
+internal fun rememberChatEngineWindowSnapshot(
+    key: SessionKey,
+    renderStyle: ChatRenderStyle,
+    engineHistory: List<EngineLeg>,
+    sourceSnapshot: persona.core.contracts.api.ChatSnapshot,
+): Pair<List<persona.core.domain.lines.EngineHistoryWindow>, persona.core.contracts.api.ChatSnapshot> {
+    val windows = remember(key, renderStyle, engineHistory) {
+        if (renderStyle == ChatRenderStyle.Agent) persona.core.domain.lines.EngineHistoryWindows.of(key, engineHistory)
+        else emptyList()
+    }
+    val snapshot = remember(sourceSnapshot, windows) { currentEngineSnapshot(sourceSnapshot, windows) }
+    return windows to snapshot
+}
+
+internal class ChatPageDecisionBundle(
+    val ids: List<String>,
+    val state: ToDecideState,
+    val autoShow: ToDecideAutoShow,
+)
+
+@Composable
+internal fun rememberChatPageDecisionBundle(
+    key: SessionKey,
+    decisions: List<ToDecideCard>,
+    appContext: android.content.Context,
+): ChatPageDecisionBundle {
+    val ids = remember(decisions) { decisions.map(ToDecideCard::id) }
+    val shownStore = remember(appContext) { DecisionCardShownStore(appContext) }
+    val state = rememberToDecideState(key)
+    val autoShow = remember(key, state, shownStore) { ToDecideAutoShow(key, state, shownStore) }
+    return ChatPageDecisionBundle(ids, state, autoShow)
+}
+
+@Composable
+internal fun rememberChatComputerActivity(
+    readOnly: Boolean,
+    items: List<Item>,
+    machines: List<Machine>,
+    machineId: String,
+    lines: List<ChatLine>,
+): Pair<persona.core.domain.ComputerActivity?, ChatLine.Work?> {
+    val computer = remember(readOnly, items, machines, machineId) {
+        if (!readOnly) persona.core.domain.ComputerActivity.latest(items, machineId, machines) else null
+    }
+    val line = remember(computer, lines) {
+        computer?.let { a -> computerWorkLine(lines, a.toolUseId) }
+    }
+    return computer to line
+}
+
 @Composable
 internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBindings, renderStyle: ChatRenderStyle,
     composerService: ChatComposerService?, snapshot: persona.core.contracts.api.ChatSnapshot, sessionList: List<Session>,
@@ -114,17 +170,31 @@ internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBinding
     }
     // Agent chats keep their stack. The Assistant's pager combines its own cards and its tasks' entries (#12858).
     val assistantChat = renderStyle == ChatRenderStyle.Assistant
-    val decisions = remember(assistantChat, requests, taps, allRequests, key, taskKeys, taskTodos, sessionList) {
+    // The main conversation also answers the cards passed up to the owner from the other Persona conversations: a
+    // direction may be known before its row is read.
+    val main by (tasks?.mainConversation ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsStateWithLifecycle()
+    val isMain = key.sessionId == (main ?: chrome.mainConversation)
+    val conversations = remember(isMain, sessionList, session?.manager, chrome.leaderConversations, key) {
+        if (!isMain) emptySet() else otherConversations(sessionList, key.sessionId, session?.manager, null, chrome.leaderConversations)
+    }
+    val askers = remember(conversations, allRequests, key) { passedUpAskers(allRequests, key, conversations) }
+    val askerRows by remember(tasks, askers) { tasks?.follow(askers) ?: kotlinx.coroutines.flow.flowOf(emptyMap()) }
+        .collectAsStateWithLifecycle(emptyMap())
+    val passedUpFrom = remember(conversations, sessionList, chrome.mutes, key, askerRows) {
+        passedUpFrom(conversations, sessionList, key, chrome.mutes, askerRows.values)
+    }
+    val decisions = remember(assistantChat, requests, taps, allRequests, key, taskKeys, taskTodos, sessionList, passedUpFrom) {
         if (!assistantChat) emptyList() else toDecideCards(
             // Own cards come from the unfiltered home list: side-folded or task-homed requests must still surface in
             // To Decide instead of being dropped by the page/task filter applied to `requests` (review P1).
             taps.shown(allRequests).filter { it.homeKey == key },
-            taps.shown(allRequests), taskKeys,
+            taps.shown(allRequests).filter { GroupKeys.namespaceOf(it.machineId) == GroupKeys.namespaceOf(key.machineId) }, taskKeys, passedUpFrom,
         ) { card ->
             val raw = GroupKeys.rawKey(card.sessionKey)
+            val asker = sessionList.firstOrNull { it.key == card.sessionKey }
             taskTodos.firstOrNull { todo -> todo.activeAgents.any { it.key == raw } }?.title?.takeIf(String::isNotBlank)
-                ?: card.taskTitle?.takeIf(String::isNotBlank) ?: card.sessionTitle?.takeIf(String::isNotBlank)
-                ?: sessionList.firstOrNull { it.key == card.sessionKey }?.displayTitle
+                ?: card.taskTitle?.takeIf(String::isNotBlank) ?: card.botCardName(asker) ?: card.sessionTitle?.takeIf(String::isNotBlank)
+                ?: asker?.displayTitle
         }
     }
     val queued = remember(session?.queued, session?.queuedRelayed) {
@@ -138,7 +208,7 @@ internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBinding
         kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, ComposerDelivery>())
     }).collectAsStateWithLifecycle()
     return ChatPageRequests(machine, tapsState, interactionFeedbackState, answeredHereState, offerNextState, tasks,
-        taskTodosState, taskKeys, taskAgentSessionsState, requests, assistantChat, decisions, messages,
+        taskTodosState, taskKeys, taskAgentSessionsState, requests, assistantChat, decisions, passedUpFrom, messages,
         composerDeliveriesState)
 }
 
@@ -156,6 +226,8 @@ internal class ChatPageRequests(
     val requests: List<Interaction>,
     val assistantChat: Boolean,
     val decisions: List<ToDecideCard>,
+    /** Whose passed-up cards the main conversation shows too; nobody's in any other. */
+    val passedUpFrom: PassedUpFrom,
     val messages: List<OutboxMessage>,
     val composerDeliveries: State<Map<String, ComposerDelivery>>,
 )
@@ -170,9 +242,18 @@ internal fun chatPageCards(cards: List<Interaction>, key: SessionKey, taskKeys: 
     sidePage: Boolean): List<Interaction> = when {
     !sideFold -> cards.filter { it.homeKey == key || it.homeKey in taskKeys }
     sidePage -> cards.filter { it.sessionKey == key || it.sideHome == key }
-        .map { if (it.sessionKey == key && it.fromSide) it.copy(foldedUnder = null, foldedAs = null) else it }
+        .map { if (it.sessionKey == key && it.fromSide) it.onOwnPage() else it }
     else -> cards.filter { it.homeKey == key && it.foldedSide.isNullOrBlank() || it.homeKey in taskKeys }
 }
+
+private fun Interaction.onOwnPage() = copy(foldedUnder = null, foldedAs = null)
+
+/**
+ * The hub's own copy of a card a side's page shows as the side's own ([chatPageCards]): an answer is sent only for a card that
+ * is still exactly the one [pending] lists. The card itself when it is shown as listed, or when the hub's has changed since.
+ */
+internal fun Interaction.listedIn(pending: List<Interaction>): Interaction =
+    pending.firstOrNull { it.id == id && it.fromSide && it.onOwnPage() == this } ?: this
 
 /** ChatPage's links and mentions: port links, the @ menu, the cards host, call jumps and tool names (moved as is). */
 @Composable
@@ -494,6 +575,10 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val places = remember(children) { childPlaces.places(children) }
     val earliest = remember(snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading, snapshot.items) {
         loadedEarliest(snapshot.items, snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading)
+    }
+    // The feed opens at its latest cards: older ones come as the messages around them do.
+    LaunchedEffect(key, tasks, earliest) {
+        if (snapshot.items.isNotEmpty() && earliest != java.time.Instant.MAX) tasks?.loadEarlierFeed(key.sessionId, earliest)
     }
     val plainMainChat = LocalNativeTemplateStore.current?.state?.collectAsStateWithLifecycle()?.value?.plainMainChat == true &&
         renderStyle == ChatRenderStyle.Assistant

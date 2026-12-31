@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -202,7 +205,7 @@ func TestAgentSendReplyWakeUsesInlineObservation(t *testing.T) {
 	for _, state := range []string{"completed", "timeout"} {
 		runBubble(t, state, func(t *testing.T) { // the inline wait's second passes on the bubble's clock
 			f := newFakeHub() // newQuietService's, with no fake model: its server's listener would hold the bubble's clock
-			f.ownModels, f.sessions["box"], f.settings = true, nil, &Settings{Timezone: "Asia/Shanghai"}
+			f.ownModels, f.sessions["box"], f.settings = true, nil, &Settings{Zone: timezone.Named("Asia/Shanghai")}
 			s := newQuietServiceOnHub(t, f, nil, shortSuperviseTimings, Options{})
 			s.stopSuperviseTimers()
 			row := agentSendWakeSession("agent-a", "Auditor")
@@ -287,7 +290,7 @@ func TestAgentSendReplyWakeSkipsExitOnlyCommandsAndHandoffs(t *testing.T) {
 	}
 }
 func TestAgentSendReplyDigestCoalescesWithTodoTurn(t *testing.T) {
-	for _, kind := range []string{sigReview, sigIdle} {
+	for _, kind := range []string{supervisequeue.SigReview, sigIdle} {
 		t.Run(kind, func(t *testing.T) {
 			s, f := newQuietService(t)
 			s.stopSuperviseTimers()
@@ -299,9 +302,9 @@ func TestAgentSendReplyDigestCoalescesWithTodoTurn(t *testing.T) {
 			if err := s.superviseTodo(ctx, todo.ID, "conv1", nil, 0); err != nil {
 				t.Fatal(err)
 			}
-			if kind == sigReview {
+			if kind == supervisequeue.SigReview {
 				if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
-					v.State = reviewPending
+					v.State = todobook.ReviewPending
 					return true
 				}); err != nil {
 					t.Fatal(err)

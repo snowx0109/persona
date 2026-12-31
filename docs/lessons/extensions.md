@@ -1,5 +1,52 @@
 # Lessons: extension settings lifecycle
 
+- An extension can write data or create a managed key on its first run
+  (#50017). Ask which saved copy to reconnect before committing the install.
+  Exercise the first render and a real write. A later restore test alone
+  can miss a first-run write that blocks recovery.
+
+- Two checks of the same requirement must read the same list (#49966). The
+  Health takeover checked what the package declares (`p.Full`), the write
+  gate what is switched on (`p.Manifest`). With one shortcut off, the
+  takeover succeeded and every Health write was refused from then on, while
+  the pages still opened. Replay a takeover with each owner switch off, and
+  change a value for real: pressing Enable twice writes nothing. Before
+  removing such a check, list what only it stopped: the program had a copy
+  that left Tell messages undelivered, and the older HTTP entries had none.
+
+- An error code does not make the message fit for people (#49966). Reporting
+  every failure as a view that cannot be drawn hid a refused write for a
+  whole release, but `invalid` also carries server paths and parser errors.
+  Only `permission_denied` and `unavailable` are shown; write those two for
+  people. Everything else goes to `detail`. Log the code, never the text.
+
+- `omitempty` drops an empty map, and the reader may take a missing one for
+  something else (#49966). With all of Health's features off, the hub sent no
+  `active`, which programs read as a hub that does not say, so everything was
+  on. Use `omitzero` where empty and missing differ, and check every sender:
+  the one for computers passed an empty map that it had never filled, and
+  Messages refuses to start when it is told that its connector is off.
+
+- A retained space keeps its ID across a reinstall (#49966). An ownership
+  check also pins the installation time. Exercise a real guest write after
+  restore and check both identifiers. A bound runtime alone can still be
+  pristine. Check state, keys, collection heads and pending batches before
+  replacing its empty space.
+
+- A seeded sandbox on the second start can belong to a brand new server
+  (#38391). Freeze the old manager evidence before the first seed and
+  exercise three starts. Compare a direct upgrade with the same database
+  upgraded through the last built-in release. A default-on receipt can
+  coexist with a missing installation and the old producer's disable.
+  Remove that disable before expanding the owner's parent switches.
+
+- A frozen manifest also affects market-only uninstall receipts (#38391).
+  Exercise removal with the program compiled and with it absent. For a
+  retired importer, compare the entire transaction on an empty database.
+  A missing plugin row alone can hide a committed claim or module switch.
+  Exercise rollback after retaining an independent package's data too.
+  A stop-shell receipt can suppress a still-pending import in older builds.
+
 - A Monday overnight interval still includes Tuesday's early hours when
   Tuesday is a day off (#45078). Assign the shift by its start weekday
   and the message count by its actual date. Test the first morning of a
@@ -306,6 +353,24 @@
 - An Excel error and a string can both display `#DIV/0!` (#43990). Check the saved type and value.
   Put an unrelated cell inside an XML extension between a real error and the next implicit address.
   Verify that both error locations survive and that a text lookalike adds no warning.
+
+- The busiest model on a peak day may have used exactly as much the day
+  before (#50794). Compare adjacent periods ending on the selected date.
+  Test a flat leader and a smaller model that accounts for the entire increase.
+
+- The busiest day can have a different leading model from the whole week
+  (#50314). Pass the ranked date back in the reporting time zone. Check
+  records on both sides of local midnight and reject calendar dates the
+  zone skipped instead of letting them roll into an adjacent day.
+
+- A stable sort can hide a tie when the user asks for a short ranking
+  (#49987). Count the omitted entries tied with the last visible row before
+  truncating. Test both a shared lead and a tie below a unique leader.
+
+- A rolling seven-day leader can have no usage since Monday's budget reset
+  (#49235). Share the start of the week with the budget and check the total
+  against its recorded usage. Test both sides of Monday midnight after a
+  daylight saving change.
 
 - A model with unchanged usage can still lead yesterday's ranking (#48705).
   Select the previous local date before counting. Check a query just after
