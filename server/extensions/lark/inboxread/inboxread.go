@@ -9,6 +9,7 @@ package inboxread
 import (
 	"context"
 	"crypto/sha256"
+	"log"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ type Collector struct {
 	language    func(context.Context) string
 	ownBotAppID func(context.Context) string
 	escape      func(string) string
+	logf        func(string, ...any) // nil: the process's log
 
 	inboxMu            sync.Mutex
 	inboxThings        map[string]wire.ConnectorInboxThing
@@ -119,6 +121,14 @@ func (c *Collector) Serve(lang, ownBotAppID func(context.Context) string) {
 // SetGuard sets what makes a message's text safe inside the host's own context blocks. Without it whoever takes the
 // items does that.
 func (c *Collector) SetGuard(guard func(string) string) { c.escape = guard }
+
+func (c *Collector) log(format string, args ...any) {
+	if c.logf != nil {
+		c.logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
 
 // SetPageLimit bounds the pages of one round. Zero is the default.
 func (c *Collector) SetPageLimit(pages int) {

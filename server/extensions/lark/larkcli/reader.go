@@ -63,6 +63,11 @@ func (r *Runner) classify(result Result) error {
 	return nil
 }
 
+// unreadable is the failure of a command that exited cleanly with an answer that cannot be read.
+func (r *Runner) unreadable(args []string, cause error) error {
+	return failedCommand(args, exitedCleanly, r.fail(KindOther, cause))
+}
+
 // Run executes a read-only user command and returns its JSON stdout. It is the
 // generic escape hatch for adapter additions; typed methods below own the L2
 // command shapes.
@@ -147,18 +152,19 @@ func (r *Runner) ExecuteProfile(ctx context.Context, profile string, args []stri
 	result, err := r.Invoke(ctx, profile, args, mode, identity, input)
 	if err != nil {
 		if !result.Started() || KindOf(err) == KindTimeout {
-			return nil, err
+			return nil, failedCommand(args, neverExited, err)
 		}
+		exit := exitCode(err)
 		if classified := r.classify(result); classified != nil {
 			if mode != OutputAuth && SignedOut(KindOf(classified)) {
 				r.InvalidateAuth()
 			}
-			return nil, classified
+			return nil, failedCommand(args, exit, classified)
 		}
-		return nil, r.fail(KindOther, err)
+		return nil, failedCommand(args, exit, r.fail(KindOther, err))
 	}
 	if result.Truncated() {
-		return nil, r.fail(KindOther, errors.New("lark-cli output exceeded limit"))
+		return nil, failedCommand(args, exitedCleanly, r.fail(KindOther, errors.New("lark-cli output exceeded limit")))
 	}
 	return result.Stdout(), nil
 }
@@ -302,15 +308,16 @@ func (r *Runner) authStatus(ctx context.Context, live bool) (AuthStatus, error) 
 	if err != nil {
 		return AuthStatus{}, err
 	}
+	args := []string{"auth", "status"}
 	out, err := ReadAuth(ctx, r.cache, profile, live, func(ctx context.Context) ([]byte, error) {
-		return r.ExecuteProfile(ctx, profile, []string{"auth", "status"}, OutputAuth, "", nil)
+		return r.ExecuteProfile(ctx, profile, args, OutputAuth, "", nil)
 	})
 	if err != nil {
 		return AuthStatus{}, r.CacheError(err)
 	}
 	auth, err := DecodeAuth(out, r.now())
 	if err != nil {
-		return AuthStatus{}, r.fail(KindOther, err)
+		return AuthStatus{}, r.unreadable(args, err)
 	}
 	return auth, nil
 }

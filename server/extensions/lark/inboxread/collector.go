@@ -27,6 +27,10 @@ const (
 	inboxTopicLimit      = 2048
 	inboxSeedPages       = 2
 	inboxInitialLookback = 2 * time.Minute
+	// A round of Watch that fails is tried again this often before the watch waits for the next round, the wait
+	// doubling each time. Only the first failed round is: a failure that lasts costs one try a round.
+	watchRetries    = 2
+	watchRetryFirst = 5 * time.Second
 	// Message search indexes most messages at once but some only minutes later (a direct message was seen
 	// arriving in search about ten minutes after it was sent). The cursor keeps this much behind the newest
 	// message it saw so a late-indexed one is still inside the next rounds' window; the seen ledger drops
@@ -114,7 +118,11 @@ func (c *Collector) SetPollInterval(interval time.Duration) {
 // Poll performs one bounded Inbox round for both chat messages and watched
 // document comments. It is exported for focused connector tests and for
 // embedders that already own a scheduler.
-func (c *Collector) Poll(ctx context.Context) (bool, error) {
+func (c *Collector) Poll(ctx context.Context) (bool, error) { return c.poll(ctx, true) }
+
+// poll is Poll, without the watched documents when documents is false: they report no failure of their own, so trying a
+// failed round again is not a reason to read them again.
+func (c *Collector) poll(ctx context.Context, documents bool) (bool, error) {
 	if c == nil || c.runner == nil {
 		return false, cli.NewError(cli.KindNotInstalled, nil, nil)
 	}
@@ -126,11 +134,8 @@ func (c *Collector) Poll(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	chatMoved, chatErr := c.pollChat(ctx)
-	docMoved := c.pollDocumentsRound(ctx)
-	if chatErr != nil {
-		return chatMoved || docMoved, chatErr
-	}
-	return chatMoved || docMoved, nil
+	docMoved := documents && c.pollDocumentsRound(ctx)
+	return chatMoved || docMoved, chatErr
 }
 
 // pollChat performs the bounded chat Inbox round. Source selection is handled
@@ -425,28 +430,91 @@ func directPartner(chat cli.Chat) json.RawMessage {
 	return b
 }
 
-// Watch polls until ctx ends or a poll fails, and calls changed after one that produced a new or updated item.
+// Watch polls until ctx ends, and calls changed after a poll that produced a new or updated item. A failed poll does not
+// end it: a failure moves neither the search cursor nor the seen ledger past what was not read, so a later round reads
+// from where the last good one ended. Only a collector with nothing to read through returns an error.
 func (c *Collector) Watch(ctx context.Context, changed func()) error {
-	for {
-		moved, err := c.Poll(ctx)
+	if c == nil || c.runner == nil {
+		return cli.NewError(cli.KindNotInstalled, nil, nil)
+	}
+	failed, said := 0, ""
+	for ctx.Err() == nil {
+		err := c.watchRound(ctx, changed, failed == 0)
+		if ctx.Err() != nil {
+			break
+		}
+		text := ""
+		if err != nil {
+			failed++
+			text = pollFailure(err)
+		}
+		switch {
+		case text != "" && text != said: // a lasting failure is one line, not one a round
+			c.log("lark inbox: poll failed, trying again every %s: %s", c.Interval(), text)
+		case text == "" && failed > 0:
+			c.log("lark inbox: poll works again after %d failed rounds", failed)
+			failed = 0
+		}
+		said = text
+		if !sleep(ctx, c.Interval()) {
+			break
+		}
+	}
+	return nil
+}
+
+// watchRound is one poll. With retry, one whose failure can pass by itself is tried again a few times.
+func (c *Collector) watchRound(ctx context.Context, changed func(), retry bool) error {
+	wait := watchRetryFirst
+	for try := 0; ; try++ {
+		moved, err := c.poll(ctx, try == 0)
 		if moved {
 			changed()
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
+		if err == nil || !retry || try == watchRetries || !passing(err) || !sleep(ctx, wait) {
 			return err
 		}
-		timer := time.NewTimer(c.Interval())
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return nil
-		case <-timer.C:
+		wait *= 2
+	}
+}
+
+// passing says whether asking again in a moment can help. A login, permission or installation needs the user first, and
+// a rate limit only gets worse.
+func passing(err error) bool {
+	switch cli.KindOf(err) {
+	case cli.KindOther, cli.KindTimeout, cli.KindStalePageToken:
+		return true
+	}
+	return false
+}
+
+// pollFailure is what the log may say of a failed poll: which command failed, how it exited and the failure's category.
+// Never the error's own text, whose causes a reader or a store can fill with what it was given.
+func pollFailure(err error) string {
+	command, code, exited, ok := cli.FailedCommand(err)
+	if !ok {
+		var failure cli.Failure
+		if !errors.As(err, &failure) {
+			return "the Inbox state could not be read or saved"
 		}
+		return fmt.Sprintf("kind=%s", cli.KindOf(err))
+	}
+	exit := "none"
+	if exited {
+		exit = strconv.Itoa(code)
+	}
+	return fmt.Sprintf("command=%q exit=%s kind=%s", command, exit, cli.KindOf(err))
+}
+
+// sleep waits for d, false when ctx ends first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

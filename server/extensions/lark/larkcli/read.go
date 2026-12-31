@@ -113,7 +113,7 @@ func (r *Runner) ListMessages(ctx context.Context, chatID, thread, before string
 	}
 	var page MessagePage
 	if err := DecodeData(out, &page); err != nil {
-		return MessagePage{}, r.fail(KindOther, errors.New("invalid message list JSON"))
+		return MessagePage{}, r.unreadable(args, errors.New("invalid message list JSON"))
 	}
 	for i, j := 0, len(page.Messages)-1; i < j; i, j = i+1, j-1 {
 		page.Messages[i], page.Messages[j] = page.Messages[j], page.Messages[i]
@@ -149,13 +149,14 @@ func (r *Runner) ListDirectChats(ctx context.Context, limit int) (ChatList, erro
 	if limit > 100 {
 		limit = 100
 	}
-	out, err := r.Execute(ctx, []string{"im", "+chat-list", "--types", "p2p", "--sort", "active_time", "--page-size", fmt.Sprint(limit)}, OutputJSON)
+	args := []string{"im", "+chat-list", "--types", "p2p", "--sort", "active_time", "--page-size", fmt.Sprint(limit)}
+	out, err := r.Execute(ctx, args, OutputJSON)
 	if err != nil {
 		return ChatList{}, err
 	}
 	var page ChatList
 	if err := DecodeData(out, &page); err != nil {
-		return ChatList{}, r.fail(KindOther, errors.New("invalid chat list JSON"))
+		return ChatList{}, r.unreadable(args, errors.New("invalid chat list JSON"))
 	}
 	return page, nil
 }
@@ -184,7 +185,7 @@ func (r *Runner) ListMessagesSince(ctx context.Context, chatID, start string, li
 	}
 	var page MessagePage
 	if err := DecodeData(out, &page); err != nil {
-		return MessagePage{}, r.fail(KindOther, errors.New("invalid message list JSON"))
+		return MessagePage{}, r.unreadable(args, errors.New("invalid message list JSON"))
 	}
 	for i, j := 0, len(page.Messages)-1; i < j; i, j = i+1, j-1 {
 		page.Messages[i], page.Messages[j] = page.Messages[j], page.Messages[i]
@@ -218,7 +219,7 @@ func (r *Runner) SearchMessages(ctx context.Context, query string, opts SearchOp
 	}
 	var page MessagePage
 	if err := DecodeData(out, &page); err != nil {
-		return MessagePage{}, r.fail(KindOther, errors.New("invalid message search JSON"))
+		return MessagePage{}, r.unreadable(args, errors.New("invalid message search JSON"))
 	}
 	return page, nil
 }

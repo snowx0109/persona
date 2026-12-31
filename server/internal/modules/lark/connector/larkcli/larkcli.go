@@ -5,6 +5,7 @@ package larkcli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -331,10 +332,11 @@ func (c *Connector) statusForError(ctx context.Context, st connectorwire.Status,
 }
 
 func (c *Connector) statusError(ctx context.Context, st connectorwire.Status, err error, kind adapter.ErrorKind) connectorwire.Status {
-	if e, ok := err.(*adapter.Error); ok {
+	var failure *adapter.Error
+	if errors.As(err, &failure) {
 		switch kind {
 		case adapter.KindMissingPermission:
-			return c.statusMissingScopes(ctx, st, e.MissingScopes, "", "")
+			return c.statusMissingScopes(ctx, st, failure.MissingScopes, "", "")
 		case adapter.KindNotLoggedIn:
 			return c.statusNotSignedIn(ctx, st)
 		case adapter.KindExpired:
@@ -347,8 +349,8 @@ func (c *Connector) statusError(ctx context.Context, st connectorwire.Status, er
 		st.Error = i18n.T(c.lang(ctx), "hub-connectors.not_installed")
 		st.Guide = []string{i18n.T(c.lang(ctx), "hub-connectors.install_guide")}
 	case adapter.KindUnsupportedVersion:
-		if e, ok := err.(*adapter.Error); ok {
-			st.Error = i18n.T(c.lang(ctx), "hub-connectors.old_version", i18n.Args{"got": e.Version, "want": e.Minimum})
+		if failure != nil {
+			st.Error = i18n.T(c.lang(ctx), "hub-connectors.old_version", i18n.Args{"got": failure.Version, "want": failure.Minimum})
 		} else {
 			st.Error = i18n.T(c.lang(ctx), "hub-connectors.old_version", i18n.Args{"got": "", "want": adapter.MinimumVersion})
 		}
