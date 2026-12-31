@@ -27,6 +27,8 @@ export interface Project {
   repos: Repo[];
   /** The workflow offered first for its tasks. */
   default_workflow_id?: string;
+  /** Names what `root_todo_ids` and `repos` hold; a hub from before it sends none. */
+  lists_revision?: string;
 }
 
 export interface WorkflowStage {

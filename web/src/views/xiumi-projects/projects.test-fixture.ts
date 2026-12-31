@@ -31,7 +31,9 @@ export interface FakeHub {
   /** Pages of a session's items, by "machine/session", the newest first. */
   items: Record<string, object[]>;
   asked: Asked[];
-  /** Holds the answer to a request back until it resolves. */
+  /** The hub is from before `lists_revision`: it sends none and refuses the field that goes with it. */
+  old?: boolean;
+  /** Holds the answer to a request back until it resolves; when it rejects, the answer is lost. */
   hold?: (asked: Asked) => Promise<void> | undefined;
   /** Answers a write in place of the default one. */
   refuse?: (asked: Asked) => { status: number; body: unknown } | undefined;
@@ -43,6 +45,8 @@ const sentPrefs = (prefs: ViewPrefs): ViewPrefs =>
   Object.fromEntries(Object.entries(prefs).filter(([key, value]) => key === "sort_desc" || (Array.isArray(value) ? value.length : value)));
 
 const without = (from: object | undefined, name: string): object => Object.fromEntries(Object.entries(from ?? {}).filter(([key]) => key !== name));
+
+const listsRevision = (p: Project) => JSON.stringify([p.root_todo_ids, p.repos]);
 
 const PROJECTS = "/api/v1/xiumi/projects";
 const WORKFLOWS = "/api/v1/xiumi/workflows";
@@ -56,9 +60,12 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
     return `W/"tr-${revisions.indexOf(now)}"`;
   };
   const hub: FakeHub = { state: state(), tasks: [], details: {}, timelines: {}, deliveries: {}, runs: {}, items: {}, asked: [], ...over };
+  const sent = (now: ProjectsState): ProjectsState => (hub.old ? now : { ...now, projects: now.projects.map((p) => ({ ...p, lists_revision: listsRevision(p) })) });
   const answer = (path: string, query: URLSearchParams, method: string, body?: Record<string, unknown>, held?: string | null) => {
     if (path.startsWith(PROJECTS)) {
-      if (method === "GET") return json({ state: hub.state });
+      if (method === "GET") return json({ state: sent(hub.state) });
+      const { expected_lists_revision: expected, ...edit } = body ?? {};
+      if (hub.old && expected !== undefined) return json({ error: "unknown field", code: "invalid_request" }, 400);
       const next = structuredClone(hub.state);
       next.revision++;
       const meta = /\/tasks\/(.+)\/meta$/.exec(path)?.[1];
@@ -71,9 +78,10 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       else if (folder) next.folders = method === "DELETE" ? next.folders.filter((f) => f.id !== folder) : next.folders.map((f) => (f.id === folder ? { ...f, ...body } : f));
       else if (path === PROJECTS) next.projects.push(newProject((id = "prj_new"), body));
       else if (method === "DELETE") next.projects = next.projects.filter((p) => p !== one);
-      else if (one) Object.assign(one, body, "archived" in (body ?? {}) ? { archived_at: body?.archived ? "2026-03-09T00:00:00Z" : undefined } : {});
+      else if (one && expected !== undefined && expected !== listsRevision(one)) return json({ error: "changed", code: "project_changed" }, 409);
+      else if (one) Object.assign(one, edit, "archived" in (body ?? {}) ? { archived_at: body?.archived ? "2026-03-09T00:00:00Z" : undefined } : {});
       hub.state = next;
-      return json({ id, state: next });
+      return json({ id, state: sent(next) });
     }
     if (path.startsWith(WORKFLOWS)) {
       if (method === "GET") return json(offered({ workflows: [...offered().workflows, ...hub.state.workflows] }));
@@ -81,7 +89,7 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       const workflows = hub.state.workflows.filter((w) => w.id !== id);
       if (method !== "DELETE") workflows.push({ ...hub.state.workflows.find((w) => w.id === id), ...body, id } as Workflow);
       hub.state = { ...hub.state, revision: hub.state.revision + 1, workflows, projects: hub.state.projects.map((p) => (method === "DELETE" && p.default_workflow_id === id ? { ...p, default_workflow_id: undefined } : p)) };
-      return json({ id, state: hub.state });
+      return json({ id, state: sent(hub.state) });
     }
     const flow = /^\/api\/v1\/xiumi\/tasks\/([^/]+)\/workflow(\/start)?$/.exec(path);
     if (flow) {

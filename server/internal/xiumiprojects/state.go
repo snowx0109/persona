@@ -54,6 +54,8 @@ type project struct {
 	DefaultWorkflowID string `json:"default_workflow_id,omitempty"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
+	// ListsRevision is listsRevision in a reply, for the client to send back with new lists. It is never stored.
+	ListsRevision string `json:"lists_revision,omitempty"`
 }
 
 // repo is a code directory on one of the user's computers. The path is only shown, never opened by the hub.
@@ -144,6 +146,7 @@ func normalized(st state) state {
 		if p.FolderID != "" && st.folder(p.FolderID) < 0 {
 			p.FolderID = ""
 		}
+		p.ListsRevision = "" // only a reply has one, and a file made from a reply by hand may have an old one
 		if p.RootTodoIDs == nil {
 			p.RootTodoIDs = []string{}
 		}
@@ -201,6 +204,15 @@ func replaceFile(path string, raw []byte) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// forReply is the state as a client gets it: each project with the revision of its lists.
+func (st state) forReply() state {
+	st.Projects = slices.Clone(st.Projects)
+	for i := range st.Projects {
+		st.Projects[i].ListsRevision = st.Projects[i].listsRevision()
+	}
+	return st
 }
 
 func (st *state) folder(id string) int {

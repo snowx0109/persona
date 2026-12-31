@@ -1,6 +1,9 @@
 package xiumiprojects
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -31,6 +34,8 @@ const (
 var (
 	errNotFound = errors.New("not found")
 	errCycle    = errors.New("a folder cannot be moved into itself or a folder below it")
+	// errProjectChanged refuses an edit made from lists that someone else has replaced since.
+	errProjectChanged = errors.New("the project was changed meanwhile; read it again and repeat the edit")
 
 	refPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,199}$`)
 	windowsPattern = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
@@ -70,6 +75,11 @@ type projectEdit struct {
 	Repos       *[]repo   `json:"repos"`
 
 	DefaultWorkflowID *string `json:"default_workflow_id"`
+
+	// ExpectedListsRevision is the lists_revision of the project that RootTodoIDs and Repos were made from. They replace
+	// the stored lists whole, so an edit made from other lists would undo someone's change and is refused. A client from
+	// before this check sends none, and its lists are taken as they are.
+	ExpectedListsRevision *string `json:"expected_lists_revision"`
 }
 
 // taskMetaEdit is partial like the others; an empty string clears the field.
@@ -177,6 +187,9 @@ func (st *state) editProject(id string, in projectEdit, now string) error {
 		return errNotFound
 	}
 	p := &st.Projects[i]
+	if in.ExpectedListsRevision != nil && *in.ExpectedListsRevision != p.listsRevision() {
+		return errProjectChanged
+	}
 	if in.Name != nil {
 		name, err := cleanName(*in.Name)
 		if err != nil {
@@ -244,6 +257,14 @@ func (st *state) editProject(id string, in projectEdit, now string) error {
 	}
 	p.UpdatedAt = now
 	return nil
+}
+
+// listsRevision names what the project's lists hold. It is worked out from them instead of being counted: nothing else
+// about the project moves it, and it is right whoever wrote the file, be it a hub from before it or someone by hand.
+func (p project) listsRevision() string {
+	raw, _ := json.Marshal([]any{p.RootTodoIDs, p.Repos}) // strings only: cannot fail
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
 }
 
 // placeProjects is placeFolders for the projects directly in parent.

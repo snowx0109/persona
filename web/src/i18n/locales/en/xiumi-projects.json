@@ -9,6 +9,7 @@
   "retry": "Try again",
   "error_unreadable": "The saved projects file is damaged or was written by a newer version. It was left as it is. Repair or move it on the Persona server, then try again.",
   "error_cycle": "A folder cannot go inside itself",
+  "error_changed": "This project was changed in another window, so your change was not saved. Check the current version and try again.",
   "filling": "Finished tasks are still loading, so the counts may grow.",
   "partial": "There are more finished tasks than this page loads, so the counts are partial.",
   "stale": "Tasks could not be updated, so this list may be out of date.",

@@ -75,13 +75,15 @@ func reply(w http.ResponseWriter, st state, id string, err error) {
 			// ID names what the request created or changed.
 			ID    string `json:"id,omitempty"`
 			State state  `json:"state"`
-		}{id, st})
+		}{id, st.forReply()})
 	case errors.Is(err, errNotFound):
 		apierr.WriteCode(w, http.StatusNotFound, "not_found", err)
 	case errors.Is(err, errBuiltin):
 		apierr.WriteCode(w, http.StatusConflict, "workflow_builtin", err)
 	case errors.Is(err, errCycle):
 		apierr.WriteCode(w, http.StatusConflict, "folder_cycle", err)
+	case errors.Is(err, errProjectChanged):
+		apierr.WriteCode(w, http.StatusConflict, "project_changed", err)
 	case errors.As(err, &bad):
 		apierr.WriteCode(w, http.StatusBadRequest, "invalid_request", err)
 	case errors.Is(err, errUnreadable):

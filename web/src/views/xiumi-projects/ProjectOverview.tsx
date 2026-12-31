@@ -4,7 +4,7 @@ import { useStore } from "../../lib/store";
 import { Button, IconButton, toast } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
 import { navigate } from "../../lib/router";
-import { deleteProject, editProject, projectsError, type ProjectEdit } from "./api";
+import { deleteProject, editProject, projectsError, type ProjectChange } from "./api";
 import { progressOf, type Row } from "./model";
 import { Field, phaseLabel, ProgressBar } from "./parts";
 import { ALL, type Project } from "./types";
@@ -13,8 +13,8 @@ import { choicesOf } from "./workflow";
 
 const SHOWN = ["working", "waiting", "needs_you", "pending_review", "idle"] as const;
 
-/** An edit, or one made from the project as the hub has it by then: a list is changed there, never replaced by an old one. */
-type Save = (edit: ProjectEdit | ((now: Project) => ProjectEdit)) => Promise<boolean>;
+/** Says whether it was saved, so a form keeps what was typed when it was not. */
+type Save = (edit: ProjectChange) => Promise<boolean>;
 
 export function ProjectOverview({ project, rows }: { project: Project; rows: readonly Row[] }) {
   const { state, readOnly, tasks, machineName, openWorkflows } = useView();
@@ -142,7 +142,7 @@ export function ProjectOverview({ project, rows }: { project: Project; rows: rea
   );
 }
 
-function About({ project, onCancel, onSave }: { project: Project; onCancel: () => void; onSave: (edit: ProjectEdit) => void }) {
+function About({ project, onCancel, onSave }: { project: Project; onCancel: () => void; onSave: (edit: ProjectChange) => void }) {
   const [name, setName] = useState(project.name);
   const [icon, setIcon] = useState(project.icon ?? "");
   const [description, setDescription] = useState(project.description ?? "");

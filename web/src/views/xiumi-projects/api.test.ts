@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { editProject, editTaskMeta, placeOf, readProjects, resetProjects, setPrefs, useProjects } from "./api";
-import { fakeHub, newProject, state, writes, type Asked } from "./projects.test-fixture";
+import { fakeHub, newProject, state, writes, type Asked, type FakeHub } from "./projects.test-fixture";
 import type { ProjectsState } from "./types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,6 +18,13 @@ const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(600
 const start = async () => {
   act(() => root.render(createElement(Show)));
   await settle();
+};
+
+const add = (path: string) => editProject("p", (now) => ({ repos: [...now.repos, { machine_id: "m", path }] }));
+const paths = (hub: FakeHub) => hub.state.projects[0].repos.map((r) => r.path);
+const otherWindowAdds = (hub: FakeHub, path: string) => {
+  const [first, ...rest] = hub.state.projects;
+  hub.state = { ...hub.state, revision: hub.state.revision + 1, projects: [{ ...first, repos: [...first.repos, { machine_id: "m", path }] }, ...rest] };
 };
 
 /** Lets the answers to writes out one at a time. */
@@ -69,13 +76,55 @@ describe("writes to one object", () => {
     const { hold, next } = gate();
     const hub = fakeHub({ state: state({ projects: [newProject("p")] }), hold });
     await start();
-    const add = (path: string) => editProject("p", (now) => ({ repos: [...now.repos, { machine_id: "m", path }] }));
     void add("~/one");
     void add("~/two");
     await settle();
     await next();
     await next();
-    expect(hub.state.projects[0].repos.map((r) => r.path)).toEqual(["~/one", "~/two"]);
+    expect(paths(hub)).toEqual(["~/one", "~/two"]);
+  });
+
+  it("are not refused for what this window wrote itself, even when the answer to that was lost", async () => {
+    const hub = fakeHub({ state: state({ projects: [newProject("p")] }) });
+    hub.hold = (a) => (a.method === "PATCH" && !JSON.stringify(a.body).includes("~/two") ? Promise.reject(new TypeError("network")) : undefined);
+    await start();
+    const one = expect(add("~/one")).rejects.toThrow();
+    const two = add("~/two");
+    await settle();
+    await one;
+    await two;
+    expect(paths(hub)).toEqual(["~/one", "~/two"]);
+  });
+
+  it("make the next change from the current lists after another window's change refused one", async () => {
+    const hub = fakeHub({ state: state({ projects: [newProject("p")] }) });
+    await start();
+    otherWindowAdds(hub, "~/theirs");
+    const one = expect(add("~/one")).rejects.toMatchObject({ status: 409 });
+    const two = add("~/two");
+    await settle();
+    await one;
+    await two;
+    expect(paths(hub)).toEqual(["~/theirs", "~/two"]);
+    expect(shown?.projects[0].repos.map((r) => r.path)).toEqual(["~/theirs", "~/two"]);
+  });
+
+  it("are not refused when another window changed something else", async () => {
+    const hub = fakeHub({ state: state({ projects: [newProject("p"), newProject("q")] }) });
+    await start();
+    hub.state = { ...hub.state, revision: 9, view_prefs: { layout: "table" }, projects: [{ ...hub.state.projects[0], name: "Renamed" }, newProject("q", { repos: [{ machine_id: "m", path: "~/q" }] })] };
+    void add("~/one");
+    await settle();
+    expect(hub.state.projects[0]).toMatchObject({ name: "Renamed", repos: [{ path: "~/one" }] });
+    expect(writes(hub).at(-1)).toContain("expected_lists_revision");
+  });
+
+  it("carry nothing an older hub does not know", async () => {
+    const hub = fakeHub({ state: state({ projects: [newProject("p")] }), old: true });
+    await start();
+    void add("~/one");
+    await settle();
+    expect(paths(hub)).toEqual(["~/one"]);
   });
 
   it("go on after one of them was refused", async () => {

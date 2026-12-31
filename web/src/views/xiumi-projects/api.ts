@@ -28,6 +28,9 @@ export interface ProjectEdit {
   default_workflow_id?: string;
 }
 
+/** An edit of a project that is there. Its lists replace the hub's whole, so they are only made from the ones it has. */
+export type ProjectChange = Omit<ProjectEdit, "repos" | "root_todo_ids"> | ((now: Project) => ProjectEdit);
+
 export interface FolderEdit {
   name?: string;
   parent_id?: string;
@@ -48,6 +51,8 @@ interface Held {
 
 let held: Held = { owner: "" };
 let reading: Promise<void> | null = null;
+/** The read after a refused write, while it is under way. */
+let recovering: Promise<void> | null = null;
 /** How many answers were taken, so an answer knows whether another came in after its request left. */
 let taken = 0;
 /** View choices the hub has not confirmed. */
@@ -77,6 +82,7 @@ function restart(owner: string): Held {
   unsaved = undefined;
   setting = [];
   reading = null;
+  recovering = null;
   turns.clear();
   return (held = { owner });
 }
@@ -106,11 +112,12 @@ function accept(owner: string, reply: Reply, since: number): void {
   set({ owner, base: reply.state, state: drawn(reply.state) });
 }
 
-/** What went wrong, in words: the two refusals only this feature has, else the hub's own. */
+/** What went wrong, in words: the refusals only this feature has, else the hub's own. */
 export function projectsError(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.body.code === "projects_unreadable") return t("xiumi-projects.error_unreadable");
     if (e.body.code === "folder_cycle") return t("xiumi-projects.error_cycle");
+    if (e.body.code === "project_changed") return t("xiumi-projects.error_changed");
   }
   return errorText(e);
 }
@@ -133,10 +140,13 @@ export function readProjects(): Promise<void> {
 }
 
 /** Sends a write once the ones before it to the same address are answered, so the hub gets them in the order they were
- *  made. After a refusal the state is read again: what is shown may not be what the hub holds. */
+ *  made. After a refusal the state is read again: what is shown may not be what the hub holds. An edit made from that
+ *  state waits for this read. The write before it may have reached the hub although its answer was lost, and an edit
+ *  made from the lists before that would conflict with this window's own. */
 function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?: object | (() => object), root = ROOT): Promise<string> {
   const { owner } = current();
   const send = async (): Promise<string> => {
+    if (typeof json === "function" && recovering) await recovering;
     if (owner !== credentialOwner()) throw new DOMException("The account changed", "AbortError");
     const since = taken;
     try {
@@ -145,7 +155,12 @@ function write(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, json?:
       return reply.id ?? "";
     } catch (e) {
       // a read already under way may have left before this write reached the hub
-      if (owner === credentialOwner()) void (reading ? reading.then(readProjects) : readProjects());
+      if (owner === credentialOwner()) {
+        const read: Promise<void> = (reading ? reading.then(readProjects) : readProjects()).finally(() => {
+          if (recovering === read) recovering = null;
+        });
+        recovering = read;
+      }
       throw e;
     }
   };
@@ -174,7 +189,12 @@ export const createFolder = (edit: FolderEdit & { name: string }) => write("POST
 export const editFolder = (id: string, edit: Later<Folder, FolderEdit>) => write("PATCH", `/folders/${enc(id)}`, later<Folder, FolderEdit>("folders", id, edit));
 export const deleteFolder = (id: string) => write("DELETE", `/folders/${enc(id)}`);
 export const createProject = (edit: ProjectEdit & { name: string }) => write("POST", "", edit);
-export const editProject = (id: string, edit: Later<Project, ProjectEdit>) => write("PATCH", `/${enc(id)}`, later<Project, ProjectEdit>("projects", id, edit));
+/** Lists go with the revision of the ones they were made from, so the hub refuses them when another window changed those. */
+export const editProject = (id: string, edit: ProjectChange) =>
+  write("PATCH", `/${enc(id)}`, later<Project, ProjectEdit & { expected_lists_revision?: string }>("projects", id, typeof edit !== "function" ? edit : (now) => {
+    const made = edit(now);
+    return now.lists_revision && (made.repos || made.root_todo_ids) ? { ...made, expected_lists_revision: now.lists_revision } : made;
+  }));
 export const deleteProject = (id: string) => write("DELETE", `/${enc(id)}`);
 
 export type WorkflowEdit = Omit<Workflow, "id">;

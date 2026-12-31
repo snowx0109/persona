@@ -447,6 +447,91 @@ func TestConcurrentWritesAreAllKept(t *testing.T) {
 	}
 }
 
+func TestOfTwoListEditsMadeFromTheSameListsOneIsRefused(t *testing.T) {
+	for _, list := range []struct{ field, base, a, b string }{
+		{"repos", `{"machine_id":"m","path":"/base"}`, `{"machine_id":"m","path":"/a"}`, `{"machine_id":"m","path":"/b"}`},
+		{"root_todo_ids", `"todo_base"`, `"todo_a"`, `"todo_b"`},
+	} {
+		t.Run(list.field, func(t *testing.T) {
+			c := newClient(t)
+			made := c.ok("POST", "", `{"name":"p","`+list.field+`":[`+list.base+`]}`)
+			seen := made.project(t, made.ID).ListsRevision
+			edit := func(revision string, items ...string) string {
+				return `{"` + list.field + `":[` + strings.Join(items, ",") + `],"expected_lists_revision":"` + revision + `"}`
+			}
+			own := []string{list.a, list.b}
+			replies := make([]*httptest.ResponseRecorder, len(own))
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range own {
+				replies[i] = httptest.NewRecorder()
+				wg.Go(func() {
+					<-start
+					c.h.ServeHTTP(replies[i], httptest.NewRequest("PATCH", "/api/v1/xiumi/projects/"+made.ID, strings.NewReader(edit(seen, list.base, own[i]))))
+				})
+			}
+			close(start)
+			wg.Wait()
+			won := slices.IndexFunc(replies, func(r *httptest.ResponseRecorder) bool { return r.Code == http.StatusOK })
+			if won < 0 {
+				t.Fatalf("both were refused: %s, %s", replies[0].Body, replies[1].Body)
+			}
+			lost := 1 - won
+			var no answer
+			if err := json.Unmarshal(replies[lost].Body.Bytes(), &no); err != nil || replies[lost].Code != http.StatusConflict || no.Code != "project_changed" {
+				t.Fatalf("the other got %d %s, want 409 project_changed", replies[lost].Code, replies[lost].Body)
+			}
+			items := func(a answer) int {
+				p := a.project(t, made.ID)
+				return len(p.Repos) + len(p.RootTodoIDs)
+			}
+			now := c.ok("GET", "/state", "")
+			if now.State.Revision != made.State.Revision+1 || items(now) != 2 {
+				t.Fatalf("after one of two edits: %+v", now.State)
+			}
+			// made again from what is there now, the other edit joins the first
+			after := c.ok("PATCH", "/"+made.ID, edit(now.project(t, made.ID).ListsRevision, list.base, own[won], own[lost]))
+			if items(after) != 3 {
+				t.Errorf("after both edits: %+v", after.State)
+			}
+		})
+	}
+}
+
+func TestOnlyItsListsMoveAProjectsListsRevision(t *testing.T) {
+	c := newClient(t)
+	id := c.ok("POST", "", `{"name":"p","repos":[{"machine_id":"m","path":"/a"}]}`).ID
+	other := c.ok("POST", "", `{"name":"other"}`).ID
+	of := func(a answer) string { return a.project(t, id).ListsRevision }
+	seen := of(c.ok("GET", "/state", ""))
+	if seen == "" {
+		t.Fatal("a project is read without a lists_revision")
+	}
+	for _, edit := range [][3]string{
+		{"PUT", "/prefs", `{"layout":"table"}`},
+		{"PATCH", "/tasks/todo_1/meta", `{"project_id":"` + id + `"}`},
+		{"PATCH", "/" + other, `{"position":0,"repos":[{"machine_id":"m","path":"/b"}]}`},
+		{"PATCH", "/" + id, `{"name":"q","pinned":true}`},
+	} {
+		if got := of(c.ok(edit[0], edit[1], edit[2])); got != seen {
+			t.Errorf("%s %s moved it", edit[0], edit[1])
+		}
+	}
+	moved := of(c.ok("PATCH", "/"+id, `{"repos":[],"expected_lists_revision":"`+seen+`"}`))
+	if moved == seen {
+		t.Error("other repositories did not move it")
+	}
+	if raw, err := os.ReadFile(c.file); err != nil || strings.Contains(string(raw), "lists_revision") {
+		t.Errorf("it is stored (%v):\n%s", err, raw)
+	}
+	// a client that knows nothing of it is not refused
+	c.ok("PATCH", "/"+id, `{"root_todo_ids":["todo_1"]}`)
+	c.refused("PATCH", "/"+id, `{"name":"r","repos":[],"expected_lists_revision":"`+moved+`"}`, http.StatusConflict, "project_changed")
+	if p := c.ok("GET", "/state", "").project(t, id); p.Name != "q" || len(p.RootTodoIDs) != 1 {
+		t.Errorf("a refused edit left %+v", p)
+	}
+}
+
 func TestEditsAreStampedWithTheServiceClock(t *testing.T) {
 	now := time.Date(2026, 3, 1, 8, 0, 0, 0, time.FixedZone("", 3600))
 	s := newService(t.TempDir(), func() time.Time { return now }, func(p string) string { return p + "1" })
