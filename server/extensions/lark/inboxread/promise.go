@@ -3,6 +3,7 @@ package inboxread
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -78,7 +79,7 @@ func (c *Collector) pollOwnerPromises(ctx context.Context, auth cli.AuthStatus, 
 	c.inboxMu.Unlock()
 
 	reads := 0
-	var lastError error
+	failed := error(nil)
 	for _, group := range scan {
 		c.inboxMu.Lock()
 		since := c.inboxState.PromiseSince[group]
@@ -93,7 +94,7 @@ func (c *Collector) pollOwnerPromises(ctx context.Context, auth cli.AuthStatus, 
 			ChatID: group, Sender: auth.OpenID, Start: since.UTC().Format(time.RFC3339), Limit: 50,
 		})
 		if err != nil {
-			lastError = err
+			failed = errors.Join(failed, err)
 			continue
 		}
 		slices.SortStableFunc(page.Messages, func(a, b cli.Message) int {
@@ -132,7 +133,7 @@ func (c *Collector) pollOwnerPromises(ctx context.Context, auth cli.AuthStatus, 
 			reads++
 			thread, err := c.runner.ListMessages(ctx, group, msg.ThreadID, "", 12)
 			if err != nil {
-				lastError = err
+				failed = errors.Join(failed, err)
 				continue
 			}
 			request := promiseRequest(msg, thread.Messages, auth.OpenID)
@@ -163,7 +164,7 @@ func (c *Collector) pollOwnerPromises(ctx context.Context, auth cli.AuthStatus, 
 			c.inboxMu.Unlock()
 		}
 	}
-	return changed, lastError
+	return changed, failed
 }
 
 func ownsPromiseMessage(msg cli.Message, owner string) bool {

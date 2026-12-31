@@ -26,6 +26,30 @@ func TestCommandNameKeepsValuesOut(t *testing.T) {
 	}
 }
 
+func TestFailureOfLooksAtEveryFailure(t *testing.T) {
+	limited := func(kind ErrorKind) bool { return kind == KindRateLimited }
+	timeout := failedCommand([]string{"im", "+chat-list"}, neverExited, NewError(KindTimeout, nil, nil))
+	limit := failedCommand([]string{"im", "+messages-search"}, 4, NewError(KindRateLimited, nil, nil))
+	for name, err := range map[string]error{
+		"alone":      limit,
+		"after":      errors.Join(timeout, limit),
+		"before":     errors.Join(limit, timeout),
+		"nested":     fmt.Errorf("a: %w", errors.Join(errors.New("planted"), fmt.Errorf("%w, %w", timeout, limit))),
+		"as a cause": failedCommand([]string{"im", "+messages-search"}, 4, NewError(KindOther, nil, errors.Join(NewError(KindRateLimited, nil, nil)))),
+	} {
+		found := FailureOf(err, limited)
+		command, code, _, _ := FailedCommand(found)
+		if KindOf(found) != KindRateLimited || command != "im +messages-search" || code != 4 {
+			t.Errorf("%s: found %v of %q, exit %d", name, found, command, code)
+		}
+	}
+	for _, err := range []error{nil, errors.New("planted"), errors.Join(timeout, timeout)} {
+		if found := FailureOf(err, limited); found != nil {
+			t.Errorf("FailureOf(%v) = %v", err, found)
+		}
+	}
+}
+
 func TestFailedCommandKeepsTheFailure(t *testing.T) {
 	failure := NewError(KindMissingPermission, []string{"im:message"}, nil)
 	err := fmt.Errorf("round: %w", failedCommand([]string{"im", "+chat-list"}, 3, failure))

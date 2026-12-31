@@ -32,6 +32,9 @@ type watchReader struct {
 	fail     func(search int) error
 	searches []time.Duration // since started
 	starts   []string        // the start each search asked for
+
+	direct func() error            // what the direct chats' list answers; nil: no chat
+	asked  func(chat string) error // what a search of one chat answers; nil: no message
 }
 
 type watchLog struct {
@@ -45,7 +48,10 @@ func (*watchReader) AuthStatus(context.Context) (cli.AuthStatus, error) {
 
 func (*watchReader) BotOpenID(context.Context) (string, error) { return "ou_bot", nil }
 
-func (*watchReader) ListDirectChats(context.Context, int) (cli.ChatList, error) {
+func (r *watchReader) ListDirectChats(context.Context, int) (cli.ChatList, error) {
+	if r.direct != nil {
+		return cli.ChatList{}, r.direct()
+	}
 	return cli.ChatList{}, nil
 }
 
@@ -60,6 +66,9 @@ func (*watchReader) OwnedDocuments(context.Context, string) ([]cli.OwnedDocument
 func (r *watchReader) SearchMessages(ctx context.Context, _ string, opts cli.SearchOptions) (cli.MessagePage, error) {
 	if err := ctx.Err(); err != nil {
 		return cli.MessagePage{}, err
+	}
+	if opts.ChatID != "" && r.asked != nil {
+		return cli.MessagePage{}, r.asked(opts.ChatID)
 	}
 	if opts.AtMe || opts.Sender != "" { // the seed of the topics, not a round's search
 		return cli.MessagePage{}, nil
@@ -221,6 +230,96 @@ func TestWatchDoesNotRetryAtOnceWhatNeedsTheUser(t *testing.T) {
 				}
 				if err, _ := stop(); err != nil {
 					t.Fatalf("watch ended with %v", err)
+				}
+			})
+		})
+	}
+}
+
+// One failure that lasts ends the round's tries, wherever it stands among those that pass, and is the one told.
+func TestWatchDoesNotRetryAtOnceAMixedFailure(t *testing.T) {
+	timeout, limited := cli.NewError(cli.KindTimeout, nil, nil), cli.NewError(cli.KindRateLimited, nil, errors.New(plantedBody))
+	other, denied := cli.NewError(cli.KindOther, nil, nil), cli.NewError(cli.KindMissingPermission, nil, errors.New(plantedToken))
+	for name, test := range map[string]struct {
+		err  error
+		want string // the kind told; empty when every failure can pass
+	}{
+		"passes first":     {errors.Join(timeout, limited), "rate_limited"},
+		"lasts first":      {errors.Join(limited, timeout), "rate_limited"},
+		"nested":           {errors.Join(other, fmt.Errorf(plantedBody+": %w", errors.Join(timeout, errors.Join(nil, denied)))), "missing_permission"},
+		"several verbs":    {fmt.Errorf("%w, %w: "+plantedChat, timeout, limited), "rate_limited"},
+		"behind a failure": {cli.NewError(cli.KindTimeout, nil, errors.Join(other, limited)), "rate_limited"},
+		"all pass":         {errors.Join(timeout, fmt.Errorf("%w, %w", other, cli.NewError(cli.KindStalePageToken, nil, nil))), ""},
+		"a store's too":    {errors.Join(errors.New(plantedBody), timeout), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, lines, _, stop := startWatch(t, &watchReader{fail: func(int) error { return test.err }})
+				reader := c.runner.(*watchReader)
+				time.Sleep(c.Interval() - time.Second) // sleep-ok: the clock is synctest's
+				synctest.Wait()
+				_, _ = stop()
+				tries, kind := 1, test.want
+				if test.want == "" {
+					tries, kind = 1+watchRetries, "timeout"
+				}
+				if got := reader.at(); len(got) != tries {
+					t.Errorf("searches at %v, want %d in the round", got, tries)
+				}
+				got := strings.Join(lines.all(), "\n")
+				if len(lines.all()) != 1 || !strings.HasSuffix(got, "kind="+kind) {
+					t.Errorf("logged %q, want one line about %s", got, kind)
+				}
+				for _, secret := range []string{plantedChat, plantedBody, plantedToken} {
+					if strings.Contains(got, secret) {
+						t.Errorf("logged %q, which has %q", got, secret)
+					}
+				}
+			})
+		})
+	}
+}
+
+// The sources of a round fail each for itself: a limit one of them met counts whatever the others say after it.
+func TestWatchDoesNotRetryAtOnceWhenOneSourceMetALimit(t *testing.T) {
+	timeout, limited := cli.NewError(cli.KindTimeout, nil, nil), cli.NewError(cli.KindRateLimited, nil, nil)
+	for name, test := range map[string]struct {
+		fail  func(*Collector, *watchReader)
+		tries int
+	}{
+		"followed groups": {func(_ *Collector, r *watchReader) {
+			r.asked = func(chat string) error { return map[string]error{"oc_a": limited, "oc_b": timeout}[chat] }
+		}, 1},
+		"direct chats": {func(_ *Collector, r *watchReader) {
+			r.direct = func() error { return timeout }
+			r.asked = func(string) error { return limited }
+		}, 1},
+		"documents": {func(c *Collector, r *watchReader) {
+			r.direct = func() error { return timeout }
+			c.docs.setRateLimit(time.Now().Add(time.Hour))
+		}, 1},
+		"none": {func(_ *Collector, r *watchReader) {
+			r.direct = func() error { return timeout }
+			r.asked = func(string) error { return timeout }
+		}, 1 + watchRetries},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reader := &watchReader{started: time.Now(), fail: func(int) error { return nil }}
+				c := langCollector(reader, nil)
+				c.logf = (&watchLog{}).logf
+				c.ensureDocuments()
+				c.ownerPromiseGroups = map[string]struct{}{"oc_a": {}, "oc_b": {}}
+				if _, err := c.Poll(t.Context()); err != nil { // a group is read from its second round on
+					t.Fatal(err)
+				}
+				test.fail(c, reader)
+				before := len(reader.at())
+				if err := c.watchRound(t.Context(), func() {}, true); err == nil {
+					t.Fatal("the round did not fail")
+				}
+				if got := len(reader.at()) - before; got != test.tries {
+					t.Errorf("%d tries in the round, want %d", got, test.tries)
 				}
 			})
 		})

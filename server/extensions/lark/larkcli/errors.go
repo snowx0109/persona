@@ -55,6 +55,31 @@ func failureOf(err error) (ErrorKind, []string) {
 	return ErrorKind(kind), scopes
 }
 
+// FailureOf returns the first failure in err whose category is one match takes, with the command it is of; nil when
+// there is none. It looks at everything err wraps or joins, where KindOf tells the first category alone.
+func FailureOf(err error, match func(ErrorKind) bool) error {
+	if failure, ok := err.(Failure); ok {
+		if kind, _ := failure.LarkCLIFailure(); match(ErrorKind(kind)) {
+			return err
+		}
+	}
+	switch wrapped := err.(type) {
+	case *commandFailure:
+		if found := FailureOf(wrapped.error, match); found != nil {
+			return &commandFailure{error: found, command: wrapped.command, exit: wrapped.exit}
+		}
+	case interface{ Unwrap() []error }:
+		for _, one := range wrapped.Unwrap() {
+			if found := FailureOf(one, match); found != nil {
+				return found
+			}
+		}
+	case interface{ Unwrap() error }:
+		return FailureOf(wrapped.Unwrap(), match)
+	}
+	return nil
+}
+
 // Error is a failure without the CLI's output, which can hold message bodies, account data or tokens.
 type Error struct {
 	kind   ErrorKind

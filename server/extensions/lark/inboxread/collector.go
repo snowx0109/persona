@@ -341,7 +341,7 @@ func (c *Collector) pollChat(ctx context.Context) (bool, error) {
 	c.inboxPendingMove = c.inboxPendingMove || changed
 	if err := c.saveInboxStateLocked(ctx); err != nil {
 		c.inboxMu.Unlock()
-		return false, err
+		return false, errors.Join(err, directErr, promiseErr)
 	}
 	c.inboxCollecting = login == c.inboxLogin
 	c.inboxVisibleThings = nil
@@ -471,26 +471,35 @@ func (c *Collector) watchRound(ctx context.Context, changed func(), retry bool) 
 		if moved {
 			changed()
 		}
-		if err == nil || !retry || try == watchRetries || !passing(err) || !sleep(ctx, wait) {
+		if err == nil || !retry || try == watchRetries || lasting(err) != nil || c.documentsLimited() || !sleep(ctx, wait) {
 			return err
 		}
 		wait *= 2
 	}
 }
 
-// passing says whether asking again in a moment can help. A login, permission or installation needs the user first, and
-// a rate limit only gets worse.
-func passing(err error) bool {
-	switch cli.KindOf(err) {
-	case cli.KindOther, cli.KindTimeout, cli.KindStalePageToken:
-		return true
-	}
-	return false
+// lasting is the failure of a poll that asking again in a moment does not help: a login, permission or installation
+// needs the user first, and a rate limit only gets worse. nil when every one of err's can pass by itself. A poll reads
+// several sources and joins what failed, so one that lasts can stand behind one that passes.
+func lasting(err error) error {
+	return cli.FailureOf(err, func(kind cli.ErrorKind) bool {
+		return kind != cli.KindOther && kind != cli.KindTimeout && kind != cli.KindStalePageToken
+	})
+}
+
+// documentsLimited says whether the watched documents met a rate limit, which is the chats' too: they are read through
+// the same login, and report no failure of their own.
+func (c *Collector) documentsLimited() bool {
+	return c.docs != nil && c.docs.rateLimited(c.currentTime())
 }
 
 // pollFailure is what the log may say of a failed poll: which command failed, how it exited and the failure's category.
-// Never the error's own text, whose causes a reader or a store can fill with what it was given.
+// Never the error's own text, whose causes a reader or a store can fill with what it was given. Of several failures it
+// is the one that lasts.
 func pollFailure(err error) string {
+	if failure := lasting(err); failure != nil {
+		err = failure
+	}
 	command, code, exited, ok := cli.FailedCommand(err)
 	if !ok {
 		var failure cli.Failure
