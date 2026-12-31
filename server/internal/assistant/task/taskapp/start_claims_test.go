@@ -243,7 +243,7 @@ func TestUnderwayListsStartsInFlightAndInLine(t *testing.T) {
 			t.Fatalf("%s: listed %v, changes %d -> %d", name, underway()[id], before, b.Changes())
 		}
 	}
-	var claim, plan, admission StartClaim
+	claim, plan, admission := StartClaim{}, StartClaim{}, StartClaim{}
 	step("claimed", "a", true, func() { claim, _ = b.Claim("a") })
 	step("claim finished", "a", false, func() { b.Finish(claim, proto.Session{}, false) })
 	step("plan start", "b", true, func() { plan = b.TrackPlan("b", StartClaim{}, false, false) })

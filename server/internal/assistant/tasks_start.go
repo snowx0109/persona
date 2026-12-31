@@ -1371,6 +1371,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		runOnDone()
 		// A standing hold can be started from its broadcast before this goroutine returns.
 		s.tasks.starts.Finish(t.startClaim, proto.Session{}, false)
+		s.publishOriginWork(ctx) // a start that ended without an Agent may have changed no to-do
 	})
 	defer release()
 	s.publishOriginWork(ctx)

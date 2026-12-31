@@ -1,6 +1,7 @@
 package rolepipeline
 
 import (
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,10 +24,39 @@ type Book struct {
 	mu       sync.Mutex
 	byTodo   map[string]*assistantwire.RolePipeline
 	starting map[parallelStart]bool
-	// startChanges moves, under mu and after the change, with starting.
+	// turns are the to-dos whose last document seen has a live personal turn. One stays when its document is dropped:
+	// a failed write says nothing about the Agent at work.
+	turns map[string]bool
+	// turnsUnfollowed is set while nobody reads the turns, so none is known to go on.
+	turnsUnfollowed bool
+	// startChanges moves, under mu and after the change, with starting, turns and turnsUnfollowed.
 	startChanges atomic.Uint64
 	// polling holds the pipeline/run keys whose periodic reconciliation is in flight, across ticks.
 	polling map[string]struct{}
+}
+
+// putLocked caches an independent copy of p and notes whether a personal Agent works on it. mu is held.
+func (b *Book) putLocked(todoID string, p *assistantwire.RolePipeline) {
+	if b.byTodo == nil {
+		b.byTodo = map[string]*assistantwire.RolePipeline{}
+	}
+	b.byTodo[todoID] = Clone(p)
+	b.noteTurnLocked(todoID, liveTurn(p))
+}
+
+func (b *Book) noteTurnLocked(todoID string, live bool) {
+	if b.turns[todoID] == live {
+		return
+	}
+	if b.turns == nil {
+		b.turns = map[string]bool{}
+	}
+	if live {
+		b.turns[todoID] = true
+	} else {
+		delete(b.turns, todoID)
+	}
+	b.startChanges.Add(1)
 }
 
 // Cached returns an independent copy of the cached pipeline document, or nil.
@@ -43,12 +73,9 @@ func (b *Book) Cached(todoID string) *assistantwire.RolePipeline {
 // monotonic revisions so a lagging reader cannot roll the cache back.
 func (b *Book) SetCached(todoID string, p *assistantwire.RolePipeline) {
 	b.mu.Lock()
-	if b.byTodo == nil {
-		b.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
 	cur := b.byTodo[todoID]
 	if cur == nil || p.CreatedAt.After(cur.CreatedAt) || p.CreatedAt.Equal(cur.CreatedAt) && p.Revision > cur.Revision {
-		b.byTodo[todoID] = Clone(p)
+		b.putLocked(todoID, p)
 	}
 	b.mu.Unlock()
 }
@@ -56,32 +83,45 @@ func (b *Book) SetCached(todoID string, p *assistantwire.RolePipeline) {
 // PutCachedIfAbsent stores an independent copy only when no document is cached for todoID.
 func (b *Book) PutCachedIfAbsent(todoID string, p *assistantwire.RolePipeline) {
 	b.mu.Lock()
-	if b.byTodo == nil {
-		b.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
 	if b.byTodo[todoID] == nil {
-		b.byTodo[todoID] = Clone(p)
+		b.putLocked(todoID, p)
 	}
 	b.mu.Unlock()
 }
 
-// DropCached forgets the cached document.
+// DropCached forgets the cached document, for the next read to load it again.
 func (b *Book) DropCached(todoID string) {
 	b.mu.Lock()
 	delete(b.byTodo, todoID)
 	b.mu.Unlock()
 }
 
+// Forget drops the document of a to-do that is gone, with its personal turn.
+func (b *Book) Forget(todoID string) {
+	b.mu.Lock()
+	delete(b.byTodo, todoID)
+	b.noteTurnLocked(todoID, false)
+	b.mu.Unlock()
+}
+
+// FollowTurns says whether personal turns are being read.
+func (b *Book) FollowTurns(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.turnsUnfollowed == !on {
+		return
+	}
+	b.turnsUnfollowed = !on
+	b.startChanges.Add(1)
+}
+
 // SaveCached applies the storeless compare-and-set branch and caches the saved copy.
 func (b *Book) SaveCached(p *assistantwire.RolePipeline, expected int64) (*assistantwire.RolePipeline, error) {
 	b.mu.Lock()
-	if b.byTodo == nil {
-		b.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
 	cur := b.byTodo[string(p.TodoID)]
 	saved, err := CleanupCached(cur, p, expected)
 	if err == nil {
-		b.byTodo[string(p.TodoID)] = Clone(p)
+		b.putLocked(string(p.TodoID), p)
 	}
 	b.mu.Unlock()
 	return saved, err
@@ -144,12 +184,16 @@ func (b *Book) StartingFor(todoID string) bool {
 // StartChanges moves whenever Underway may answer differently.
 func (b *Book) StartChanges() uint64 { return b.startChanges.Load() }
 
-// Underway adds to ids the to-dos with a parallel-dispatch start in flight, and returns the StartChanges they are of.
+// Underway adds to ids the to-dos with a parallel-dispatch start in flight or a live personal turn, which no Agent link
+// on the to-do shows, and returns the StartChanges they are of.
 func (b *Book) Underway(ids map[string]bool) uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for key := range b.starting {
 		ids[key.TodoID] = true
+	}
+	if !b.turnsUnfollowed {
+		maps.Copy(ids, b.turns)
 	}
 	return b.startChanges.Load()
 }

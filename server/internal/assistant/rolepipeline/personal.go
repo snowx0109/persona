@@ -109,6 +109,12 @@ func PersonalStage(p *assistantwire.RolePipeline) bool {
 		p.Current >= 0 && p.Current < len(p.Stages) && p.Stages[p.Current].PersonalAgent != nil
 }
 
+// liveTurn reports that p's personal Agent was given its stage and has not ended it, waiting for an answer included. A
+// turn without an ID was never sent: it waits for the owner to send it.
+func liveTurn(p *assistantwire.RolePipeline) bool {
+	return PersonalStage(p) && p.ArchivedAt.IsZero() && p.PersonalTurn != nil && p.PersonalTurn.ID != ""
+}
+
 // Poll reads one live turn. A nil receipt means no transition; the manager
 // persists a change to Waiting separately from any completed receipt.
 func Poll(ctx context.Context, ext Connector, p *assistantwire.RolePipeline, now time.Time) *assistantwire.RolePipelineReceipt {

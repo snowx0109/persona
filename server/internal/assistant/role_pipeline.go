@@ -201,6 +201,7 @@ func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePip
 }
 func (s *Service) deleteRolePipeline(ctx context.Context, todoID string) {
 	rolepipeline.Delete(ctx, rolePipelineStoreHost{s}, todoID)
+	s.rolePipelines.Forget(todoID)
 }
 
 // rolePipelineStoreHost adapts Service's cache and store for the pipeline persistence component.
@@ -903,7 +904,10 @@ func (s *Service) beginPersonalStage(ctx context.Context, t Todo, p *assistantwi
 }
 
 func (s *Service) pollPersonalStages(ctx context.Context) {
-	rolepipeline.PollPersonalTurns(ctx, s.rolePipelineOn(ctx), s.ext != nil, func(ctx context.Context) ([]string, error) {
+	on := s.rolePipelineOn(ctx)
+	s.rolePipelines.FollowTurns(on)
+	defer s.publishOriginWork(ctx) // a turn first read here after a restart changes no to-do
+	rolepipeline.PollPersonalTurns(ctx, on, s.ext != nil, func(ctx context.Context) ([]string, error) {
 		if st, ok := s.store().(interface {
 			PersonalRolePipelineIDs(context.Context) ([]string, error)
 		}); ok {

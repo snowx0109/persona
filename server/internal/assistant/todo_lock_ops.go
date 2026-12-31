@@ -516,6 +516,13 @@ func (b *todoBook) startChanges() uint64 {
 	return b.starts.changes()
 }
 
+func (b *todoBook) startsUnderway() (map[string]bool, uint64) {
+	if b.starts == nil {
+		return nil, 0
+	}
+	return b.starts.underway()
+}
+
 // workGen is the generation of the conversations' work: the book's and the starts'. Neither ever goes back, so their sum
 // stands still only while both do. 0, a book nobody counts, stays 0.
 func (b *todoBook) workGen(starts uint64) uint64 {
@@ -529,11 +536,7 @@ func (b *todoBook) workGen(starts uint64) uint64 {
 func (b *todoBook) workSource(holds briefingHolds) func(func(uint64, convworkapply.TodoSource)) {
 	return func(fill func(uint64, convworkapply.TodoSource)) {
 		held := holds()
-		var underway map[string]bool
-		var starts uint64
-		if b.starts != nil {
-			underway, starts = b.starts.underway()
-		}
+		underway, starts := b.startsUnderway()
 		b.mu.RLock()
 		defer b.mu.RUnlock()
 		fill(b.workGen(starts), func(yield convworkapply.TodoYield) {

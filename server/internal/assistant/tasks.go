@@ -790,6 +790,9 @@ type planTaskPatch struct {
 	s        *Service
 	change   func(*PlanTask) error
 	snapshot *TaskPlan
+	todo     string // the edited task's to-do
+	queued   bool   // the task waited in line before the edit
+	waits    bool   // it does after it
 }
 
 func (e *planTaskPatch) apply(task *PlanTask) error {
@@ -797,9 +800,7 @@ func (e *planTaskPatch) apply(task *PlanTask) error {
 	if err := e.change(task); err != nil {
 		return err
 	}
-	if waits := task.Queue != nil; waits || queued {
-		e.s.tasks.starts.NoteQueued(task.TodoID, waits)
-	}
+	e.todo, e.queued, e.waits = task.TodoID, queued, task.Queue != nil
 	e.s.todos.confirmedPlacements.InvalidateIfPending(task.TodoID, task.Placement != nil && task.Placement.isPending())
 	return nil
 }
@@ -834,6 +835,9 @@ func (e *planTaskPatch) EditSnapshot(row db.TaskPlanRow, index int) (json.RawMes
 }
 
 func (e *planTaskPatch) PublishSaved(ctx context.Context, row db.TaskPlanRow) {
+	if e.queued || e.waits {
+		e.s.tasks.starts.NoteQueued(e.todo, e.waits)
+	}
 	p := e.snapshot
 	if p == nil {
 		p = planFromRow(row)
