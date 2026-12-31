@@ -298,7 +298,7 @@ func (e *Executor) settleStorageCheckout(ctx context.Context, r *taskworkspace.I
 		return StoragePathMissing(r.Path)
 	}
 	j := &e.journal
-	if j.Cleanup == nil || !e.sameGitDir(r) || !StoragePathMissing(r.Path) {
+	if j.Cleanup == nil || !e.sameGitDir(r) || !StoragePathMissing(r.Path) || managedworkspace.RemovalPending(r.Path) {
 		return false
 	}
 	fields, err := managedworkspace.WorktreeList(ctx, r.CommonDir)

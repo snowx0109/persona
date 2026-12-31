@@ -270,6 +270,8 @@ func (n *Service) ReclaimOwnedWorktree(ctx context.Context, req repository.Recla
 	}
 	if err := managedworkspace.RestoreInterruptedRemoval(path); err != nil {
 		n.logf("worktree %s: an interrupted removal could not be undone: %v", path, err)
+		res.SkipReason = "cleanup_failed"
+		return res, nil
 	}
 	inspected := n.inspectOwnedWorktree(ctx, path, repoHint, false)
 	if inspected.SkipReason != "" {

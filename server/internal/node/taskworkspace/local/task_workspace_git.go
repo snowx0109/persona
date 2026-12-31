@@ -301,7 +301,7 @@ func (e *Executor) cleanup(ctx context.Context, req taskworkspace.Request) taskw
 		for i := range j.Repositories {
 			r := &j.Repositories[i]
 			if !r.Removed && r.State == "ready" {
-				if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) && e.sameGitDir(r) {
+				if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) && !managedworkspace.RemovalPending(r.Path) && e.sameGitDir(r) {
 					fields, err := managedworkspace.WorktreeList(ctx, r.CommonDir)
 					if err == nil && !managedworkspace.StillListed(fields, r.Path) {
 						r.Removed = true

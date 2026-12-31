@@ -731,6 +731,17 @@ while active worktrees keep their objects and can push. Keep the lock file durin
 because an existing waiter may already have opened it. Temporary pack cleanup is only safe
 in an idle, exclusively owned legacy store.
 
+## A worktree is the directory its repository registers
+
+A copied worktree carries the original's `.git` file, so every Git command in the copy works and reports the original's
+branch. Before removing or rewriting anything, check both directions: the `.git` file names the administration directory,
+and that directory's `gitdir` file names this directory. Compare directories as files, because linked parents, relative
+links and other spellings of one path are valid.
+
+An unforced removal moves the checkout to a sibling name first. When the way back stops half way, the worktree stays
+locked and `RemovalPending` holds: a checkout missing from its path is then not a removed one, so keep its branch,
+registration and receipt until the next request has moved it back.
+
 ## A feature branch in a task worktree is not drift (#25383)
 
 Agents follow repository rules and switch to their own branch inside the task worktree before opening a PR. Checking

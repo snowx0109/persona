@@ -22,7 +22,8 @@ const (
 	// the checkout past the path length Git accepts.
 	asidePrefix = ".persona-rm-"
 	// `git worktree prune` drops a registration whose checkout is missing,
-	// unless the worktree is locked. The lock covers only the moves.
+	// unless the worktree is locked. The lock covers the moves, and stays
+	// when the way back could not be completed.
 	asideLockReason = "Persona is moving this checkout"
 	// Listing every ignored file of a cold dependency tree is slow.
 	hiddenFilesTimeout = time.Minute
@@ -50,7 +51,8 @@ func (e *ChangedCheckoutError) Error() string {
 }
 
 // StrandedCheckoutError says that a kept checkout could not return to its path,
-// because something else is there now. Nothing was deleted at either place.
+// mostly because something else is there now. Nothing was deleted at either
+// place, and the registration stays for RestoreInterruptedRemoval.
 type StrandedCheckoutError struct {
 	path string
 	err  error
@@ -87,9 +89,9 @@ type hiddenFile struct {
 // The sibling name keeps the move on one file system and keeps relative links
 // between checkout and repository valid. A checkout that cannot be renamed (a
 // mount point, or open files on Windows) is refused untouched, and so is a
-// directory the repository does not register (CheckRemovable). After a crash the
-// files are at the original path or the sibling, and RestoreInterruptedRemoval
-// moves them back.
+// directory the repository does not register (CheckRemovable). After a crash or
+// a failed move back the files are at the original path or the sibling, and
+// RestoreInterruptedRemoval completes the way back.
 func RemoveAside(ctx context.Context, checkout string, rescan Rescan, remove func(ctx context.Context, checkout string) error) error {
 	if rescan == nil {
 		return errors.New("an unforced removal needs an inspection to repeat")
@@ -126,27 +128,47 @@ func CheckRemovable(ctx context.Context, checkout string) error {
 	return err
 }
 
-// RestoreInterruptedRemoval moves a checkout back that a removal left at its
-// sibling name when the process stopped. It never replaces anything at checkout,
-// and leaves alone a directory the repository does not register there.
+// RestoreInterruptedRemoval completes what an interrupted removal left undone:
+// it moves the checkout back from its sibling name, corrects the registration
+// and only then releases the lock. It never replaces anything at checkout and
+// leaves alone a directory the repository does not register there. After an
+// error the caller must not clean up anything that belongs to the checkout.
 func RestoreInterruptedRemoval(checkout string) error {
 	if _, busy := removals.LoadOrStore(checkout, struct{}{}); busy {
 		return nil
 	}
 	defer removals.Delete(checkout)
 	aside := asidePath(checkout)
-	if _, err := os.Lstat(checkout); !errors.Is(err, os.ErrNotExist) {
-		link, err := readCheckoutLink(checkout)
-		if err != nil || !link.registers(checkout) {
-			return nil
+	left, leftErr := readCheckoutLink(aside)
+	if link, err := readCheckoutLink(checkout); err == nil {
+		if leftErr == nil && sameFile(os.Stat, left.admin, link.admin) {
+			return &StrandedCheckoutError{path: aside, err: errors.New("a copy of it is at its path")}
 		}
-		return link.unlock()
+		if link.registers(checkout) {
+			return link.unlock()
+		}
+		if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) && link.names(aside) {
+			return link.reregister(checkout)
+		}
+		return nil
 	}
-	link, err := readCheckoutLink(aside)
-	if err != nil || !link.names(aside) && !link.names(checkout) {
+	if errors.Is(leftErr, os.ErrNotExist) || errors.Is(leftErr, errNotLinked) {
 		return nil // No leftover, or nothing of ours.
 	}
-	return link.moveBack(aside, checkout)
+	if leftErr != nil {
+		return &StrandedCheckoutError{path: aside, err: leftErr}
+	}
+	if !left.names(aside) && !left.names(checkout) {
+		return &StrandedCheckoutError{path: aside, err: errNotRegistered}
+	}
+	return left.moveBack(aside, checkout)
+}
+
+// RemovalPending reports that the files of checkout may still be at its sibling
+// name. A checkout missing from its path is not gone while this holds.
+func RemovalPending(checkout string) bool {
+	_, err := os.Lstat(filepath.Join(asidePath(checkout), ".git"))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // asidePath is the same for every attempt, which lets a later one find what an
@@ -263,21 +285,33 @@ func (l checkoutLink) names(checkout string) bool {
 // rest of the recorded path as Git spelled it (relative links, aliases).
 func (l checkoutLink) register(name string) error {
 	at := filepath.Join(l.admin, "gitdir")
-	next := at + ".persona-new"
 	value := path.Join(path.Dir(path.Dir(l.gitdir)), name, ".git") + "\n"
-	if err := os.WriteFile(next, []byte(value), 0o644); err != nil {
-		return err
+	if data, err := os.ReadFile(at); err == nil && string(data) == value {
+		return nil
 	}
-	return os.Rename(next, at)
+	next := at + ".persona-new"
+	err := os.WriteFile(next, []byte(value), 0o644)
+	if err == nil {
+		err = os.Rename(next, at)
+	}
+	if err != nil {
+		_ = os.Remove(next)
+	}
+	return err
 }
 
 func (l checkoutLink) lock() error {
-	f, err := os.OpenFile(filepath.Join(l.admin, "locked"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	at := filepath.Join(l.admin, "locked")
+	f, err := os.OpenFile(at, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	_, err = f.WriteString(asideLockReason + "\n")
-	return errors.Join(err, f.Close())
+	if err = errors.Join(err, f.Close()); err != nil {
+		// Without its reason nobody could tell this lock from the user's.
+		_ = os.Remove(at)
+	}
+	return err
 }
 
 // unlock removes only the lock made here, never one the user set.
@@ -293,41 +327,50 @@ func (l checkoutLink) unlock() error {
 	return os.Remove(at)
 }
 
+// move leaves the checkout at its new name, registered there and unlocked, or
+// goes back.
 func (l checkoutLink) move(ctx context.Context, from, to string) error {
 	if err := l.lock(); err != nil {
 		return fmt.Errorf("the worktree could not be locked: %w", err)
 	}
-	defer func() { _ = l.unlock() }()
 	// Under the lock no other removal can change what was checked before it.
 	if held, err := registeredLink(ctx, from); err != nil || held != l {
-		return cmp.Or(err, errNotRegistered)
+		return errors.Join(cmp.Or(err, errNotRegistered), l.unlock())
 	}
 	if _, err := os.Lstat(to); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%s is left from an earlier removal", to)
+		return errors.Join(fmt.Errorf("%s is left from an earlier removal", to), l.unlock())
 	}
 	if err := os.Rename(from, to); err != nil {
-		return err
+		return errors.Join(err, l.unlock())
 	}
-	if err := l.register(filepath.Base(to)); err != nil {
+	err := l.register(filepath.Base(to))
+	if err == nil {
+		err = l.unlock() // Git does not remove a locked worktree.
+	}
+	if err != nil {
 		return errors.Join(err, l.moveBack(to, from))
 	}
 	return nil
 }
 
 // moveBack does not depend on a context: a canceled request must not leave the
-// checkout under its temporary name.
+// checkout under its temporary name. The lock goes only once the directory and
+// its registration are both back, so that until then `git worktree prune` keeps
+// the registration for RestoreInterruptedRemoval.
 func (l checkoutLink) moveBack(aside, checkout string) error {
 	if _, err := os.Lstat(aside); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	// Git may have dropped the registration before its deletion failed.
 	_, err := os.Stat(l.admin)
-	registered := err == nil
-	if registered && l.unlock() == nil && l.lock() == nil {
-		defer func() { _ = l.unlock() }()
+	registered := !errors.Is(err, os.ErrNotExist)
+	if registered {
+		if err := l.lock(); err != nil && !errors.Is(err, os.ErrExist) {
+			return &StrandedCheckoutError{path: aside, err: err}
+		}
 	}
 	// A writer may have recreated the original path. An empty directory gives
-	// way; with content in it both copies stay, and Git keeps the sibling name.
+	// way; with content in it both copies stay.
 	_ = syscall.Rmdir(checkout)
 	if err := os.Rename(aside, checkout); err != nil {
 		return &StrandedCheckoutError{path: aside, err: err}
@@ -335,7 +378,19 @@ func (l checkoutLink) moveBack(aside, checkout string) error {
 	if !registered {
 		return nil
 	}
-	return l.register(filepath.Base(checkout))
+	return l.reregister(checkout)
+}
+
+// reregister ends the way back for a checkout that is at its path again.
+func (l checkoutLink) reregister(checkout string) error {
+	name := path.Base(path.Dir(l.gitdir))
+	if name == filepath.Base(asidePath(checkout)) {
+		name = filepath.Base(checkout)
+	}
+	if err := l.register(name); err != nil {
+		return fmt.Errorf("the registration of the checkout could not be restored: %w", err)
+	}
+	return l.unlock()
 }
 
 // UnchangedSince records the files a plain status leaves out (ignored files and

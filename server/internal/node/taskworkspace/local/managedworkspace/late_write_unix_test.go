@@ -179,12 +179,12 @@ func TestKeptCheckoutWhoseOriginalPathWasRecreated(t *testing.T) {
 			if !tt.empty {
 				wantFile(t, filepath.Join(checkout, "work.txt"), "at the old path\n")
 				wantFile(t, filepath.Join(stranded.path, "work.txt"), "in the checkout\n")
-				wantOnlyRegistered(t, repo, stranded.path)
+				wantLocked(t, repo, filepath.Join(common, "worktrees", "checkout"))
 				// Neither a retry nor a recovery replaces what is at the original path.
 				if err := RemoveCheckout(t.Context(), common, checkout, func(context.Context, string) string { return "" }, lateGit); err == nil {
 					t.Fatal("removed a directory that is not the checkout")
 				}
-				if err := RestoreInterruptedRemoval(checkout); err != nil {
+				if err := RestoreInterruptedRemoval(checkout); !errors.As(err, new(*StrandedCheckoutError)) {
 					t.Fatal(err)
 				}
 				wantFile(t, filepath.Join(checkout, "work.txt"), "at the old path\n")
@@ -207,7 +207,16 @@ func TestInterruptedRemovalIsRecoverableAtEveryStep(t *testing.T) {
 		"renamed": func(l checkoutLink, checkout, aside string) error {
 			return errors.Join(l.lock(), os.Rename(checkout, aside))
 		},
-		"registered": func(l checkoutLink, checkout, aside string) error { return l.move(t.Context(), checkout, aside) },
+		"registered": func(l checkoutLink, checkout, aside string) error {
+			return errors.Join(l.lock(), os.Rename(checkout, aside), l.register(filepath.Base(aside)))
+		},
+		"moved": func(l checkoutLink, checkout, aside string) error { return l.move(t.Context(), checkout, aside) },
+		"locked again": func(l checkoutLink, checkout, aside string) error {
+			return errors.Join(l.move(t.Context(), checkout, aside), l.lock())
+		},
+		"moved back": func(l checkoutLink, checkout, aside string) error {
+			return errors.Join(l.move(t.Context(), checkout, aside), l.lock(), os.Rename(aside, checkout))
+		},
 	}
 	for name, stop := range steps {
 		t.Run(name, func(t *testing.T) {

@@ -76,6 +76,9 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 			return e.reclaimProblem("identity_mismatch", r.RepoID, r.Path)
 		}
 		if _, err := os.Lstat(r.Path); !r.Removed && errors.Is(err, os.ErrNotExist) && e.ownershipProblem(r.Path) == "workspace_drift" {
+			if managedworkspace.RemovalPending(r.Path) {
+				return e.reclaimProblem("cleanup_failed", r.RepoID, r.Path)
+			}
 			fields, err := managedworkspace.WorktreeList(ctx, r.CommonDir)
 			if err != nil || !missingCheckoutConfirmed(fields, r.Path) || e.ownershipProblem(r.Path) != "workspace_drift" {
 				return e.reclaimProblem("workspace_drift", r.RepoID, r.Path)
