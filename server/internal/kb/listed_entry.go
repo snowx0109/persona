@@ -2,8 +2,29 @@ package kb
 
 import (
 	"context"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 )
+
+// entryStampers is how many files EntryStamps looks at at once: a stat is short, and a large kind has thousands.
+const entryStampers = 16
+
+// FileStamp tells one version of an entity's file from another without reading it, as metaCache does.
+type FileStamp struct{ stamp metaStamp }
+
+// Missing says that there was no file.
+func (s FileStamp) Missing() bool { return s.stamp.size == -1 }
+
+// Modified is when the file was written; the zero time when that is not known.
+func (s FileStamp) Modified() time.Time {
+	if s.stamp.size < 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, s.stamp.mod)
+}
 
 // EntryIDs are the ids the files of kind are kept under (SafeID), without reading a file.
 func (e *Engine) EntryIDs(ctx context.Context, kind string) ([]string, error) {
@@ -11,6 +32,22 @@ func (e *Engine) EntryIDs(ctx context.Context, kind string) ([]string, error) {
 		return nil, err
 	}
 	return e.Store.entityIDs(kind)
+}
+
+// EntryStamps are the stamps of the files ListedEntry reads for ids (EntryIDs of kind), in their order.
+func (e *Engine) EntryStamps(ctx context.Context, kind string, ids []string) ([]FileStamp, error) {
+	out, dir := make([]FileStamp, len(ids)), filepath.Join(e.Store.Dir, kind)
+	workers := min(entryStampers, runtime.GOMAXPROCS(0), len(ids))
+	wg := &sync.WaitGroup{}
+	for w := range workers {
+		wg.Go(func() {
+			for i := w * len(ids) / workers; i < (w+1)*len(ids)/workers && ctx.Err() == nil; i++ {
+				out[i] = FileStamp{entryStamp(filepath.Join(dir, ids[i], "meta.json"))}
+			}
+		})
+	}
+	wg.Wait()
+	return out, ctx.Err()
 }
 
 // ListedEntry reads one project, topic, chat or person as List shows it, less what List takes from other files (a

@@ -574,11 +574,15 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 				projKey := it.Kind + "/" + SafeID(it.ID)
 				n := len(p.Items)
 				if p.Items = addUnique(p.Items, projKey); len(p.Items) != n {
-					_ = e.Store.PutProject(p)
-					e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
+					if err := e.putIndexedProject(p); err != nil {
+						e.logf("project %s: %v", p.Slug, err)
+					}
 				}
 			}
-			_ = e.Store.PutItem(it)
+			if err := e.Store.PutItem(it); err != nil {
+				e.logf("%s: %v", key, err)
+				continue // waits its turn with the omitted ones below
+			}
 			e.index(it.Kind, it.ID, it.Title, it.Tagging, it.Note, it.At)
 			tagged[key] = true
 		}
@@ -608,7 +612,7 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 			for _, it := range skipped {
 				f = e.retries().items.fail(it.Kind+"/"+it.ID, itemAbout(it))
 			}
-			e.logf("tag items: model omitted %d of %d item(s) (failed %d time(s) in a row, next try in %s)",
+			e.logf("tag items: %d of %d item(s) omitted by the model or not written (failed %d time(s) in a row, next try in %s)",
 				len(skipped), len(batch), f.failures, retryWait(f.failures))
 		}
 	}

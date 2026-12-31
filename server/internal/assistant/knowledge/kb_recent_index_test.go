@@ -46,6 +46,9 @@ func newTimesStore() *timesStore {
 func (s *timesStore) PutKBEntity(_ context.Context, kind, id, _, _ string, _ int, _ []string, _ string, at time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lost {
+		return errors.New("the database is down")
+	}
 	if s.times[kind] == nil {
 		s.times[kind] = map[string]time.Time{}
 	}
@@ -76,9 +79,15 @@ func (s *timesStore) KBEntityTimes(_ context.Context, kinds []string) (map[strin
 
 func newRecentRig(t *testing.T) *recentRig {
 	t.Helper()
-	r := &recentRig{st: newTimesStore(), now: time.Now().UTC().Truncate(time.Second), logs: new([]string)}
-	var mu sync.Mutex
-	r.Component = kbServiceOn(t, newFakeHub(), r.st, t.TempDir(), func(f string, a ...any) {
+	return openRecentRig(t, newTimesStore(), t.TempDir())
+}
+
+// openRecentRig is a process that starts on dir and an index others may have written.
+func openRecentRig(t *testing.T, st *timesStore, dir string) *recentRig {
+	t.Helper()
+	r := &recentRig{st: st, now: time.Now().UTC().Truncate(time.Second), logs: new([]string)}
+	mu := &sync.Mutex{}
+	r.Component = kbServiceOn(t, newFakeHub(), r.st, dir, func(f string, a ...any) {
 		mu.Lock()
 		defer mu.Unlock()
 		*r.logs = append(*r.logs, fmt.Sprintf(f, a...))
@@ -91,6 +100,14 @@ func newRecentRig(t *testing.T) *recentRig {
 func (r *recentRig) file(t testing.TB, kind, id string, v any) {
 	t.Helper()
 	writeEntityFile(t, r.e, kind, id, v)
+}
+
+// written makes an entity's file one that was written at at.
+func (r *recentRig) written(t testing.TB, kind, id string, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(r.e.Store.Path(kind, id, "meta.json"), at, at); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // person has a file and a row, both saying at.
@@ -141,12 +158,14 @@ func writeEntityFile(t testing.TB, e *kb.Engine, kind, id string, v any) {
 	}
 }
 
-// Only the files of the entities the index says are recent are read: one that says otherwise by itself stays unread.
+// Of the files nobody wrote lately only those of the entities the index says are recent are read: one that says
+// otherwise by itself stays unread.
 func TestKBRecentReadsOnlyWhatTheIndexNames(t *testing.T) {
 	r := newRecentRig(t)
 	r.person(t, "new", r.now.Add(-time.Hour))
 	r.person(t, "old", r.now.Add(-72*time.Hour))
-	r.file(t, kb.KindPerson, "old", &kb.Person{ID: "old", Name: "Edited by hand", LastSeen: r.now})
+	r.file(t, kb.KindPerson, "old", &kb.Person{ID: "old", Name: "Says otherwise", LastSeen: r.now})
+	r.written(t, kb.KindPerson, "old", r.now.Add(-72*time.Hour))
 	if _, ids := r.recent(t, "kinds=people"); ids != "new" {
 		t.Fatalf("listed %q, want what the index names", ids)
 	}
@@ -347,26 +366,102 @@ func TestKBRecentStopsWithItsRequest(t *testing.T) {
 	}
 }
 
-// A time read before a change is not kept after it.
-func TestKBFileTimesDropAReadTheFileOutran(t *testing.T) {
-	var f kbFileTimes
-	now := time.Now()
-	ref := kbFileRef{kb.KindPerson, "a"}
-	read, _ := f.toRead(kb.KindPerson, []string{"a"}, nil, now)
-	f.changed(kb.KindPerson, "a")
-	f.kept(ref, read["a"], now.Add(-time.Hour))
-	if read, _ = f.toRead(kb.KindPerson, []string{"a"}, nil, now); len(read) != 1 {
-		t.Fatal("the file changed during its read and is not read again")
+// What was read of a file holds while the file and its row are the same, unless the file was written just before.
+func TestKBFileTimesHoldForOneVersionOfTheFile(t *testing.T) {
+	r := newRecentRig(t)
+	ids := []string{"a"}
+	version := func(age time.Duration, row time.Time) kbFileTime {
+		r.file(t, kb.KindPerson, "a", &kb.Person{ID: "a", LastSeen: r.now})
+		r.written(t, kb.KindPerson, "a", r.now.Add(-age))
+		stamps, err := r.e.EntryStamps(t.Context(), kb.KindPerson, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kbFileTime{stamp: stamps[0], row: row, indexed: !row.IsZero()}
 	}
-	f.kept(ref, read["a"], now.Add(-time.Hour))
-	if read, _ = f.toRead(kb.KindPerson, []string{"a"}, nil, now); len(read) != 0 {
+	f, first := &kbFileTimes{}, version(time.Hour, time.Time{})
+	reads := func(now kbFileTime) bool {
+		read, _ := f.toRead(kb.KindPerson, ids, []kbFileTime{now}, r.now.Add(-24*time.Hour))
+		return len(read) == 1
+	}
+	if !reads(first) {
+		t.Fatal("a file without a row is not read")
+	}
+	f.kept(kb.KindPerson, "a", first, time.Now())
+	if reads(first) {
 		t.Fatal("an old file that did not change is read again")
+	}
+	if !reads(version(time.Hour, r.now.Add(-48*time.Hour))) || !reads(version(2*time.Hour, time.Time{})) {
+		t.Fatal("a file is not read again with another row or another stamp")
+	}
+	f.files = nil
+	fresh := version(0, time.Time{})
+	f.kept(kb.KindPerson, "a", fresh, r.now)
+	if !reads(fresh) {
+		t.Fatal("a file that was being written when it was read is not read again")
+	}
+}
+
+// Another process that writes files and indexes them, or fails to, is seen at the next question, whatever this one
+// read of them before.
+func TestKBRecentSeesAnotherProcessesWrites(t *testing.T) {
+	for name, index := range map[string]func(*recentRig, time.Time){
+		"and its rows": func(r *recentRig, at time.Time) { r.row(t, kb.KindPerson, "a", at) },
+		"alone":        func(*recentRig, time.Time) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRecentRig(t)
+			r.person(t, "other", r.now.Add(-72*time.Hour))
+			r.file(t, kb.KindPerson, "a", &kb.Person{ID: "a", Name: "A", LastSeen: r.now.Add(-72 * time.Hour)})
+			r.written(t, kb.KindPerson, "a", r.now.Add(-2*time.Hour))
+			for i, want := range []string{"", "a", ""} {
+				if i > 0 {
+					at := r.now.Add(-time.Duration(73-72*(i%2)) * time.Hour)
+					r.file(t, kb.KindPerson, "a", &kb.Person{ID: "a", Name: "A", LastSeen: at})
+					r.written(t, kb.KindPerson, "a", r.now.Add(-time.Duration(60-i)*time.Minute))
+					index(r, at)
+				}
+				for range 2 {
+					if _, ids := r.recent(t, "kinds=people"); ids != want {
+						t.Fatalf("write %d: listed %q, want %q", i, ids, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A process that starts over an index its predecessor could not write goes by the files: rows can be old, missing or
+// about a write that never reached the file.
+func TestKBRecentAfterARestartDoesNotTrustTheIndexAlone(t *testing.T) {
+	r := newRecentRig(t)
+	old := r.now.Add(-72 * time.Hour)
+	for _, id := range []string{"behind", "ahead", "same", "lost"} {
+		r.person(t, id, old)
+		r.written(t, kb.KindPerson, id, old)
+	}
+	r.row(t, kb.KindPerson, "ahead", r.now)
+	delete(r.st.times[kb.KindPerson], "lost")
+	r.st.lost = true // the database is down
+	for _, id := range []string{"behind", "lost"} {
+		p, _ := r.e.Store.Person(id)
+		p.LastSeen = r.now.Add(-time.Hour)
+		if err := r.e.Store.PutPerson(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.End()
+	again := openRecentRig(t, r.st, r.e.Store.Dir)
+	for range 2 {
+		if _, ids := again.recent(t, "kinds=people"); ids != "behind lost" {
+			t.Fatalf("listed %q, want what the files say", ids)
+		}
 	}
 }
 
 // BenchmarkKBRecentPeople is the overview's request over 8,000 people in 25,000 files, of whom 40 are recent: from the
-// files and through the index, for a process that has read nothing yet and for one that has. The index is in memory:
-// a real one adds its query.
+// files, through the index, and through the index when every file was rewritten just now, which is as slow as the files
+// once; for a process that has read nothing yet and for one that has. The index is in memory: a real one adds its query.
 func BenchmarkKBRecentPeople(b *testing.B) {
 	const people, recent = 8000, 40
 	dir, st := b.TempDir(), newTimesStore()
@@ -397,6 +492,9 @@ func BenchmarkKBRecentPeople(b *testing.B) {
 			at = now.Add(-time.Duration(i) * time.Second)
 		}
 		writeEntityFile(b, e, kb.KindPerson, id, &kb.Person{ID: id, Source: "chat", SourceID: id, Name: "Person " + id, Note: strings.Repeat("note ", 40), LastSeen: at})
+		if err := os.Chtimes(e.Store.Path(kb.KindPerson, id, "meta.json"), at, at); err != nil {
+			b.Fatal(err)
+		}
 		extra := []string{"summary.md", "log.md"}
 		if i < 25000-3*people {
 			extra = append(extra, "notes.md")
@@ -418,10 +516,17 @@ func BenchmarkKBRecentPeople(b *testing.B) {
 			b.Fatalf("%d %s", w.Code, w.Body)
 		}
 	}
-	for _, from := range []string{"files", "index"} {
+	for _, from := range []string{"files", "index", "rewritten"} {
 		st.ask = nil
-		if from == "files" {
+		switch from {
+		case "files":
 			st.ask = func() error { return errors.New("down") }
+		case "rewritten":
+			for i := range people {
+				if err := os.Chtimes(e.Store.Path(kb.KindPerson, fmt.Sprintf("person-%04d", i), "meta.json"), now, now); err != nil {
+					b.Fatal(err)
+				}
+			}
 		}
 		b.Run(from+"/first", func(b *testing.B) {
 			for range b.N {

@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +16,9 @@ const (
 	// kbIndexedMax is how many recent entities of a kind are read one by one; for more, when they are also over a
 	// quarter of the kind, the kind's list is as cheap and keeps what it read.
 	kbIndexedMax = 512
+	// kbStampSettles is how long after a write another one can leave the file's stamp as it is: a clock behind file
+	// times is that coarse, and an entity's own time, taken just before its file is written, can be that much later.
+	kbStampSettles = time.Second
 )
 
 // kbIndexedKinds are the kinds whose recent entries are found through the entity index: one file each, whose own time
@@ -26,70 +30,77 @@ type kbIndexTimes interface {
 	KBEntityTimes(ctx context.Context, kinds []string) (map[string]map[string]time.Time, error)
 }
 
-type kbFileRef struct{ kind, id string }
-
-// kbFileTime is what is known of one file. A read counts only while no change was told since it began (gen).
+// kbFileTime is what a read of one file found, and what the file and its row in the index were then. It holds for as
+// long as neither changes.
 type kbFileTime struct {
-	gen  uint64
-	at   time.Time // the entity's own update time; zero when it has none or is not listed
-	read bool
+	stamp   kb.FileStamp
+	row     time.Time
+	indexed bool
+	at      time.Time // the entity's own update time; zero when it has none or is not listed
 }
 
-// kbFileTimes corrects the entity index, which is written after the files, not by every writer, and not when the
-// database is down: an entity whose file changed in this process, or that has no row, has its file read once and the
-// time kept until the file changes again. An edit made outside this process is seen when the entity is next indexed.
+// kbFileTimes keeps the update times read from files, by kind and id, for the entities the index is no answer for. The
+// index is written after the files, not by every writer, and not when the database is down; a file can also be changed
+// by hand or another process, or while this one is not running. So a row alone counts only for a file nobody wrote
+// within the time asked about; any other is read, and read again once its stamp or its row is another.
 type kbFileTimes struct {
 	mu    sync.Mutex
-	files map[kbFileRef]kbFileTime
+	files map[string]map[string]kbFileTime
 }
 
-func (f *kbFileTimes) changed(kind, id string) {
-	if !slices.Contains(kbIndexedKinds, kind) {
-		return
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.files == nil {
-		f.files = map[kbFileRef]kbFileTime{}
-	}
-	ref := kbFileRef{kind, kb.SafeID(id)}
-	f.files[ref] = kbFileTime{gen: f.files[ref].gen + 1}
+// current says whether f still holds: the file and its row are now as they were when it was read.
+func (f kbFileTime) current(now kbFileTime) bool {
+	return f.stamp == now.stamp && f.indexed == now.indexed && f.row.Equal(now.row)
 }
 
-// kept records what a read that began at gen found.
-func (f *kbFileTimes) kept(ref kbFileRef, gen uint64, at time.Time) {
+// toRead is which of ids, in order, have to be read to find those updated since, by index, and how many of them are known to be
+// that recent. now is what each file and its row are.
+func (f *kbFileTimes) toRead(kind string, ids []string, now []kbFileTime, since time.Time) (read []int, recent int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.files[ref].gen != gen {
-		return
+	files := f.files[kind]
+	if len(files) > len(ids) {
+		maps.DeleteFunc(files, func(id string, _ kbFileTime) bool {
+			_, found := slices.BinarySearch(ids, id)
+			return !found
+		})
 	}
-	if f.files == nil {
-		f.files = map[kbFileRef]kbFileTime{}
-	}
-	f.files[ref] = kbFileTime{gen: gen, at: at, read: true}
-}
-
-// toRead is which of ids have to be read to find those updated since, each with its gen, and how many of them are
-// known to be that recent. rows are the index's times.
-func (f *kbFileTimes) toRead(kind string, ids []string, rows map[string]time.Time, since time.Time) (read map[string]uint64, recent int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	read = map[string]uint64{}
-	for _, id := range ids {
-		file, noted := f.files[kbFileRef{kind, id}]
-		at, known := file.at, file.read
-		if !noted {
-			at, known = rows[id]
+	for i, id := range ids {
+		if now[i].stamp.Missing() {
+			continue
+		}
+		at, known := now[i].row, now[i].indexed
+		if file, ok := files[id]; ok {
+			at, known = file.at, file.current(now[i])
+		} else if known && at.Before(since) {
+			known = now[i].stamp.Modified().Before(since.Add(-kbStampSettles))
 		}
 		if known && at.Before(since) {
 			continue
 		}
-		read[id] = file.gen
+		read = append(read, i)
 		if known {
 			recent++
 		}
 	}
 	return read, recent
+}
+
+// kept records what a read of id's file found, which began at began, when the file and its row were as file has them.
+// A file written that shortly before is not kept: another write may have left the same stamp.
+func (f *kbFileTimes) kept(kind, id string, file kbFileTime, began time.Time) {
+	if !file.stamp.Modified().Before(began.Add(-kbStampSettles)) {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.files == nil {
+		f.files = map[string]map[string]kbFileTime{}
+	}
+	if f.files[kind] == nil {
+		f.files[kind] = map[string]kbFileTime{}
+	}
+	f.files[kind][id] = file
 }
 
 // kbIndexedTimes are the index's update times of those of kinds it covers, by kind and file id; nil without an index
@@ -109,13 +120,24 @@ func (c *Component) kbIndexedTimes(ctx context.Context, kinds []string) map[stri
 		}
 		return nil
 	}
-	out := map[string]map[string]time.Time{}
-	for kind, times := range rows {
-		out[kind] = make(map[string]time.Time, len(times))
-		for id, at := range times {
-			if id = kb.SafeID(id); !at.Before(out[kind][id]) {
-				out[kind][id] = at
-			}
+	return rows
+}
+
+// kbRowTimes are rows by the ids the files are kept under. Most rows already are.
+func kbRowTimes(ids []string, rows map[string]time.Time) map[string]time.Time {
+	named := 0
+	for _, id := range ids {
+		if _, ok := rows[id]; ok {
+			named++
+		}
+	}
+	if named == len(rows) {
+		return rows
+	}
+	out := make(map[string]time.Time, len(rows))
+	for id, at := range rows {
+		if id = kb.SafeID(id); !at.Before(out[id]) {
+			out[id] = at
 		}
 	}
 	return out
@@ -131,24 +153,36 @@ func (c *Component) kbUpdatedEntries(ctx context.Context, e *kb.Engine, kind str
 	if err != nil {
 		return nil, err
 	}
+	began := time.Now()
+	stamps, err := e.EntryStamps(ctx, kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	rows = kbRowTimes(ids, rows)
+	now := make([]kbFileTime, len(ids))
+	for i, id := range ids {
+		row, indexed := rows[id]
+		now[i] = kbFileTime{stamp: stamps[i], row: row, indexed: indexed}
+	}
 	// The database keeps microseconds: a time just after since can be just before it there.
-	read, recent := c.kb.fileTimes.toRead(kind, ids, rows, since.Add(-time.Microsecond))
+	read, recent := c.kb.fileTimes.toRead(kind, ids, now, since.Add(-time.Microsecond))
 	if recent > max(kbIndexedMax, len(ids)/4) {
 		return e.ListContext(ctx, kind, "")
 	}
-	var out []kb.Entry
-	for id, gen := range read {
+	out := []kb.Entry(nil)
+	for _, i := range read {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		en, listed, ok := e.ListedEntry(kind, id)
+		en, listed, ok := e.ListedEntry(kind, ids[i])
 		if !ok {
 			continue
 		}
-		if !listed {
-			en.Updated = time.Time{}
+		file := now[i]
+		if listed {
+			file.at = en.Updated
 		}
-		c.kb.fileTimes.kept(kbFileRef{kind, id}, gen, en.Updated)
+		c.kb.fileTimes.kept(kind, ids[i], file, began)
 		if listed && !e.ArchiveHidden(kind, en.ID) {
 			out = append(out, en)
 		}

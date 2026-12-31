@@ -502,6 +502,18 @@ func (e *Engine) knownProjects(text string) []prompts.KnownProject {
 	return out
 }
 
+// putIndexedProject writes p and then its row of the index, from what the file holds. A write that failed or was left
+// out leaves the row to the file that is there, and one without a file gets none.
+func (e *Engine) putIndexedProject(p *Project) error {
+	if err := e.Store.PutProject(p); err != nil {
+		return err
+	}
+	if p, ok := e.Store.Project(p.Slug); ok {
+		e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
+	}
+	return nil
+}
+
 // evolveProject merges a mention into its project (creating it at now), links the chat and its people when link says
 // so, and logs the update dated at, when the messages it tells of were written (timelineAt).
 func (e *Engine) evolveProject(name, kind string, aliases []string, myRole string, c *Chat, link bool, update string, at, now time.Time) string {
@@ -577,10 +589,9 @@ func (e *Engine) evolveProjectLocked(name, kind string, aliases []string, myRole
 		}
 		if link && !slices.Contains(p.Chats, c.ID) {
 			p.Chats = append(p.Chats, c.ID)
-			if err := e.Store.PutProject(p); err != nil {
+			if err := e.putIndexedProject(p); err != nil {
 				e.logf("project %s: %v", p.Slug, err)
 			}
-			e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 		}
 		return p.Slug, nil
 	}
@@ -609,8 +620,9 @@ func (e *Engine) evolveProjectLocked(name, kind string, aliases []string, myRole
 			}
 		}
 	}
-	_ = e.Store.PutProject(p)
-	e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
+	if err := e.putIndexedProject(p); err != nil {
+		e.logf("project %s: %v", p.Slug, err)
+	}
 	var linkedPeople []string
 	for _, pid := range people {
 		_, written, _ := e.Store.updatePerson(pid, false, nil, func(per *Person) bool {

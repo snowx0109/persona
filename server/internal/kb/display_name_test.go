@@ -2,6 +2,11 @@ package kb
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,5 +113,73 @@ func TestEvolveProjectIndexesWhatItWrites(t *testing.T) {
 	e.evolveProject("Alpha", "short", nil, "", &Chat{ID: "c1", Kind: "group", Name: "Group"}, true, "progress", now, now)
 	if p, ok := e.Store.Project("alpha"); !ok || !indexed["projects/alpha"].Equal(p.Updated) {
 		t.Fatalf("indexed %v, the file says %v", indexed, p.Updated)
+	}
+}
+
+// A write that fails leaves the index as it was: a row must not tell of a change the file does not have.
+func TestFailedProjectWriteLeavesTheIndexAlone(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	now, chat := time.Now().UTC(), &Chat{ID: "c1", Kind: "group", Name: "Group"}
+	evolve := func(t *testing.T, e *Engine) {
+		e.evolveProject("Alpha", "short", nil, "", chat, true, "progress", now, now)
+	}
+	for name, tc := range map[string]struct {
+		project Project
+		locked  []string
+		write   func(*testing.T, *Engine)
+	}{
+		"evolved":        {Project{}, []string{"projects/alpha"}, evolve},
+		"reference only": {Project{Mode: referenceOnly}, []string{"projects/alpha"}, evolve},
+		"items tagged": {Project{}, []string{"projects/alpha", "docs"}, func(t *testing.T, e *Engine) {
+			if _, err := e.TagItems(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEngine(t, &captureModel{reply: `{"items":[{"id":"docs/one","importance":"P2","relevance":80,"project":"Alpha"}]}`})
+			logs := &[]string{}
+			e.Logf = func(f string, a ...any) { *logs = append(*logs, fmt.Sprintf(f, a...)) }
+			p := tc.project
+			p.Slug, p.Name, p.Status = "alpha", "Alpha", "active"
+			if err := errors.Join(e.Store.PutProject(&p), e.Store.PutItem(&Item{Kind: KindDoc, ID: "one", Title: "Agenda", Content: "v1"})); err != nil {
+				t.Fatal(err)
+			}
+			indexed := []string{}
+			e.Index = func(kind, id, _ string, _ Tagging, _ string, _ time.Time) { indexed = append(indexed, kind+"/"+id) }
+			for _, dir := range tc.locked {
+				dir = filepath.Join(e.Store.Dir, dir)
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = os.Chmod(dir, 0o700) }()
+			}
+			tc.write(t, e)
+			if len(indexed) != 0 {
+				t.Fatalf("indexed %v though nothing was written", indexed)
+			}
+			if !strings.Contains(strings.Join(*logs, "\n"), "permission denied") {
+				t.Fatalf("the failure was not told: %q", *logs)
+			}
+		})
+	}
+}
+
+// A project forgotten while a step held a copy of it is not written again, and gets no row either.
+func TestForgottenProjectIsNotIndexed(t *testing.T) {
+	e := testEngine(t, nil)
+	p := &Project{Slug: "alpha", Name: "Alpha", Status: "active"}
+	if err := e.putIndexedProject(p); err != nil {
+		t.Fatal(err)
+	}
+	held, _ := e.Store.Project("alpha")
+	if err := os.RemoveAll(filepath.Dir(e.Store.entityPath(KindProject, "alpha"))); err != nil {
+		t.Fatal(err)
+	}
+	e.Index = func(kind, id, _ string, _ Tagging, _ string, _ time.Time) { t.Errorf("indexed %s/%s", kind, id) }
+	if err := e.putIndexedProject(held); err != nil {
+		t.Fatal(err)
 	}
 }
