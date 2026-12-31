@@ -1,6 +1,6 @@
 // Lazy-loaded Agents Highlights tab view (#18803, #18807).
 // Renders server-ranked needs_you / focused / recent_quiet groups reusing SessionRow, Section, NeedsCount, ShowMoreRow, and AgentRowMenu.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { t } from "../../i18n";
 import { isOmittedBotHome } from "../../lib/agent-bot";
 import {
@@ -32,7 +32,7 @@ import { StatusMark } from "../../ui/StatusMark";
 import { useNow } from "../../ui/atoms";
 import { AgentRowMenu } from "../AgentMenus";
 import { DeleteSessionDialog, RenameDialog } from "../chat/SessionDialogs";
-import { LinkTodoDialog } from "../LinkTodoDialog";
+import { lazyDialog } from "../LazyOverlay";
 import { type GoFn, GroupCount, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "../SidebarParts";
 import { useSidebarRows } from "../sidebar-rows-surface";
 import { NeedsCount, ShowMoreRow } from "../SidebarSection";
@@ -40,6 +40,9 @@ import { ListLoading } from "../../ui/ListError";
 import { spaceLabel } from "../../lib/space-name";
 import { useAgentSelection } from "../../lib/agent-selection-context";
 import { useSidebarBotHomes } from "./bot-homes";
+
+// Opened from a row's menu only: its chunk and its words load then, not with the list the first screen may show.
+const LinkTodoDialog = memo(lazyDialog(() => import("../LinkTodoDialog").then((m) => m.LinkTodoDialog)));
 
 const REFRESH_THROTTLE_MS = 5_000;
 

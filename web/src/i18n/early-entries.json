@@ -11,6 +11,7 @@
   "ui/OpenerTile.tsx",
   "ui/toast-lift.tsx",
   "views/shell/navigation/PhoneTabBar.tsx",
+  "views/SidebarRepoTree.tsx",
   "views/SidebarSpaces.tsx",
   "views/SidebarTagGroups.tsx",
   "views/UsageBars.tsx",

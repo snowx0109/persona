@@ -18,7 +18,7 @@ import type { CodingAgentAvatarSession } from "../../lib/coding-agent-avatar";
 import { stateCount, stateName, type StateName, waitName } from "../../lib/state-labels";
 import { conversationManager, defaultManager, routedConversationManager, sameManager, useShownManager } from "../../lib/manager-choice";
 import { isLegacyCodexRouteFeed } from "../../lib/compatibility";
-import { taskPlacementWait } from "../../lib/start-retry";
+import { taskPlacementWait } from "../../lib/task-placement-wait";
 import { ensureTodo, type State, taskSessionLookup, useStore } from "../../lib/store";
 import type { MissingTodoSync } from "../../lib/handoff-todo-sync";
 import { missingTodoState } from "../../lib/handoff-todo-missing";

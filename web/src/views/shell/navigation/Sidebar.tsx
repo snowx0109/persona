@@ -109,7 +109,6 @@ import { AGENTS_FOLD, chooseAgentGrouping, leaveHighlights, onGrouping, pagedAge
 import { parseSessionRowKey, sessionRowKey } from "../../../lib/child-sessions";
 import { resolveAgentsLocateMiss, SidebarLocateContext, useSidebarLocate, useSidebarLocateContext } from "../../../lib/sidebar-locate";
 import { CODE_PROJECTS_GROUPING, setCodeProjectsView, useCodeProjectsEnabled, useCodeProjectsView } from "../../../lib/code-projects-preferences";
-import { projectConversations } from "../../../lib/sidebar-code-projects";
 import { jumpHint, useBindings } from "../../../lib/shortcuts";
 import { markAllSeenLabel, stateCount } from "../../../lib/state-labels";
 import { PagedSessionList, usePagedListChunk, type PagedQuickFilters } from "../../agents/paged-list";
@@ -130,7 +129,7 @@ import { NavPageIcon } from "../../extensions/NavPageIcon";
 import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, SidebarConversationsPlacementContext, SidebarFooterLink, SubHeading, UnreadTally, unreadShown, unreadShown as conversationUnread } from "./SidebarRows";
 import { SnapshotMenu, SnapshotNote } from "../../SidebarSnapshot";
 import { GROUP_FILL, groupFill } from "../../SidebarTree";
-import { GroupBranch, LooseSection, MachineSection, OtherConversationsSection, RepoMachineSection, SessionTally, ShellSpaceSection, type SpaceMenuFn, type WorkspaceTreeActions, SpaceSection, TodoTreeView } from "../../SidebarTree";
+import { GroupBranch, LooseSection, MachineSection, SessionTally, ShellSpaceSection, type SpaceMenuFn, type WorkspaceTreeActions, SpaceSection, TodoTreeView } from "../../SidebarTree";
 import { CollapseButton, PagesTally } from "./SidebarRail";
 import { NavHistoryArrows } from "./NavHistoryArrows";
 import type { PageSection } from "../../../lib/sidebar-pages";
@@ -2249,16 +2248,18 @@ function subscribeShowEmptyWorkspaces(listener: () => void): () => void {
 function useShowEmptyWorkspaces(): boolean {
   return useSyncExternalStore(subscribeShowEmptyWorkspaces, readShowEmptyWorkspaces, () => false);
 }
-// By repo's catalog projection lives in its own chunk so cold first screens (which default to By to-do) do not pay for
-// it. Loaded once on demand without Suspense; stale-hash chunk failures reload once via PageBoundary's recovery and offer
+// By repo's catalog projection and the rows that draw it live in their own chunks so cold first screens (which default to
+// By to-do) do not pay for them. Both load in one step, so the list never waits twice, and once on demand without Suspense; stale-hash chunk failures reload once via PageBoundary's recovery and offer
 // Reload on repeat failure instead of retrying a deleted hash forever.
-type AgentReposMod = typeof import("../../../lib/agent-repos");
-let agentReposLoader: () => Promise<AgentReposMod> = () => import("../../../lib/agent-repos");
+type AgentReposMod = typeof import("../../../lib/agent-repos") & typeof import("../../SidebarRepoTree");
+const loadAgentRepos = (): Promise<AgentReposMod> =>
+  Promise.all([import("../../../lib/agent-repos"), import("../../SidebarRepoTree")]).then(([projection, rows]) => ({ ...projection, ...rows }));
+let agentReposLoader = loadAgentRepos;
 let loadedAgentRepos: AgentReposMod | null = null;
 let loadingAgentRepos: Promise<AgentReposMod> | null = null;
 /** Tests: override the dynamic chunk loader and reset its cache. */
 export function setAgentReposLoaderForTest(loader: (() => Promise<AgentReposMod>) | null) {
-  agentReposLoader = loader ?? (() => import("../../../lib/agent-repos"));
+  agentReposLoader = loader ?? loadAgentRepos;
   loadedAgentRepos = null;
   loadingAgentRepos = null;
 }
@@ -2434,6 +2435,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const shownGrouping = todosSupported === false && grouping === "todo" ? "machine" : todosFailed ? "state" : grouping;
   const catalog = useWorkspaceCatalog(shownGrouping === "repo");
   const agentRepos = useAgentReposModule(shownGrouping === "repo");
+  const RepoRows = agentRepos.mod;
   const byTodo = shownGrouping === "todo" && !chatList;
   const todoScope = useScope("installed");
   const { layout, board: serverBoard, foldChildren } = useTodoRead(todoScope, byTodo);
@@ -2677,14 +2679,14 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   // A failed refresh may leave older cached task links. They are not evidence of a current relation, so fail closed
   // into Other and expose the same read error/retry as By to-do instead of claiming project placement from stale data.
   const codeProjectsCurrent = codeProjectsReady && todosError === null;
-  const codeProjects = useMemo(() => codeProjectsActive && !chatList && renderConversation
-    ? projectConversations({
+  const codeProjects = useMemo(() => codeProjectsActive && !chatList && renderConversation && RepoRows
+    ? RepoRows.projectConversations({
         conversations,
         todos: !snapshot && codeProjectsCurrent ? todos : [],
         machines: !snapshot && codeProjectsCurrent ? repoMachines : [],
         manager: scope.id,
       })
-    : undefined, [codeProjectsActive, chatList, renderConversation, snapshot, codeProjectsCurrent, conversations, todos, repoMachines, scope.id]);
+    : undefined, [codeProjectsActive, chatList, renderConversation, RepoRows, snapshot, codeProjectsCurrent, conversations, todos, repoMachines, scope.id]);
   const machineTree = useMemo(() => {
     if (shownGrouping !== "machine") return [];
     const built = buildMachineTree(machines, unpinned, {
@@ -3044,12 +3046,12 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
           <SidebarOrderMark title={tabMachine ? "" : machineWithHub(m.machine.id, machines)} sessions={m.sessions} />
           <MachineSection m={m} shells={homeHeld.has(m.machine.id) ? [...homeShellsOf(m.machine.id), ...(visibleShellTrees?.[m.machine.id] ?? [])] : visibleShellTrees?.[m.machine.id]} bare={Boolean(tabMachine)} {...tree} />
         </Fragment>
-      )) : shownGrouping === "repo" ? (
+      )) : shownGrouping === "repo" ? RepoRows && (
         <>
           {repoMachines.map((m) => (
             <Fragment key={m.key}>
             <SidebarOrderMark title={repoMachines.length <= 1 ? "" : machineWithHub(m.machine.id, machines)} sessions={m.sessions} />
-            <RepoMachineSection m={m} flat={repoMachines.length <= 1} machines={machines} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} conversations={codeProjects?.byRepo} renderConversation={renderConversation} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} {...workspaceActions} />
+            <RepoRows.RepoMachineSection m={m} flat={repoMachines.length <= 1} machines={machines} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} conversations={codeProjects?.byRepo} renderConversation={renderConversation} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} {...workspaceActions} />
             </Fragment>
           ))}
         </>
@@ -3068,8 +3070,8 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         </Fragment>
       )))}
 
-      {codeProjects && renderConversation && (
-        <OtherConversationsSection conversations={codeProjects.other} renderConversation={renderConversation} activeKey={activeKey} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} />
+      {codeProjects && renderConversation && RepoRows && (
+        <RepoRows.OtherConversationsSection conversations={codeProjects.other} renderConversation={renderConversation} activeKey={activeKey} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} />
       )}
 
       {recent.length > 0 && !todoTree && <SidebarOrderMark title={t("sidebar.recent")} sessions={recent} />}

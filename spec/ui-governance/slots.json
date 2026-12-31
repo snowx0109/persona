@@ -394,7 +394,8 @@
       "binding": {
         "web/src/views/shell/navigation/SidebarRows.tsx": {"bindings": ["AgentRow", "PersonaRow", "NavRow", "link"]},
         "web/src/views/shell/navigation/AllChatsPopover.tsx": {"bindings": ["AllChatsPopover"]},
-        "web/src/views/SidebarTree.tsx": {"bindings": ["ConversationAgentRow", "RepoWorktreeRows", "TreeTodoRows"]},
+        "web/src/views/SidebarTree.tsx": {"bindings": ["ConversationAgentRow", "TreeTodoRows"]},
+        "web/src/views/SidebarRepoTree.tsx": {"bindings": ["RepoWorktreeRows"]},
         "web/src/views/SidebarSpaces.tsx": {"bindings": ["SidebarSpaceItem"]},
         "web/src/views/SidebarRowHoverCard.tsx": {"builders": ["items"]},
         "web/src/views/agents/AgentChatListControls.tsx": {"bindings": ["AgentChatListRow"]},

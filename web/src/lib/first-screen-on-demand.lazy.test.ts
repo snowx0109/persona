@@ -19,6 +19,15 @@ describe("first-screen code loaded on demand", () => {
     expect(read("../views/shell/overlays/Palette.tsx")).toMatch(valueImport("palette"));
   });
 
+  it("keeps By repository's rows and projections behind one load, and a dialog's words out of the early catalog", () => {
+    const sidebar = read("../views/shell/navigation/Sidebar.tsx");
+    for (const module of ["SidebarRepoTree", "agent-repos", "sidebar-code-projects"]) expect(sidebar, module).not.toMatch(valueImport(module));
+    expect(sidebar).toContain('Promise.all([import("../../../lib/agent-repos"), import("../../SidebarRepoTree")])');
+    expect(read("../views/SidebarTree.tsx")).not.toMatch(valueImport("SidebarRepoTree"));
+    expect(read("../views/agents/HighlightsList.tsx")).not.toMatch(valueImport("LinkTodoDialog"));
+    expect(read("../views/assistant/HandoffGroup.tsx")).not.toMatch(valueImport("start-retry"));
+  });
+
   it("keeps selection tools and side questions behind their loaders", () => {
     for (const file of ["../views/chat/CommentMarks.tsx", "../views/chat/CommentBarOverlay.tsx"]) {
       expect(read(file), file).not.toMatch(valueImport("CommentBar"));
