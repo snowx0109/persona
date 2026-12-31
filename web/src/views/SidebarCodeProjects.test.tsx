@@ -16,6 +16,7 @@ vi.mock("./assistant/hold-arrange-trigger", () => ({
   preloadHoldArrange: arrange.preload,
 }));
 import { t } from "../i18n";
+import { keepAgentsSnapshot, resetAgentsSnapshot } from "../lib/agents-snapshot";
 import { connect, getState, refreshTodos, reset, upsertSession } from "../lib/store";
 import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { CODE_PROJECTS_LABS_KEY, setCodeProjectsView } from "../lib/code-projects-preferences";
@@ -23,7 +24,7 @@ import { setWorkspaceTree } from "../lib/sidebar-api";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import type { Route } from "../lib/router";
-import { Sidebar } from "./shell/navigation/Sidebar";
+import { setAgentReposLoaderForTest, Sidebar } from "./shell/navigation/Sidebar";
 import { checkedGrouping, chooseGroupingFromMenu, offeredGroupings } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -73,6 +74,8 @@ const TODOS: Todo[] = [
 ];
 
 let failTodoRead = false;
+/** The hub answers neither its Agents nor its computers yet. */
+let agentsUnanswered = false;
 
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 const flush = async () => {
@@ -103,6 +106,7 @@ async function render(paged: boolean, labs = true, options: { dimensions?: boole
   const fetch = vi.fn((input: string) => {
     const url = new URL(input, "http://hub.example.com");
     const path = url.pathname;
+    if (agentsUnanswered && /\/(sessions|machines)$/.test(path)) return new Promise<Response>(() => {});
     if (path.endsWith("/assistant")) return json({
       machine_id: hub, main: main.session_id, leaders: [direction.session_id], background_supervisor: background.session_id,
       conversation_tag_filters: ["Focus"], conversations: CONVERSATIONS,
@@ -162,6 +166,7 @@ beforeEach(() => {
   arrange.down.mockReset();
   arrange.preload.mockReset();
   failTodoRead = false;
+  agentsUnanswered = false;
   viewport.narrow = false;
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -174,6 +179,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  setAgentReposLoaderForTest(null);
+  resetAgentsSnapshot();
   vi.unstubAllGlobals();
   document.querySelectorAll('[role="menu"]').forEach((el) => el.remove());
 });
@@ -372,4 +379,77 @@ it("updates a projected conversation from the live store, follows archive state,
   await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).not.toBeNull());
   expect(document.querySelector('[role="menu"]')?.textContent).toContain(t("conversation-menu.rename"));
   expect(document.querySelector('[role="menu"]')?.textContent).toContain(t("conversation-menu.archive"));
+});
+
+describe("while the repository groups are not loaded", () => {
+  const loadGroups = async () => ({ ...await import("../lib/agent-repos"), ...await import("./SidebarRepoTree") });
+  const placeless = [chatApp, chatServer, chatOther];
+  const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+  const button = (name: string) => [...host.querySelectorAll("button")].find((el) => el.textContent === name);
+  const showsEveryRow = () => {
+    for (const chat of placeless) expect(allConversationLinks(chat.session_id), chat.title).toHaveLength(1);
+    expect(host.querySelectorAll(`a[href="/s/server/${serverAgent.session_id}"]`)).toHaveLength(1);
+    expect(host.querySelectorAll(`a[href="/s/laptop/${pinnedAgent.session_id}"]`)).toHaveLength(1);
+  };
+  beforeEach(() => setCodeProjectsView(true));
+
+  it("lists the chats and Agents plainly, then groups them once the groups are in", async () => {
+    let arrive = () => {};
+    setAgentReposLoaderForTest(() => new Promise<void>((resolve) => { arrive = resolve; }).then(loadGroups));
+    await render(false);
+    showsEveryRow();
+    expect(repoChats()).toHaveLength(0);
+    expect(alerts()).toEqual([]);
+    arrive();
+    await vi.waitFor(async () => { await flush(); expect(repoChats()).toHaveLength(2); });
+    showsEveryRow();
+    expect(conversationTitlesWithin(other())).toEqual([rowHref(chatOther.session_id)]);
+  });
+
+  it("keeps the rows, says so and groups them after Retry when loading fails", async () => {
+    let fails = true;
+    setAgentReposLoaderForTest(() => (fails ? Promise.reject(new Error("synthetic load failure")) : loadGroups()));
+    await render(false);
+    await vi.waitFor(() => expect(alerts()).toEqual([t("sidebar.agents_read_failed")]));
+    showsEveryRow();
+    const row = conversationLink(chatOther.session_id)!;
+    act(() => row.click());
+    expect(location.pathname).toBe(rowHref(chatOther.session_id));
+
+    fails = false;
+    act(() => button(t("sidebar.retry"))!.click());
+    await vi.waitFor(async () => { await flush(); expect(repoChats()).toHaveLength(2); });
+    expect(alerts()).toEqual([]);
+    showsEveryRow();
+  });
+
+  it("offers Reload beside the rows when the file cannot be fetched", async () => {
+    setAgentReposLoaderForTest(() => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/agent-repos.js")));
+    await render(false);
+    await vi.waitFor(() => expect(alerts()).toEqual([t("pageboundary.chunk_title")]));
+    expect(button(t("pageboundary.reload"))).toBeTruthy();
+    showsEveryRow();
+  });
+
+  it("says so over the last list too, before the hub has answered", async () => {
+    localStorage.setItem("persona.token", "token");
+    resetAgentsSnapshot();
+    keepAgentsSnapshot([{ id: "laptop", name: "Demo laptop", online: true }, { id: "server", name: "Demo server", online: true }], AGENTS, Date.parse(iso));
+    window.dispatchEvent(new Event("pagehide"));
+    resetAgentsSnapshot();
+    agentsUnanswered = true;
+    let fails = true;
+    setAgentReposLoaderForTest(() => (fails ? Promise.reject(new Error("synthetic load failure")) : loadGroups()));
+    await render(false);
+    await vi.waitFor(() => expect(alerts()).toEqual([t("sidebar.agents_read_failed")]));
+    expect(host.querySelector("[data-agents-snapshot]")).toBeTruthy();
+    showsEveryRow();
+
+    fails = false;
+    act(() => button(t("sidebar.retry"))!.click());
+    await vi.waitFor(async () => { await flush(); expect(other()).toBeTruthy(); });
+    expect(alerts()).toEqual([]);
+    expect(host.querySelector("[data-agents-snapshot]")).toBeTruthy();
+    showsEveryRow();
+  });
 });

@@ -2249,8 +2249,9 @@ function useShowEmptyWorkspaces(): boolean {
   return useSyncExternalStore(subscribeShowEmptyWorkspaces, readShowEmptyWorkspaces, () => false);
 }
 // By repo's catalog projection and the rows that draw it live in their own chunks so cold first screens (which default to
-// By to-do) do not pay for them. Both load in one step, so the list never waits twice, and once on demand without Suspense; stale-hash chunk failures reload once via PageBoundary's recovery and offer
-// Reload on repeat failure instead of retrying a deleted hash forever.
+// By to-do) do not pay for them. Both load in one step, so the list never waits twice, and once on demand without
+// Suspense: the rows show ungrouped meanwhile, and stay so when it fails. Stale-hash chunk failures reload once via
+// PageBoundary's recovery and offer Reload on repeat failure instead of retrying a deleted hash forever.
 type AgentReposMod = typeof import("../../../lib/agent-repos") & typeof import("../../SidebarRepoTree");
 const loadAgentRepos = (): Promise<AgentReposMod> =>
   Promise.all([import("../../../lib/agent-repos"), import("../../SidebarRepoTree")]).then(([projection, rows]) => ({ ...projection, ...rows }));
@@ -2645,15 +2646,20 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const loadingPreview = !hasFull && !todosPending && !chatList && !filtered && !hubUnreachable && !listError && previewListed.length > 0;
   // Keep showing progress until the grouping inputs and session list are ready. On an older hub the socket's rows
   // can already be shown while the first GET /sessions is still in flight (#2812).
-  const listNote = snapshot ? null : hubUnreachable ? <p className="px-2 py-1 text-xs leading-normal text-ink-3">{t("sidebar.agents_offline")}</p>
+  const unreadNote = snapshot ? null : hubUnreachable ? <p className="px-2 py-1 text-xs leading-normal text-ink-3">{t("sidebar.agents_offline")}</p>
     : !loaded && listError ? <ListError text={t("sidebar.agents_read_failed")} original={listError} onRetry={retryFullAgentSessions} />
-    : shownGrouping === "repo" && !chatList && agentRepos.error ? (
+    : null;
+  const reposPending = shownGrouping === "repo" && !chatList && !RepoRows;
+  // Over the last list too: nothing but its Retry brings the groups.
+  const listNote = unreadNote ?? (reposPending && agentRepos.error ? (
       agentRepos.error.chunk
         ? <ListError text={t("pageboundary.chunk_title")} action={t("pageboundary.reload")} onRetry={reloadPage} />
         : <ListError text={t("sidebar.agents_read_failed")} original={agentRepos.error.message} onRetry={agentRepos.retry} />
     )
-    : todosPending || todoTreePending || (shownGrouping === "repo" && !chatList && !agentRepos.mod) || chatRowsPending || (!hasFull && every.length === 0) ? <ListLoading />
-    : null;
+    : !snapshot && (todosPending || todoTreePending || reposPending || chatRowsPending || (!hasFull && every.length === 0)) ? <ListLoading />
+    : null);
+  // Rows drawn without groups: the first page, or the whole list until By repository's rows are in.
+  const plainRows = loadingPreview ? previewListed : reposPending && !unreadNote ? chatListUnpinned : undefined;
   // Only inputs the tree reads rebuild it; unchanged nodes keep their objects so their rows' memo holds.
   const lastTodoTree = useRef<TodoTree | undefined>(undefined);
   // its groups of agents on no to-do are listed only when they hold one: an empty "Not on a to-do 0" under every list
@@ -2983,11 +2989,11 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         {launches.map((launch) => <NavRow key={launch.id} k={sessionRowKey(launch.machineId, launch.id)} reg={reg} hover={hover} active={activeKey === sessionRowKey(launch.machineId, launch.id)} to={{ name: "session", mid: launch.machineId, sid: launch.id }} go={go} icon={launch.phase === "failed" ? "retry" : "agent"} agent={launch.phase === "failed" ? undefined : launchDisplayEngine(launch)} label={launch.text || baseName(launch.cwd) || t("sidebar.launch_untitled")} hint={launch.phase === "failed" ? t("sidebar.launch_failed") : t("sidebar.launch_background")} />)}
       </Section>}
 
-      {loadingPreview ? <>
+      {plainRows ? <>
         {listNote}
-        <SidebarOrderMark sessions={previewListed} />
+        <SidebarOrderMark sessions={plainRows} />
         <div data-agents-preview className="mt-1 flex flex-col gap-px">
-          <WindowedRows items={previewListed} holds={(s) => rowKey(s) === activeKey} render={(s) => (
+          <WindowedRows items={plainRows} holds={(s) => rowKey(s) === activeKey} render={(s) => (
             <SessionRow key={s.session_id} s={s} k={rowKey(s)} reg={reg} hover={hover} active={activeKey === rowKey(s)} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} onMenu={onRowMenu} />
           )} />
         </div>
@@ -3070,9 +3076,10 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         </Fragment>
       )))}
 
-      {codeProjects && renderConversation && RepoRows && (
-        <RepoRows.OtherConversationsSection conversations={codeProjects.other} renderConversation={renderConversation} activeKey={activeKey} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} />
-      )}
+      {/* these chats are listed nowhere else, so they show, ungrouped, while the rows that group them are missing */}
+      {codeProjectsActive && !chatList && renderConversation && (codeProjects && RepoRows
+        ? <RepoRows.OtherConversationsSection conversations={codeProjects.other} renderConversation={renderConversation} activeKey={activeKey} arrangeConversationDown={arrangeConversationDown} preloadConversationArrange={preloadConversationArrange} />
+        : <div className="mt-1 flex flex-col gap-px"><WindowedRows items={conversations} holds={(c) => activeKey === `j:${c.session_id}`} render={renderConversation} /></div>)}
 
       {recent.length > 0 && !todoTree && <SidebarOrderMark title={t("sidebar.recent")} sessions={recent} />}
       {recent.length > 0 && !todoTree && (
