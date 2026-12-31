@@ -40,6 +40,25 @@ func NoLinks(path string) error {
 	return nil
 }
 
+// NotLink checks that path itself is no link. Its parents may be links, as /tmp
+// is on macOS. Only the path as it was given can tell: Git and EvalSymlinks
+// answer with the directory behind a link. A missing path passes.
+func NotLink(path string) error {
+	// With a trailing separator Lstat would follow the link.
+	st, err := os.Lstat(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Windows reports a junction as irregular.
+	if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return ErrSymlink
+	}
+	return nil
+}
+
 // SamePath reports whether two absolute paths that differ at most in
 // letter case name the same existing file. Git reports a worktree's top level
 // with the stored spelling and lists it with the spelling it was created with;

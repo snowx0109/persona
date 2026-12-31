@@ -69,7 +69,11 @@ func (n *Service) GuardBackendDeletion(path string) error {
 
 // PrepareCheckoutRemoval checks that path may go at all, and first puts a
 // checkout back there that an interrupted removal left at its sibling name.
+// path is the one the request named, before anything resolved it.
 func (n *Service) PrepareCheckoutRemoval(path string) error {
+	if managedworkspace.NotLink(path) != nil {
+		return worktreeRefusal("not_our_worktree", "this folder is not a worktree Persona made", refusalData{})
+	}
 	if err := n.GuardBackendDeletion(path); err != nil {
 		return err
 	}

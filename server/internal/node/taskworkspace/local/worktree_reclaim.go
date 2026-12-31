@@ -44,7 +44,7 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 	var res proto.WorktreeReclaimed
 	p := proto.ExpandHome(strings.TrimSpace(path), n.home)
 	branch = strings.TrimSpace(branch)
-	if p == "" || !filepath.IsAbs(p) {
+	if p == "" || !filepath.IsAbs(p) || managedworkspace.NotLink(p) != nil {
 		return res, worktreeRefusal(reclaimNotOurs, "this folder is not a worktree Persona made", refusalData{})
 	}
 	if err := n.GuardBackendDeletion(p); err != nil {
