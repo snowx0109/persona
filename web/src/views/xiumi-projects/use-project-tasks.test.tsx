@@ -189,6 +189,90 @@ it("reads the finished tasks again when only they failed the first time", async 
   expect(read).toMatchObject({ stale: false, filling: false, error: undefined });
 });
 
+describe("a finished task deleted elsewhere", () => {
+  const done = (id: string, n = 0) => task(id, { phase: "done", updated_at: new Date(Date.UTC(2026, 2, 5) - n * 60_000).toISOString() });
+  const start = async (tasks: TaskSummary[]) => {
+    hub = fakeHub({ tasks });
+    await act(async () => root.render(<Probe />));
+    for (let i = 0; i < 6; i++) await pass();
+    expect(read.tasks.size).toBe(tasks.length);
+    expect(read).toMatchObject({ filling: false, stale: false });
+  };
+  const closedReads = () => hub.asked.filter((one) => one.path === LIST && one.query?.includes("closed")).length;
+  const reload = async () => {
+    await act(async () => read.reload());
+    for (let i = 0; i < 4; i++) await pass();
+  };
+
+  it("goes with the next poll, also when it was the only task", async () => {
+    await start([done("t1")]);
+    hub.tasks = [];
+    await pass(POLL);
+    expect(titles()).toEqual([]);
+    expect(read).toMatchObject({ stale: false, error: undefined, loading: false });
+  });
+
+  it("goes when the list is read by hand, even if the revision did not say so", async () => {
+    await start([done("t1"), task("t2")]);
+    const same = { status: 200, body: { revision: 'W/"tr-0"' } };
+    hub.refuse = (a) => (a.path === "/api/v1/tasks/revision" ? same : undefined);
+    hub.tasks = [task("t2")];
+    await pass(POLL);
+    expect(titles()).toEqual(["Task t1", "Task t2"]);
+    await reload();
+    expect(titles()).toEqual(["Task t2"]);
+  });
+
+  it("goes from past the first page too, without reading every page for each other change", async () => {
+    const many = Array.from({ length: 450 }, (_, n) => done(`c${n}`, n));
+    await start([task("t1"), ...many]);
+    let before = closedReads();
+    hub.tasks = [task("t1", { title: "Renamed" }), done("new", -1), ...many];
+    await pass(POLL);
+    expect(read.tasks.size).toBe(452);
+    expect(closedReads() - before).toBe(1);
+    before = closedReads();
+    hub.tasks = hub.tasks.filter((one) => one.id !== "c449");
+    await pass(POLL);
+    for (let i = 0; i < 4; i++) await pass();
+    expect(read.tasks.has("c449")).toBe(false);
+    expect(read.tasks.size).toBe(451);
+    before = closedReads();
+    await act(async () => read.refresh());
+    for (let i = 0; i < 4; i++) await pass();
+    expect(closedReads() - before).toBe(1);
+    before = closedReads();
+    await reload();
+    expect(closedReads() - before).toBe(3);
+  });
+
+  it("goes when it was finished here and never read back as finished", async () => {
+    await start([task("t1"), task("t2")]);
+    act(() => read.patch("t1", { phase: "done" }));
+    hub.tasks = [task("t2")];
+    await pass(POLL);
+    expect(titles()).toEqual(["Task t2"]);
+  });
+
+  it.each(["active", "closed"])("stays, marked stale, while the %s tasks cannot be read", async (part) => {
+    await start([done("t1"), task("t2"), task("t3")]);
+    hub.refuse = (a) => (a.path === LIST && a.query?.includes(part) ? down : undefined);
+    // t2 was finished meanwhile: it is in neither half that is still known
+    hub.tasks = [{ ...done("t2"), title: "Task t2" }, task("t3")];
+    await pass(POLL);
+    expect(titles()).toEqual(["Task t1", "Task t2", "Task t3"]);
+    expect(read).toMatchObject({ stale: true });
+    await reload();
+    expect(titles()).toEqual(["Task t1", "Task t2", "Task t3"]);
+    expect(read).toMatchObject({ stale: true, loading: false, filling: false });
+    expect(read.error).toBeTruthy();
+    hub.refuse = undefined;
+    await reload();
+    expect(titles()).toEqual(["Task t2", "Task t3"]);
+    expect(read).toMatchObject({ stale: false, error: undefined });
+  });
+});
+
 describe("the tasks' details", () => {
   const PATH = "/api/v1/tasks/t1";
   let shown: TaskDetails;

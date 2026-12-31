@@ -297,6 +297,21 @@ describe("the other views", () => {
     expect(text("[role=alert]")).toEqual([]);
   });
 
+  it("lets a project's last finished task go once it was deleted elsewhere", async () => {
+    const hub = await open({ state: state({ view_prefs: { layout: "table" }, projects: [newProject("p")], task_meta: { t1: { project_id: "p" } } }), tasks: [task("t1", { title: "Alpha", phase: "done" })] }, "p");
+    expect(titles()).toEqual(["Alpha"]);
+    hub.refuse = (a) => (a.query?.includes("closed") ? { status: 503, body: { error: "down" } } : undefined);
+    hub.tasks = [];
+    for (let i = 0; i < 4; i++) await flush(i ? 0 : 20_000);
+    expect(titles()).toEqual(["Alpha"]);
+    expect($("[role=alert]")?.textContent).toContain(t("xiumi-projects.stale"));
+    hub.refuse = undefined;
+    await click(named(t("xiumi-projects.retry")));
+    for (let i = 0; i < 4; i++) await flush();
+    expect(titles()).toEqual([]);
+    expect(text("[role=alert]")).toEqual([]);
+  });
+
   it("draws lanes by priority or parent", async () => {
     await open({ state: state({ view_prefs: { layout: "swimlane" } }), tasks });
     const cells = (phase: string) => all(`[data-phase="${phase}"]`).map((e) => e.textContent);

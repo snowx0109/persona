@@ -48,7 +48,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
   const shown = useShownManager();
   const manager = multiManager(roster) ? shown : (chosen ?? undefined);
   const read = useProjectTasks(manager);
-  const { tasks, patch, reload } = read;
+  const { tasks, patch, reload, refresh } = read;
   const readOnly = useStore((s) => s.readOnlySession);
   const machines = useStore((s) => s.machines);
   const sessions = useStore((s) => s.sessions);
@@ -195,11 +195,11 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           {read.loading ? (
             <PageLoading />
           ) : shownTab === "overview" && project ? (
-            <ProjectOverview key={project.id} project={project} rows={rows} />
+            <ProjectOverview key={project.id} project={project} rows={rows} read={read1} />
           ) : shownTab === "activity" ? (
             <ProjectActivity key={place} rows={here} />
           ) : (
-            <ProjectIssues key={place} place={place} rows={rows} reading={read1.left} failed={read1.failed} stale={read1.stale} skipped={read1.skipped} />
+            <ProjectIssues key={place} place={place} rows={rows} read={read1} />
           )}
         </TabPanel>
       </div>
@@ -228,7 +228,7 @@ export function ProjectsWorkspace({ id, onToggleSidebar }: { id?: string; onTogg
           project={filed.find((r) => r.task.id === opened)?.project}
           manager={manager}
           onClose={() => navigate({ name: "xiumi-projects", id: place }, true)}
-          onChanged={reload}
+          onChanged={refresh}
         />
       )}
       {workflows && <WorkflowsDrawer manager={manager} project={workflows.project} onClose={() => setWorkflows(null)} />}

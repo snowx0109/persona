@@ -103,8 +103,13 @@ export function fakeHub(over: Partial<FakeHub> = {}): FakeHub {
       return held === now ? new Response(null, { status: 304, headers }) : json({ revision: now }, 200, headers);
     }
     if (path === "/api/v1/tasks") {
-      const closed = query.get("filter") === "closed";
-      return json({ tasks: hub.tasks.filter((x) => (x.phase === "done" || x.phase === "cancelled") === closed), total: hub.tasks.length }, 200, { "X-Persona-Tasks-Revision": revision() });
+      const isClosed = (x: TaskSummary) => x.phase === "done" || x.phase === "cancelled";
+      const found = hub.tasks.filter((x) => isClosed(x) === (query.get("filter") === "closed")).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      const from = Number(query.get("cursor") ?? 0);
+      const to = from + Number(query.get("limit") ?? 50);
+      const closed = hub.tasks.filter(isClosed).length;
+      const counts = { open: hub.tasks.length - closed, closed, needs_you: 0 };
+      return json({ tasks: found.slice(from, to), counts, ...(to < found.length && { next_cursor: String(to) }) }, 200, { "X-Persona-Tasks-Revision": revision() });
     }
     const delivered = /^\/api\/v1\/xiumi\/tasks\/([^/]+)\/delivery$/.exec(path)?.[1];
     if (delivered) {

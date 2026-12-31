@@ -6,8 +6,9 @@ import { askConfirm } from "../../ui/confirm";
 import { navigate } from "../../lib/router";
 import { deleteProject, editProject, projectsError, type ProjectChange } from "./api";
 import { progressOf, type Row } from "./model";
-import { Field, phaseLabel, ProgressBar } from "./parts";
+import { DetailNotes, Field, phaseLabel, ProgressBar } from "./parts";
 import { ALL, type Project } from "./types";
+import type { TaskDetails } from "./use-project-tasks";
 import { useView } from "./view";
 import { choicesOf } from "./workflow";
 
@@ -16,7 +17,7 @@ const SHOWN = ["working", "waiting", "needs_you", "pending_review", "idle"] as c
 /** Says whether it was saved, so a form keeps what was typed when it was not. */
 type Save = (edit: ProjectChange) => Promise<boolean>;
 
-export function ProjectOverview({ project, rows }: { project: Project; rows: readonly Row[] }) {
+export function ProjectOverview({ project, rows, read }: { project: Project; rows: readonly Row[]; read: TaskDetails }) {
   const { state, readOnly, tasks, machineName, openWorkflows } = useView();
   const progress = progressOf(rows.map((r) => r.task));
   const [editing, setEditing] = useState(false);
@@ -85,6 +86,7 @@ export function ProjectOverview({ project, rows }: { project: Project; rows: rea
 
         <section className="xp-block" aria-label={t("xiumi-projects.places")}>
           <h2>{t("xiumi-projects.places")}</h2>
+          <DetailNotes read={read} />
           {machines.length ? (
             <ul className="xp-list">
               {machines.map((mid) => {

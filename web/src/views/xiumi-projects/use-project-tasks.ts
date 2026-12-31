@@ -25,34 +25,49 @@ export interface ProjectTasks {
   error?: string;
   /** The last read failed, so `tasks` are the ones from before it and may be out of date. It is tried again by itself. */
   stale: boolean;
-  /** Reads the list now, whatever its revision says and however long the next try would wait. */
+  /** Reads every task again now, whatever the list's revision says and however long the next try would wait. */
   reload: () => void;
+  /** The same for a change made here, which needs no more than the open tasks and the newest closed ones. */
+  refresh: () => void;
   /** Shows a change the hub has confirmed before the next read brings it. */
   patch: (id: string, change: Partial<TaskSummary>) => void;
 }
 
 const EMPTY: ReadonlyMap<string, TaskSummary> = new Map();
 const isTask = (task: TaskSummary) => task.kind !== "concern";
-const isClosed = (task: TaskSummary) => task.phase === "done" || task.phase === "cancelled";
 const backoff = ([least, most]: readonly [number, number], failures: number) => Math.min(least * 2 ** (failures - 1), most);
 
-/** Who wants the list looked at. Only "reload" reads it without asking first whether its revision moved. */
-type Ask = "poll" | "push" | "reload";
+/** Who wants the list looked at, the most pressing last. The last two read it without asking first whether its revision
+ *  moved, and only "reload" reads every closed task whatever the hub counts. */
+const ASKS = ["poll", "push", "refresh", "reload"] as const;
+type Ask = (typeof ASKS)[number];
 
-/** Reads up to `most` pages. `revision` is the first page's: every later page was read after it. */
-async function pages(filter: "active" | "closed", manager: string | undefined, signal: AbortSignal, most: number, got: (tasks: TaskSummary[]) => void): Promise<{ whole: boolean; revision?: string }> {
+interface Pages {
+  rows: Map<string, TaskSummary>;
+  whole: boolean;
+  /** The first page's: every later page was read after it. */
+  revision?: string;
+  /** How many closed tasks the hub counted for the first page. */
+  closed: number;
+}
+
+/** Reads up to `most` pages, handing each on as it comes. */
+async function pages(filter: "active" | "closed", manager: string | undefined, signal: AbortSignal, most: number, got?: (tasks: TaskSummary[]) => void): Promise<Pages> {
+  const out: Pages = { rows: new Map(), whole: false, closed: 0 };
   let cursor: string | undefined;
-  let revision: string | undefined;
   for (let n = 0; n < most; n++) {
     const read = await listTasks({ filter, limit: PAGE, manager, signal, ...(cursor && { cursor }) });
-    if (n === 0) revision = read.revision;
-    if (read.notModified) return { whole: true, revision };
-    got(read.data.tasks.filter(isTask));
+    if (n === 0) out.revision = read.revision;
+    if (read.notModified) return { ...out, whole: true };
+    if (n === 0) out.closed = read.data.counts.closed;
+    const tasks = read.data.tasks.filter(isTask);
+    for (const task of tasks) out.rows.set(task.id, task);
+    got?.(tasks);
     const next = read.data.next_cursor;
-    if (!next || next === cursor) return { whole: true, revision };
+    if (!next || next === cursor) return { ...out, whole: true };
     cursor = next;
   }
-  return { whole: false, revision };
+  return out;
 }
 
 export function useProjectTasks(manager: string | undefined): ProjectTasks {
@@ -63,7 +78,7 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
   const [error, setError] = useState<string>();
   const [stale, setStale] = useState(false);
   const [turn, setTurn] = useState(0);
-  const askAgain = useRef(() => {});
+  const askAgain = useRef((_ask: Ask) => {});
 
   useEffect(() => {
     const stop = new AbortController();
@@ -84,41 +99,51 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
     setError(undefined);
     setStale(false);
 
-    const readOpen = async () => {
-      const open = new Map<string, TaskSummary>();
-      const { revision } = await pages("active", manager, signal, Infinity, (page) => page.forEach((task) => open.set(task.id, task)));
-      return { open, revision };
+    /** The closed tasks as last read, and how many more the hub counted than are here. */
+    let closed: ReadonlyMap<string, TaskSummary> = EMPTY;
+    let beyond = 0;
+    const readOpen = () => pages("active", manager, signal, Infinity);
+    /** Adds what came in. Nothing leaves before a read is complete, so one that fails half way loses no row. */
+    const add = (rows: Iterable<[string, TaskSummary]>) => {
+      if (!signal.aborted) setTasks((held) => new Map([...held, ...rows]));
     };
-    // Both answer with the revision of the first page they asked for: whatever changed after it is not surely in the rest.
-    const first = async () => {
-      const { open, revision } = await readOpen();
+    // The three below answer with the revision of the first page asked for: whatever changed after it is not surely in
+    // the rest. A complete read replaces what was here, so a task in neither half was deleted.
+    const readClosed = async ({ rows: open, revision }: Pages) => {
+      const read = await pages("closed", manager, signal, MAX_CLOSED_PAGES, (page) => add(page.filter((task) => !open.has(task.id)).map((task) => [task.id, task])));
       if (signal.aborted) return;
-      // the closed ones are there when an earlier try failed half way
-      setTasks((held) => new Map([...[...held].filter(([, task]) => isClosed(task)), ...open]));
-      setLoading(false);
-      opened = true;
-      const { whole } = await pages("closed", manager, signal, MAX_CLOSED_PAGES, (page) => {
-        if (!signal.aborted) setTasks((held) => new Map([...held, ...page.filter((task) => !open.has(task.id)).map((task) => [task.id, task] as const)]));
-      });
-      if (signal.aborted) return;
-      setPartial(!whole);
+      closed = read.rows;
+      beyond = read.closed - closed.size;
+      setTasks(new Map([...closed, ...open]));
+      setPartial(!read.whole);
       setFilling(false);
       settled = true;
       return revision;
     };
-    // Every open task again and the newest closed ones: an open task in neither was deleted. Older closed tasks do not
-    // change on their own, so a busy hub is not asked for its whole history each time.
-    const refresh = async () => {
-      const { open, revision } = await readOpen();
-      const closed = new Map<string, TaskSummary>();
-      await pages("closed", manager, signal, 1, (page) => page.forEach((task) => closed.set(task.id, task)));
+    const readAll = async () => {
+      const open = await readOpen();
       if (signal.aborted) return;
-      setTasks((held) => new Map([...[...held].filter(([, task]) => isClosed(task)), ...closed, ...open]));
-      return revision;
+      add(open.rows);
+      setLoading(false);
+      opened = true;
+      return readClosed(open);
+    };
+    // Every open task again and the newest closed ones. Older closed tasks change only by being deleted, which the hub's
+    // count of them tells, so a busy hub is not asked for its whole history each time.
+    const readChanges = async () => {
+      const open = await readOpen();
+      const newest = await pages("closed", manager, signal, 1);
+      if (signal.aborted) return;
+      const next = newest.whole ? newest.rows : new Map([...[...closed].filter(([id]) => !open.rows.has(id)), ...newest.rows]);
+      if (!newest.whole && newest.closed - next.size !== beyond) return readClosed(open);
+      closed = next;
+      beyond = newest.closed - next.size;
+      setTasks(new Map([...closed, ...open.rows]));
+      return open.revision;
     };
     const bringUpToDate = async (ask: Ask) => {
       let seen: string | undefined;
-      if (settled && ask !== "reload") {
+      if (settled && (ask === "poll" || ask === "push")) {
         try {
           const answer = await readTasksRevision({ manager, signal, ...(applied && { etag: applied }) });
           seen = answer.revision ?? answer.etag;
@@ -129,17 +154,17 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
           if (ask === "poll" && !failures) return;
         }
       }
-      const revision = await (settled ? refresh : first)();
+      const revision = await (settled && ask !== "reload" ? readChanges : readAll)();
       // `seen` was read before the list, so the list covers it too
       applied = revision ?? seen;
     };
     const sync = async (ask: Ask): Promise<void> => {
       if (busy) {
         // what is being read may be from before this change
-        if (ask !== "poll" && next !== "reload") next = ask;
+        if (ask !== "poll" && ASKS.indexOf(ask) > ASKS.indexOf(next ?? "poll")) next = ask;
         return;
       }
-      if (ask === "reload") {
+      if (ask === "refresh" || ask === "reload") {
         clearTimeout(retry);
         retry = undefined;
         failures = 0;
@@ -182,10 +207,10 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
       if (change === "reset") setTurn((n) => n + 1); // another login: neither the rows nor their revision are its own
       else if (change !== "detail") void sync("push");
     });
-    askAgain.current = () => {
+    askAgain.current = (ask) => {
       setError(undefined);
       if (!opened) setLoading(true);
-      void sync("reload");
+      void sync(ask);
     };
     return () => {
       stop.abort();
@@ -201,8 +226,9 @@ export function useProjectTasks(manager: string | undefined): ProjectTasks {
       return task ? new Map(held).set(id, { ...task, ...change }) : held;
     });
   }, []);
-  const reload = useCallback(() => askAgain.current(), []);
-  return { tasks, loading, filling, partial, error, stale, reload, patch };
+  const reload = useCallback(() => askAgain.current("reload"), []);
+  const refresh = useCallback(() => askAgain.current("refresh"), []);
+  return { tasks, loading, filling, partial, error, stale, reload, refresh, patch };
 }
 
 /** How many tasks' details one view asks for; the most recently updated ones. */

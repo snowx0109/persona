@@ -97,3 +97,17 @@ it("does not undo a root task added in another window", async () => {
   await choose(roots, "b");
   expect(hub.state.projects[0].root_todo_ids).toEqual(["a", "b"]);
 });
+
+it("says, as the task list does, that details it shows may be out of date", async () => {
+  const notes = () => all(".xp-overview [role=status]").map((e) => e.textContent);
+  hub.state = { ...hub.state, task_meta: { a: { project_id: "p" } } };
+  await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+  await flush();
+  expect(notes()).toEqual([]);
+  hub.refuse = (a) => (/\/tasks\/a$/.test(a.path) ? { status: 503, body: { error: "down" } } : undefined);
+  hub.tasks = hub.tasks.map((one) => (one.id === "a" ? { ...one, updated_at: "2026-03-06T09:00:00Z" } : one));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+  await flush();
+  expect(notes()).toEqual([t("xiumi-projects.details_stale", { count: 1 })]);
+  expect(all(".xp-notice")).toEqual([]);
+});

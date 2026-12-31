@@ -6,6 +6,7 @@ import { Button, cx, Dialog, IconButton, Menu, useMenu, type MenuItem } from "..
 import { byOrder, NONE, phaseMove, phaseOf, priorityOf, UNREAD, type Row } from "./model";
 import { titleOfProject } from "./api";
 import { ALL, NO_PROJECT, UNFILED } from "./types";
+import type { TaskDetails } from "./use-project-tasks";
 import { TASK_DRAG, useView, type View } from "./view";
 import { badgeOf } from "./workflow";
 
@@ -31,6 +32,18 @@ export function bucketLabel(view: View, by: "phase" | "priority" | "machine" | "
 
 export function PhaseDot({ phase }: { phase: CoreTaskPhase }) {
   return <span aria-hidden className={cx("xp-dot", `xp-tone-${taskPhaseTone(phase)}`)} />;
+}
+
+/** How far the tasks' own details can be trusted, wherever something only they say is shown. */
+export function DetailNotes({ read: { left, failed, stale } }: { read: TaskDetails }) {
+  const note = (text: string) => <span role="status" className="xp-muted">{text}</span>;
+  if (left) return note(t("xiumi-projects.reading_details", { count: left }));
+  return (
+    <>
+      {failed > 0 && note(t("xiumi-projects.details_failed", { count: failed }))}
+      {stale > 0 && note(t("xiumi-projects.details_stale", { count: stale }))}
+    </>
+  );
 }
 
 export function ProgressBar({ percent, label }: { percent: number; label: string }) {

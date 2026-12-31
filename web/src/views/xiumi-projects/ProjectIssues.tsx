@@ -8,14 +8,14 @@ import { setPrefs } from "./api";
 import { BoardView } from "./BoardView";
 import { GanttView } from "./GanttView";
 import { BOARD_PHASES, matches, NO_FILTERS, NONE, PRIORITIES, sortRows, UNREAD, type Filters, type Row } from "./model";
-import { Choice, phaseLabel } from "./parts";
+import { Choice, DetailNotes, phaseLabel } from "./parts";
 import { SwimlaneView } from "./SwimlaneView";
 import { TableView } from "./TableView";
 import { ALL, GROUPS, LANES, LAYOUTS, SCALES, SORTS, UNFILED } from "./types";
-import { MAX_DETAILS } from "./use-project-tasks";
+import { MAX_DETAILS, type TaskDetails } from "./use-project-tasks";
 import { useView } from "./view";
 
-export function ProjectIssues({ place, rows, reading, failed, stale, skipped }: { place: string; rows: readonly Row[]; reading: number; failed: number; stale: number; skipped: number }) {
+export function ProjectIssues({ place, rows, read }: { place: string; rows: readonly Row[]; read: TaskDetails }) {
   const { prefs, span, machineName } = useView();
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const layout = prefs.layout ?? "board";
@@ -52,10 +52,8 @@ export function ProjectIssues({ place, rows, reading, failed, stale, skipped }: 
           <Choice label={t("xiumi-projects.sort")} value={sort} onChange={(v) => setPrefs({ sort: v, sort_desc: v === "updated" })} options={SORTS.map((s) => [s, t(`xiumi-projects.sort_${s}`)] as const)} />
         )}
         {layout === "gantt" && <Segmented value={scale} label={t("xiumi-projects.scale")} options={SCALES.map((v) => ({ v, label: t(`xiumi-projects.scale_${v}`) }))} onChange={(v) => setPrefs({ scale: v })} />}
-        {reading > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.reading_details", { count: reading })}</span>}
-        {!reading && failed > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_failed", { count: failed })}</span>}
-        {!reading && stale > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_stale", { count: stale })}</span>}
-        {skipped > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_skipped", { count: skipped, most: MAX_DETAILS })}</span>}
+        <DetailNotes read={read} />
+        {read.skipped > 0 && <span role="status" className="xp-muted">{t("xiumi-projects.details_skipped", { count: read.skipped, most: MAX_DETAILS })}</span>}
       </div>
       {!found.length && layout !== "board" ? (
         <p className="xp-empty">{t(rows.length ? "xiumi-projects.no_matches" : place === UNFILED ? "xiumi-projects.nothing_unfiled" : "xiumi-projects.no_tasks")}</p>
