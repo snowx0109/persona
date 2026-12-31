@@ -14,12 +14,9 @@ import (
 
 const seededCacheMarkerFile = ".persona-worktree-cache"
 
-// ReclaimProblem checks conditions that Git's non-forced removal does not
-// fully cover. In particular, an ignored file can still be the user's work.
-func ReclaimProblem(ctx context.Context, checkout, common string) string {
-	code, _ := CheckReclaim(ctx, checkout, common)
-	return code
-}
+// ReclaimBaseline holds the generated files one reclaim inspection allowed to go
+// with the checkout. The zero value allows none.
+type ReclaimBaseline struct{ files map[string]hiddenFile }
 
 // Git protects metadata with exclusive file creation, without flock.
 func gitLock(name string) bool {
@@ -36,8 +33,39 @@ func gitLock(name string) bool {
 		(base != "" && strings.Trim(base, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789-") == "")
 }
 
-// CheckReclaim returns the stable refusal code and a diagnostic without Git stderr.
-func CheckReclaim(ctx context.Context, checkout, common string) (string, string) {
+// Covers reports whether now holds only files that b holds unchanged. A name
+// that marks a generated file proves nothing about one written after b.
+func (b ReclaimBaseline) Covers(now ReclaimBaseline) bool {
+	for rel, file := range now.files {
+		if seen, ok := b.files[rel]; !ok || seen != file {
+			return false
+		}
+	}
+	return true
+}
+
+// ReclaimProblemSince repeats the reclaim inspection and also refuses generated
+// files that are new or different since the baseline.
+func ReclaimProblemSince(ctx context.Context, checkout, common string, baseline ReclaimBaseline) string {
+	now, code, _ := InspectReclaim(ctx, checkout, common)
+	if code == "" && !baseline.Covers(now) {
+		return "worktree_ignored_files"
+	}
+	return code
+}
+
+// InspectReclaim checks conditions that Git's non-forced removal does not fully
+// cover. In particular, an ignored file can still be the user's work. It returns
+// the generated files its verdict covers, the stable refusal code and a
+// diagnostic without Git stderr. Each file is recorded before it is judged, so a
+// write after that is a change.
+func InspectReclaim(ctx context.Context, checkout, common string) (ReclaimBaseline, string, string) {
+	seen := ReclaimBaseline{files: map[string]hiddenFile{}}
+	code, reason := inspectReclaim(ctx, checkout, common, seen.files)
+	return seen, code, reason
+}
+
+func inspectReclaim(ctx context.Context, checkout, common string, seen map[string]hiddenFile) (string, string) {
 	admin, err := ReadGit(ctx, checkout, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return inspectionFailure(err)
@@ -76,9 +104,11 @@ func CheckReclaim(ctx context.Context, checkout, common string) (string, string)
 		if len(rec) < 4 || !strings.HasPrefix(rec, "!! ") {
 			return "worktree_dirty"
 		}
-		if !dependencies.generated(checkout, rec[3:]) {
+		info, err := os.Lstat(filepath.Join(checkout, filepath.FromSlash(rec[3:])))
+		if err != nil || !dependencies.generated(checkout, rec[3:]) {
 			return "worktree_ignored_files"
 		}
+		seen[rec[3:]] = describeFile(info)
 		return ""
 	}
 	if code, reason := inspectRecords(ctx, checkout, status, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none"); code != "" {

@@ -69,29 +69,30 @@ func (e *Executor) storageReclaimProblem(ctx context.Context, req taskworkspace.
 	return e.checkReclaimLeases(ctx, req)
 }
 
-func (e *Executor) inspectCheckoutStorage(ctx context.Context, r *taskworkspace.Instance, revision int64) (repository.StorageTarget, string) {
+func (e *Executor) inspectCheckoutStorage(ctx context.Context, r *taskworkspace.Instance, revision int64) (repository.StorageTarget, managedworkspace.ReclaimBaseline, string) {
 	target := CheckoutStorageTarget(&e.journal.Record, r)
 	if r.Removed || r.WorkspaceOrigin() == repository.WorkspaceOriginBorrowedLocal || !e.sameGitDir(r) {
-		return target, "identity_mismatch"
+		return target, managedworkspace.ReclaimBaseline{}, "identity_mismatch"
 	}
 	if err := ctx.Err(); err != nil {
-		return target, "scan_budget"
+		return target, managedworkspace.ReclaimBaseline{}, "scan_budget"
 	}
-	if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
-		return target, problem.Code
+	baseline, problem := e.checkReclaimCheckout(ctx, r)
+	if problem != nil {
+		return target, baseline, problem.Code
 	}
 	admin, err := managedworkspace.ReadGit(ctx, r.Path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
-		return target, "inspection_failed"
+		return target, baseline, "inspection_failed"
 	}
 	target.PhysicalIdentity = storagePhysicalIdentity(r.Path)
 	adminID := storagePhysicalIdentity(admin)
 	if target.PhysicalIdentity == "" || adminID == "" {
-		return target, "identity_mismatch"
+		return target, baseline, "identity_mismatch"
 	}
 	target.ExpectedVersion = taskworkspace.Hash([]any{revision, e.journal.InputDigest, r.CommonDir, adminID, r.CurrentBranch})
 	target.ExpectedHead = repository.CommitOID(r.CurrentHead)
-	return target, ""
+	return target, baseline, ""
 }
 
 func (e *Executor) inspectEmptyWorkspaceStorage(revision int64) (repository.StorageTarget, string) {
@@ -122,7 +123,7 @@ func (e *Executor) previewStorageReclaim(ctx context.Context, req taskworkspace.
 		} else if problem == "" {
 			switch target.Kind {
 			case repository.StorageManagedWorktree:
-				item.StorageTarget, item.SkipReason = e.inspectCheckoutStorage(ctx, r, j.Revision)
+				item.StorageTarget, _, item.SkipReason = e.inspectCheckoutStorage(ctx, r, j.Revision)
 				if item.SkipReason == "" {
 					item.SkipReason = e.proveReclaimHead(ctx, r, req.Merges, false)
 				}
@@ -210,9 +211,10 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 					j.Cleanup.RetainedPaths = slices.DeleteFunc(j.Cleanup.RetainedPaths, func(path string) bool { return path == item.Path })
 				}
 			case target.Kind == repository.StorageManagedWorktree:
-				result.SkipReason = e.confirmStorageCheckout(ctx, target, r, revision, req)
+				allowed, code := e.confirmStorageCheckout(ctx, target, r, revision, req)
+				result.SkipReason = code
 				if result.SkipReason == "" {
-					result.FreedBytes, result.SkipReason = e.removeReclaimCheckout(ctx, r, req)
+					result.FreedBytes, result.SkipReason = e.removeReclaimCheckout(ctx, r, req, allowed)
 					result.Removed = result.SkipReason == ""
 					if result.Removed {
 						result.ObjectStorePresence = repository.StoragePresent
@@ -266,31 +268,35 @@ func (e *Executor) reclaimStorageSelection(ctx context.Context, req taskworkspac
 	return result, nil
 }
 
-func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository.StorageTarget, r *taskworkspace.Instance, revision int64, req taskworkspace.ReclaimRequest) string {
-	current, code := e.inspectCheckoutStorage(ctx, r, revision)
+// confirmStorageCheckout also returns the generated files its first inspection allowed to go along.
+func (e *Executor) confirmStorageCheckout(ctx context.Context, target repository.StorageTarget, r *taskworkspace.Instance, revision int64, req taskworkspace.ReclaimRequest) (managedworkspace.ReclaimBaseline, string) {
+	current, allowed, code := e.inspectCheckoutStorage(ctx, r, revision)
 	if code != "" {
-		return code
+		return allowed, code
 	}
 	if current != target {
-		return "resource_changed"
+		return allowed, "resource_changed"
 	}
 	if code = e.proveReclaimHead(ctx, r, req.Merges, true); code != "" {
-		return code
+		return allowed, code
 	}
 	if code = e.checkReclaimLeases(ctx, req); code != "" {
-		return code
+		return allowed, code
 	}
-	current, code = e.inspectCheckoutStorage(ctx, r, revision)
+	current, now, code := e.inspectCheckoutStorage(ctx, r, revision)
 	if code != "" {
-		return code
+		return allowed, code
 	}
 	if current != target {
-		return "resource_changed"
+		return allowed, "resource_changed"
+	}
+	if !allowed.Covers(now) {
+		return allowed, "worktree_ignored_files"
 	}
 	if r.Input.Local != nil {
-		return e.proveReclaimHead(ctx, r, req.Merges, false)
+		return allowed, e.proveReclaimHead(ctx, r, req.Merges, false)
 	}
-	return ""
+	return allowed, ""
 }
 
 func (e *Executor) settleStorageCheckout(ctx context.Context, r *taskworkspace.Instance) bool {

@@ -416,11 +416,14 @@ func UnchangedSince(ctx context.Context, checkout string) (Rescan, string) {
 	}, ""
 }
 
+// describeFile leaves out the permissions and what a hard link changes: saving a
+// dependency cache does both to files that stay the same.
+func describeFile(info fs.FileInfo) hiddenFile {
+	return hiddenFile{size: info.Size(), mtime: info.ModTime().UnixNano(), kind: info.Mode().Type()}
+}
+
 func hiddenFiles(ctx context.Context, checkout string) (map[string]hiddenFile, string) {
 	files := map[string]hiddenFile{}
-	add := func(rel string, info fs.FileInfo) {
-		files[rel] = hiddenFile{size: info.Size(), mtime: info.ModTime().UnixNano(), kind: info.Mode().Type()}
-	}
 	record := func(rel string) string {
 		rel = filepath.FromSlash(strings.TrimSuffix(rel, "/"))
 		info, err := os.Lstat(filepath.Join(checkout, rel))
@@ -431,7 +434,7 @@ func hiddenFiles(ctx context.Context, checkout string) (map[string]hiddenFile, s
 			return "inspection_failed"
 		}
 		if !info.IsDir() {
-			add(rel, info)
+			files[rel] = describeFile(info)
 			return ""
 		}
 		// Git lists a nested repository as one entry.
@@ -445,7 +448,7 @@ func hiddenFiles(ctx context.Context, checkout string) (map[string]hiddenFile, s
 			}
 			name, err := filepath.Rel(checkout, p)
 			if err == nil {
-				add(name, info)
+				files[name] = describeFile(info)
 			}
 			return err
 		})

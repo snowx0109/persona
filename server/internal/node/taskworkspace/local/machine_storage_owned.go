@@ -111,7 +111,7 @@ func (n *Service) inventoryOwnedWorktrees(ctx context.Context, report *proto.Mac
 					continue
 				}
 				knownPaths[physical] = true
-				item := n.inspectOwnedWorktree(ctx, candidate, repoEntry.Name(), true)
+				item, _ := n.inspectOwnedWorktree(ctx, candidate, repoEntry.Name(), true)
 				report.CheckoutBytes += item.EstimatedBytes
 				report.Partial = report.Partial || item.SizePartial
 				report.ManagedWorktrees = append(report.ManagedWorktrees, item)
@@ -120,7 +120,9 @@ func (n *Service) inventoryOwnedWorktrees(ctx context.Context, report *proto.Mac
 	}
 }
 
-func (n *Service) inspectOwnedWorktree(ctx context.Context, path, repoHint string, measureSize bool) repository.StorageResource {
+// inspectOwnedWorktree also returns the generated files that may go along when the worktree can be reclaimed.
+func (n *Service) inspectOwnedWorktree(ctx context.Context, path, repoHint string, measureSize bool) (repository.StorageResource, managedworkspace.ReclaimBaseline) {
+	allowed := managedworkspace.ReclaimBaseline{}
 	physical := realPath(filepath.Clean(path))
 	item := repository.StorageResource{
 		StorageTarget: repository.StorageTarget{
@@ -135,72 +137,73 @@ func (n *Service) inspectOwnedWorktree(ctx context.Context, path, repoHint strin
 	}
 	if ctx.Err() != nil {
 		item.SkipReason = "scan_budget"
-		return item
+		return item, allowed
 	}
 	if !n.SafeWorkspaceReclaim() {
 		item.SkipReason = "unsupported"
-		return item
+		return item, allowed
 	}
 	if err := n.GuardBackendDeletion(path); err != nil {
 		item.SkipReason = "unknown_ownership"
-		return item
+		return item, allowed
 	}
 	if !n.isOwnedWorktreePath(path) || managedworkspace.NoLinks(path) != nil {
 		item.SkipReason = "unknown_ownership"
-		return item
+		return item, allowed
 	}
 	st, err := n.host.LocalStatus(ctx, path)
 	if err != nil {
 		item.SkipReason = "inspection_failed"
-		return item
+		return item, allowed
 	}
 	if !st.Worktree || !st.Ours || st.Root == "" || realPath(st.Path) != physical {
 		item.SkipReason = "unknown_ownership"
-		return item
+		return item, allowed
 	}
 	common, err := AbsGit(ctx, st.Path, "--git-common-dir")
 	if err != nil {
 		item.SkipReason = "inspection_failed"
-		return item
+		return item, allowed
 	}
 	if code := managedworkspace.CheckRegistration(ctx, st.Path, common, false); code != "" {
 		item.SkipReason = code
-		return item
+		return item, allowed
 	}
 	if code := n.ownedWorktreeOccupant(ctx, st.Path); code != "" {
 		item.SkipReason = storageReclaimReason(code)
-		return item
+		return item, allowed
 	}
-	if code, _ := managedworkspace.CheckReclaim(ctx, st.Path, common); code != "" {
+	allowed, code, _ := managedworkspace.InspectReclaim(ctx, st.Path, common)
+	if code != "" {
 		item.SkipReason = storageReclaimReason(code)
-		return item
+		return item, allowed
 	}
 	head, err := managedworkspace.ReadGit(ctx, st.Path, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || !repository.FullOID(head) {
 		item.SkipReason = "inspection_failed"
-		return item
+		return item, allowed
 	}
 	item.ExpectedHead = repository.CommitOID(head)
 	if code := n.verifyOwnedWorktreeUpstream(ctx, common, head, st.Branch); code != "" {
 		item.SkipReason = storageReclaimReason(code)
-		return item
+		return item, allowed
 	}
 	admin, err := managedworkspace.ReadGit(ctx, st.Path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		item.SkipReason = "inspection_failed"
-		return item
+		return item, allowed
 	}
 	admin = managedworkspace.GitPath(admin)
 	physID := storagePhysicalIdentity(st.Path)
 	adminID := storagePhysicalIdentity(admin)
 	if physID == "" || adminID == "" {
 		item.SkipReason = "identity_mismatch"
-		return item
+		return item, allowed
 	}
 	item.PhysicalIdentity = physID
 	item.ExpectedVersion = taskworkspace.Hash([]any{common, adminID, st.Branch, head})
 	item.CanReclaim = true
-	return item
+	return item, allowed
 }
 
 func (n *Service) ownedWorktreeOccupant(ctx context.Context, path string) string {
@@ -273,7 +276,7 @@ func (n *Service) ReclaimOwnedWorktree(ctx context.Context, req repository.Recla
 		res.SkipReason = "cleanup_failed"
 		return res, nil
 	}
-	inspected := n.inspectOwnedWorktree(ctx, path, repoHint, false)
+	inspected, allowed := n.inspectOwnedWorktree(ctx, path, repoHint, false)
 	if inspected.SkipReason != "" {
 		res.SkipReason = inspected.SkipReason
 		return res, nil
@@ -298,7 +301,7 @@ func (n *Service) ReclaimOwnedWorktree(ctx context.Context, req repository.Recla
 	}
 	parentDir := filepath.Dir(inspected.Path)
 	before, measured := workspaceFreeBytes(parentDir)
-	removed, err := n.host.RemoveWorktree(ctx, inspected.Path, n.reclaimRescan(common))
+	removed, err := n.host.RemoveWorktree(ctx, inspected.Path, n.reclaimRescan(common, allowed))
 	if err != nil || !removed.Removed {
 		res.SkipReason = "cleanup_failed"
 		return res, nil

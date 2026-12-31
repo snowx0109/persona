@@ -71,7 +71,8 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 	if err != nil || managedworkspace.NoLinks(st.Path) != nil || managedworkspace.CheckRegistration(ctx, st.Path, common, false) != "" {
 		return res, worktreeRefusal(reclaimNotOurs, "the worktree registration could not be verified", refusalData{})
 	}
-	if code := managedworkspace.ReclaimProblem(ctx, st.Path, common); code != "" {
+	allowed, code, _ := managedworkspace.InspectReclaim(ctx, st.Path, common)
+	if code != "" {
 		switch code {
 		case "git_operation_in_progress":
 			return res, worktreeRefusal(reclaimOperation, "a git operation is under way in the worktree", refusalData{})
@@ -101,7 +102,7 @@ func (n *Service) reclaimWorktree(ctx context.Context, path, branch string) (pro
 		}
 		return res, worktreeRefusal(reclaimBusyProcess, "a process still works in this worktree, or the node could not tell", data)
 	}
-	removed, err := n.host.RemoveWorktree(ctx, st.Path, n.reclaimRescan(common))
+	removed, err := n.host.RemoveWorktree(ctx, st.Path, n.reclaimRescan(common, allowed))
 	if err != nil {
 		return res, err
 	}

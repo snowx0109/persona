@@ -1,6 +1,7 @@
 package managedworkspace
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,16 @@ func runGitReclaimTest(t *testing.T, dir string, args ...string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, out)
 	}
+}
+
+func CheckReclaim(ctx context.Context, checkout, common string) (string, string) {
+	_, code, reason := InspectReclaim(ctx, checkout, common)
+	return code, reason
+}
+
+func ReclaimProblem(ctx context.Context, checkout, common string) string {
+	code, _ := CheckReclaim(ctx, checkout, common)
+	return code
 }
 
 func TestReclaimProblemAllowsSeededCacheDirsAndBlocksEnv(t *testing.T) {

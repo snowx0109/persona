@@ -70,6 +70,7 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 		return e.reclaimProblem(code, "", root)
 	}
 	var missing []*taskworkspace.Instance
+	allowed := map[string]managedworkspace.ReclaimBaseline{}
 	for i := range j.Repositories {
 		r := &j.Repositories[i]
 		if !e.sameGitDir(r) || r.WorkspaceOrigin() == repository.WorkspaceOriginBorrowedLocal {
@@ -92,7 +93,8 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 			}
 			continue
 		}
-		problem := e.checkReclaimCheckout(ctx, r)
+		baseline, problem := e.checkReclaimCheckout(ctx, r)
+		allowed[r.Path] = baseline
 		if problem == nil {
 			if code := e.proveReclaimHead(ctx, r, merges, true); code != "" {
 				problem = e.reclaimProblem(code, r.RepoID, r.Path)
@@ -142,8 +144,12 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 		// A network check or removal of a sibling may have taken time. Git's
 		// own final check will also refuse a dirty or locked worktree.
 		head, branch := r.CurrentHead, r.CurrentBranch
-		if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
+		baseline, problem := e.checkReclaimCheckout(ctx, r)
+		if problem != nil {
 			return problem
+		}
+		if !allowed[r.Path].Covers(baseline) {
+			return e.reclaimProblem("worktree_ignored_files", r.RepoID, r.Path)
 		}
 		if r.CurrentHead != head || r.CurrentBranch != branch {
 			return e.reclaimProblem("workspace_drift", r.RepoID, r.Path)
@@ -153,7 +159,7 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 				return e.reclaimProblem(code, r.RepoID, r.Path)
 			}
 		}
-		if _, code := e.removeReclaimCheckout(ctx, r, req); code != "" {
+		if _, code := e.removeReclaimCheckout(ctx, r, req, allowed[r.Path]); code != "" {
 			return e.reclaimProblem(code, r.RepoID, r.Path)
 		}
 		if err := e.save(); err != nil {
@@ -227,7 +233,7 @@ func (e *Executor) reclaimOccupant(ctx context.Context, root string) string {
 	return ""
 }
 
-func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance, req taskworkspace.ReclaimRequest) (*int64, string) {
+func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance, req taskworkspace.ReclaimRequest, allowed managedworkspace.ReclaimBaseline) (*int64, string) {
 	j := &e.journal
 	if j.Cleanup == nil {
 		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
@@ -248,7 +254,7 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 	measure := measureWorkspaceRemoval(r.Path, j.Cleanup)
 	// A late edit refuses the removal. Never erase a cache tree and retry
 	// after losing the clean status observation.
-	if err := managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, e.n.reclaimRescan(r.CommonDir), e.git); err != nil {
+	if err := managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, e.n.reclaimRescan(r.CommonDir, allowed), e.git); err != nil {
 		e.logKept(r.Path, err)
 		return nil, "cleanup_failed"
 	}
@@ -261,8 +267,9 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 
 // reclaimRescan repeats the reclaim inspection once the checkout has moved to a
 // name nobody was given. No process can enter it by path any more, so one that
-// is not inside now stays out while the files are inspected and deleted.
-func (n *Service) reclaimRescan(common string) managedworkspace.Rescan {
+// is not inside now stays out while the files are inspected and deleted. Only
+// the generated files in allowed go along: those the first inspection saw.
+func (n *Service) reclaimRescan(common string, allowed managedworkspace.ReclaimBaseline) managedworkspace.Rescan {
 	return func(ctx context.Context, checkout string) string {
 		if n != nil {
 			if busy, err := n.host.ProcessBusy(ctx, checkout); err != nil {
@@ -271,7 +278,7 @@ func (n *Service) reclaimRescan(common string) managedworkspace.Rescan {
 				return "worktree_busy_process"
 			}
 		}
-		return managedworkspace.ReclaimProblem(ctx, checkout, common)
+		return managedworkspace.ReclaimProblemSince(ctx, checkout, common, allowed)
 	}
 }
 
@@ -321,17 +328,18 @@ func missingCheckoutConfirmed(fields []string, checkout string) bool {
 	return prunable
 }
 
-func (e *Executor) checkReclaimCheckout(ctx context.Context, r *taskworkspace.Instance) *taskworkspace.Problem {
+func (e *Executor) checkReclaimCheckout(ctx context.Context, r *taskworkspace.Instance) (managedworkspace.ReclaimBaseline, *taskworkspace.Problem) {
 	if code := e.inspectCheckout(ctx, r); code != "" {
-		return e.reclaimProblem(code, r.RepoID, r.Path)
+		return managedworkspace.ReclaimBaseline{}, e.reclaimProblem(code, r.RepoID, r.Path)
 	}
-	if code, reason := managedworkspace.CheckReclaim(ctx, r.Path, r.CommonDir); code != "" {
+	baseline, code, reason := managedworkspace.InspectReclaim(ctx, r.Path, r.CommonDir)
+	if code != "" {
 		problem := e.reclaimProblem(code, r.RepoID, r.Path)
 		problem.Reason = reason
-		return problem
+		return baseline, problem
 	}
 	r.Dirty, r.Error = false, nil
-	return nil
+	return baseline, nil
 }
 
 func (e *Executor) proveReclaimHead(ctx context.Context, r *taskworkspace.Instance, merges []taskworkspace.MergeProof, allowFetch bool) string {

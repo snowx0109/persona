@@ -742,6 +742,9 @@ An unforced removal moves the checkout to a sibling name first. When the way bac
 locked and `RemovalPending` holds: a checkout missing from its path is then not a removed one, so keep its branch,
 registration and receipt until the next request has moved it back.
 
+A name that marks a build output, such as `dist/*.html`, only allows deleting what the first scan saw. The scan before
+the deletion compares every such file with that list, so output written in between keeps the worktree.
+
 ## A feature branch in a task worktree is not drift (#25383)
 
 Agents follow repository rules and switch to their own branch inside the task worktree before opening a PR. Checking
