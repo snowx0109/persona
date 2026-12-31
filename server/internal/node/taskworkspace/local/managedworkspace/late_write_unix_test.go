@@ -207,7 +207,7 @@ func TestInterruptedRemovalIsRecoverableAtEveryStep(t *testing.T) {
 		"renamed": func(l checkoutLink, checkout, aside string) error {
 			return errors.Join(l.lock(), os.Rename(checkout, aside))
 		},
-		"registered": func(l checkoutLink, checkout, aside string) error { return l.move(checkout, aside) },
+		"registered": func(l checkoutLink, checkout, aside string) error { return l.move(t.Context(), checkout, aside) },
 	}
 	for name, stop := range steps {
 		t.Run(name, func(t *testing.T) {

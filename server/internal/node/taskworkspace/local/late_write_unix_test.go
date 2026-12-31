@@ -249,7 +249,8 @@ func TestAgentWorktreeRemovalKeepsLateWrites(t *testing.T) {
 				t.Fatalf("status: %+v, %v", st, err)
 			}
 			t.Run("late", func(t *testing.T) {
-				gitWritingOnce(t, "rev-parse --git-common-dir", filepath.Join(a.Path, rel))
+				// The first command after the inspection of the ignored files.
+				gitWritingOnce(t, "rev-parse --verify HEAD", filepath.Join(a.Path, rel))
 				if res, err := w.svc.RemoveCheckout(t.Context(), st, true, false, nil, nil); err == nil || res.Removed || res.BranchDeleted {
 					t.Fatalf("removed: %+v", res)
 				} else if strings.Contains(err.Error(), ".persona-rm-") {
@@ -372,4 +373,40 @@ func TestInterruptedReclaimIsUndoneByTheNextRequest(t *testing.T) {
 		t.Fatalf("inspect: %+v", got)
 	}
 	checkKept(t, repo, checkout, "late.txt")
+}
+
+// A copy of a worktree carries its .git file. Asking to remove the copy must not reach the original.
+func TestAgentWorktreeRemovalRefusesACopy(t *testing.T) {
+	w := reclaimFixture(t)
+	a := taskWorktree(t, w, "todo_original")
+	other := filepath.Join(filepath.Dir(a.Path), "copy")
+	if err := os.CopyFS(other, os.DirFS(a.Path)); err != nil {
+		t.Fatal(err)
+	}
+	admin := strings.TrimSpace(runPullGit(t, a.Path, "rev-parse", "--absolute-git-dir"))
+	before, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := w.host.LocalStatus(t.Context(), other)
+	if err != nil || !st.Worktree || st.Dirty != 0 {
+		t.Fatalf("status: %+v, %v", st, err)
+	}
+	if res, err := w.svc.RemoveCheckout(t.Context(), st, true, false, nil, nil); err == nil || res.Removed || res.BranchDeleted {
+		t.Fatalf("removed: %+v", res)
+	}
+	if after, err := os.ReadFile(filepath.Join(admin, "gitdir")); err != nil || string(after) != string(before) {
+		t.Fatalf("the original's registration changed: %q, %v", after, err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "app.txt")); err != nil {
+		t.Fatal(err)
+	}
+	checkRegistered(t, w.repo, a.Path, true)
+	if st, err = w.host.LocalStatus(t.Context(), a.Path); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := w.svc.RemoveCheckout(t.Context(), st, true, false, nil, nil); err != nil || !res.Removed || !res.BranchDeleted {
+		t.Fatalf("the original: %+v, %v", res, err)
+	}
+	checkRegistered(t, w.repo, a.Path, false)
 }

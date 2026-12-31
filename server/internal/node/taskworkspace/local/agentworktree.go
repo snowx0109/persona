@@ -167,6 +167,12 @@ func AbsGit(ctx context.Context, dir, option string) (string, error) {
 // only what changes from here on keeps the worktree.
 func (n *Service) RemoveCheckout(ctx context.Context, st proto.WorktreeStatus, deleteBranch, force bool, rescan managedworkspace.Rescan, forget func()) (proto.WorktreeRemoved, error) {
 	var res proto.WorktreeRemoved
+	if !force {
+		// Checked before anything below touches the directory or a cache of its repository.
+		if err := managedworkspace.CheckRemovable(ctx, st.Path); err != nil {
+			return res, worktreeRefusal("worktree_failed", GitFailure(err), refusalData{})
+		}
+	}
 	if !force && rescan == nil {
 		var code string
 		if rescan, code = managedworkspace.UnchangedSince(ctx, st.Path); code != "" {
